@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted
+Accepted; the discover-mount aspects superseded by [ADR-010](./management-live-model-listing.md)
 
 ## Context
 

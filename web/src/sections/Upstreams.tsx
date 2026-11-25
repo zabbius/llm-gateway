@@ -2,29 +2,51 @@
  * Upstreams section — the upstreams collection's management surface
  * (ADR-013): every configured upstream in config order (id, type, probe
  * outcome, reason, baseUrl verbatim, the credential and pin masks exactly
- * as the redacted view serves them) plus create / edit / delete.
+ * as the redacted view serves them) plus create / edit / delete, and the
+ * per-upstream live-model facility: "Load models" (`GET
+ * /api/upstreams/:id/models?discover=1`, ADR-010 as amended by ADR-010 —
+ * the live catalog, filterable by model id, every id click-to-copy: the
+ * unprefixed provider name that `models[].routes[].model` in config
+ * expects; the `discover=1` fetch also swaps the upstream's metadata
+ * slice, visible in the Models section's `meta` rows on their next read,
+ * retain-last-good on failure — the former standalone "Discover" button
+ * is folded into this one affordance).
  *
- * The form is inline (below the table): create fills every field, edit
+ * The form is a modal pop-up over the table (the shared EditorModal; the
+ * static backdrop and the disabled Esc keep a typed editing session —
+ * closing is explicit via Cancel or the header close button): create
+ * fills every field, edit
  * disables the immutable id and leaves the key fields empty — an empty
  * `apiKey` is omitted from the request body, which the boundary reads as
  * "keep the stored credential" (ADR-013 D7; sending the `[Configured]`
  * mask back is refused, so the field is never pre-filled). The blocking
  * probe's outcome arrives as data in the create/update answer (D8) and is
- * rendered next to the save confirmation. Every failure — including a `409`
+ * rendered next to the save confirmation. Client-side checks mirror the
+ * store's create grammar (the id pattern, the absolute http(s) baseUrl, the
+ * non-empty create apiKey) and surface their refusals as the in-modal
+ * alert — a refused create is operator-readable, never a silent no-op.
+ * Every failure — including a `409`
  * `resource_in_use` delete — surfaces as an alert carrying the OpenAI
- * envelope's message.
+ * envelope's message. Deletion is confirmed through the shared
+ * ConfirmModal (Esc / backdrop / Cancel dismiss; only Delete proceeds).
  */
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { Copy, Download, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { Alert, Badge, Button, Card, Form, Spinner, Table } from "react-bootstrap";
 import {
   CONFIGURED_MASK,
   createUpstream,
   deleteUpstream,
+  fetchUpstreamModels,
   fetchUpstreams,
   updateUpstream,
   type ManagedUpstream,
+  type UpstreamModel,
   type UpstreamWriteRequest,
   type UpstreamWriteResponse,
 } from "../api.ts";
+import { ConfirmModal, type ConfirmDialog } from "../ui/ConfirmModal.tsx";
+import { EditorModal } from "../ui/EditorModal.tsx";
 
 /** The one upstream implementation type the config grammar accepts today. */
 const UPSTREAM_TYPES = ["openai-compatible"] as const;
@@ -56,6 +78,233 @@ function formFor(upstream: ManagedUpstream): FormState {
   };
 }
 
+/**
+ * The upstream id grammar — mirrors `UPSTREAM_ID_PATTERN` in
+ * src/config/schema.ts, where the store re-validates authoritatively:
+ * lowercase letters, digits, hyphens; never "/" (ids ride URL paths).
+ */
+const UPSTREAM_ID_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
+
+/** An absolute http(s) URL — the store's `baseUrl` rule (schema's `isHttpUrl`). */
+function isHttpUrl(value: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  return url.protocol === "http:" || url.protocol === "https:";
+}
+
+/**
+ * The client-side pass over the store's entry grammar — convenience only,
+ * exactly like the Models section's: every violation surfaces as a visible
+ * in-modal alert, never a silent refusal (a refused create stays
+ * operator-readable — the SPA contract's "never silent" rule), and the
+ * store re-validates the submitted body authoritatively (its value-free
+ * `400` problem lines land as the alert through the same error state).
+ */
+function validateForm(form: FormState, editing: boolean): string | null {
+  if (!editing) {
+    const id = form.id.trim();
+    if (id === "") return "id is required.";
+    if (!UPSTREAM_ID_PATTERN.test(id)) {
+      return `id "${id}" must match ^[a-z0-9][a-z0-9-]*$ (lowercase letters, digits, hyphens; never "/").`;
+    }
+  }
+  const baseUrl = form.baseUrl.trim();
+  if (baseUrl === "") return "baseUrl is required.";
+  if (!isHttpUrl(baseUrl)) {
+    return `baseUrl "${baseUrl}" must be an absolute http(s) URL including the API root with "/v1" (e.g. http://localhost:8080/v1).`;
+  }
+  // The grammar demands a non-empty apiKey on create even for a keyless
+  // local server — the value rides upstream as the Bearer credential only,
+  // so any placeholder works; on edit an empty field means "keep the
+  // stored credential" (D7) and needs no check.
+  if (!editing && form.apiKey.trim() === "") {
+    return 'apiKey is required on create — even a keyless local server needs a non-empty value; any placeholder (e.g. "sk-local") works.';
+  }
+  return null;
+}
+
+/** One upstream's live listing state within this section visit. */
+type Listing =
+  | { kind: "idle" }
+  | { kind: "loading" }
+  | { kind: "error"; message: string }
+  | { kind: "loaded"; models: readonly UpstreamModel[]; fetchedAt: string };
+
+/** Clipboard write with a plain-DOM fallback for non-secure contexts. */
+async function copyText(text: string): Promise<void> {
+  if (navigator.clipboard !== undefined) {
+    await navigator.clipboard.writeText(text);
+    return;
+  }
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.setAttribute("readonly", "");
+  textarea.style.position = "fixed";
+  textarea.style.opacity = "0";
+  document.body.appendChild(textarea);
+  textarea.select();
+  try {
+    if (!document.execCommand("copy")) throw new Error("copy unavailable");
+  } finally {
+    document.body.removeChild(textarea);
+  }
+}
+
+/** A model id rendered as a click-to-copy control with transient feedback. */
+function CopyableModelId({ id }: { id: string }): ReactNode {
+  const [copied, setCopied] = useState(false);
+
+  const copy = useCallback(async (): Promise<void> => {
+    try {
+      await copyText(id);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1500);
+    } catch {
+      setCopied(false);
+    }
+  }, [id]);
+
+  return (
+    <Button
+      type="button"
+      variant="link"
+      size="sm"
+      className="p-0 text-start align-baseline"
+      onClick={() => void copy()}
+      title={`Copy model id "${id}"`}
+    >
+      <Copy aria-hidden="true" className="me-1 align-middle" size={12} />
+      <code>{copied ? "copied ✓" : id}</code>
+    </Button>
+  );
+}
+
+/** The filtered, click-to-copy model table of one loaded listing. */
+function ModelList({ models, upstreamId }: { models: readonly UpstreamModel[]; upstreamId: string }): ReactNode {
+  const [query, setQuery] = useState("");
+  const needle = query.trim().toLowerCase();
+  const visible = needle === ""
+    ? models
+    : models.filter((model) => typeof model.id === "string" && model.id.toLowerCase().includes(needle));
+
+  return (
+    <>
+      <Form.Control
+        type="search"
+        size="sm"
+        className="mb-2"
+        placeholder="Filter by model id…"
+        aria-label={`Filter models of upstream ${upstreamId}`}
+        value={query}
+        onChange={(event) => setQuery(event.target.value)}
+      />
+      {models.length === 0 ? (
+        <p className="text-body-secondary small mb-0">The upstream reports no models.</p>
+      ) : visible.length === 0 ? (
+        <p className="text-body-secondary small mb-0">No models match “{query.trim()}”.</p>
+      ) : (
+        <Table size="sm" className="align-middle mb-2">
+          <thead>
+            <tr>
+              <th scope="col">model id</th>
+              <th scope="col">owned_by</th>
+              <th scope="col">created</th>
+            </tr>
+          </thead>
+          <tbody>
+            {visible.map((model) => (
+              <tr key={model.id}>
+                <td>
+                  <CopyableModelId id={model.id} />
+                </td>
+                <td>{model.owned_by}</td>
+                <td>
+                  {typeof model.created === "number"
+                    ? new Date(model.created * 1000).toLocaleString()
+                    : "—"}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </Table>
+      )}
+      <p className="text-body-secondary small mb-0">
+        Click a model id to copy it — paste it as a route’s <code>model</code> on the Models
+        form, with <code>routes[].upstream</code> = <code>{upstreamId}</code>.
+      </p>
+    </>
+  );
+}
+
+/** One upstream card: probe state and its on-demand live listing — the one
+ * "Load models" affordance (its fetch carries `?discover=1`, so every load
+ * also refreshes the metadata slice, ADR-010). */
+function UpstreamCard({
+  upstream,
+  listing,
+  onLoad,
+}: {
+  upstream: ManagedUpstream;
+  listing: Listing;
+  onLoad: (upstreamId: string) => void;
+}): ReactNode {
+  const loading = listing.kind === "loading";
+  return (
+    <Card className="mb-3">
+      <Card.Header className="d-flex align-items-center justify-content-between gap-2">
+        <span className="d-flex align-items-center gap-2">
+          <code>{upstream.id}</code>
+          <span className="text-body-secondary">{upstream.type}</span>
+          {upstream.probe !== undefined && (
+            <Badge bg={upstream.probe === "ok" ? "success" : "danger"} text="white">
+              {upstream.probe}
+            </Badge>
+          )}
+        </span>
+        <span className="d-flex align-items-center gap-2">
+          <Button
+            type="button"
+            variant="outline-primary"
+            size="sm"
+            className="d-inline-flex align-items-center gap-1"
+            onClick={() => onLoad(upstream.id)}
+            disabled={loading}
+          >
+            {loading && <Spinner as="span" size="sm" aria-hidden="true" />}
+            <Download aria-hidden="true" size={14} />
+            {listing.kind === "loaded" ? "Reload models" : "Load models"}
+          </Button>
+        </span>
+      </Card.Header>
+      <Card.Body>
+        {listing.kind === "idle" && (
+          <p className="text-body-secondary small mb-0">
+            Not loaded yet — “Load models” fetches the upstream’s current catalog live.
+          </p>
+        )}
+        {listing.kind === "error" && (
+          <Alert variant="danger" className="py-2 small mb-0">
+            Failed to load models: {listing.message}
+          </Alert>
+        )}
+        {listing.kind === "loaded" && (
+          <>
+            <p className="text-body-secondary small mb-2">
+              {listing.models.length} model{listing.models.length === 1 ? "" : "s"} · fetched{" "}
+              {new Date(listing.fetchedAt).toLocaleString()}
+            </p>
+            <ModelList models={listing.models} upstreamId={upstream.id} />
+          </>
+        )}
+      </Card.Body>
+    </Card>
+  );
+}
+
 export function UpstreamsSection(): ReactNode {
   const [upstreams, setUpstreams] = useState<readonly ManagedUpstream[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -65,6 +314,11 @@ export function UpstreamsSection(): ReactNode {
   const [busy, setBusy] = useState(false);
   /** The saved entry's probe verdict (D8) — data next to the confirmation. */
   const [probe, setProbe] = useState<UpstreamWriteResponse["probe"] | null>(null);
+  /** Per-upstream live listing state ("Load models", ADR-010 as amended by
+   * ADR-010 — the fetch carries `?discover=1` and refreshes the slice). */
+  const [listings, setListings] = useState<Record<string, Listing>>({});
+  /** The pending delete confirmation — open exactly while non-null (ConfirmModal). */
+  const [dialog, setDialog] = useState<ConfirmDialog | null>(null);
 
   const refresh = useCallback(async (): Promise<void> => {
     setLoading(true);
@@ -117,7 +371,13 @@ export function UpstreamsSection(): ReactNode {
       ...(form.apiKey !== "" ? { apiKey: form.apiKey } : {}),
       ...(form.tlsFingerprint !== "" ? { tlsFingerprint: form.tlsFingerprint } : {}),
     };
-    if (!editing && (form.id.trim() === "" || form.apiKey === "")) return; // create requires both
+    // The client-side grammar pass — a refusal lands as the in-modal alert,
+    // never a silent no-op; the store stays authoritative on the body.
+    const problem = validateForm(form, editing);
+    if (problem !== null) {
+      setError(problem);
+      return;
+    }
 
     setBusy(true);
     setProbe(null);
@@ -139,22 +399,65 @@ export function UpstreamsSection(): ReactNode {
   };
 
   const remove = (upstream: ManagedUpstream): void => {
-    if (!window.confirm(`Delete upstream "${upstream.id}"?`)) return;
-    setBusy(true);
-    setError(null);
+    setDialog({
+      title: "Delete upstream",
+      body: (
+        <>
+          Delete upstream <code>{upstream.id}</code>?
+        </>
+      ),
+      confirmLabel: "Delete",
+      destructive: true,
+      onConfirm: () => {
+        setDialog(null);
+        setBusy(true);
+        setError(null);
+        void (async (): Promise<void> => {
+          try {
+            await deleteUpstream(upstream.id);
+            await refresh();
+          } catch (cause) {
+            // The 409 resource_in_use envelope's message (the referencing
+            // models) and every other refusal land here, as an alert.
+            setError(cause instanceof Error ? cause.message : String(cause));
+          } finally {
+            setBusy(false);
+          }
+        })();
+      },
+    });
+  };
+
+  /** One live listing per upstream, on the explicit "Load models" click —
+   * the fetch carries `?discover=1` (ADR-010): a successful load also swaps
+   * the upstream's metadata slice, so the refreshed minima fold into the
+   * Models section's `meta` rows on their next read (no re-read on this
+   * tab); a failure answers the 502 envelope, and retain-last-good keeps
+   * the previous slice serving. */
+  const load = useCallback((upstreamId: string): void => {
+    setListings((current) => ({ ...current, [upstreamId]: { kind: "loading" } }));
     void (async (): Promise<void> => {
       try {
-        await deleteUpstream(upstream.id);
-        await refresh();
+        const listing = await fetchUpstreamModels(upstreamId, { discover: true });
+        setListings((current) => ({
+          ...current,
+          [upstreamId]: {
+            kind: "loaded",
+            models: listing.models,
+            fetchedAt: listing.fetchedAt,
+          },
+        }));
       } catch (cause) {
-        // The 409 resource_in_use envelope's message (the referencing
-        // models) and every other refusal land here, as an alert.
-        setError(cause instanceof Error ? cause.message : String(cause));
-      } finally {
-        setBusy(false);
+        setListings((current) => ({
+          ...current,
+          [upstreamId]: {
+            kind: "error",
+            message: cause instanceof Error ? cause.message : String(cause),
+          },
+        }));
       }
     })();
-  };
+  }, []);
 
   const editing = typeof editor === "string";
 
@@ -165,44 +468,49 @@ export function UpstreamsSection(): ReactNode {
           Upstreams
         </h1>
         <span className="d-flex align-items-center gap-2">
-          <button
+          <Button
             type="button"
-            className="btn btn-sm btn-primary"
+            variant="primary"
+            size="sm"
+            className="d-inline-flex align-items-center gap-1"
             onClick={openCreate}
             disabled={editor !== null}
           >
+            <Plus aria-hidden="true" size={14} />
             Add upstream
-          </button>
-          <button
+          </Button>
+          <Button
             type="button"
-            className="btn btn-sm btn-outline-secondary"
+            variant="outline-secondary"
+            size="sm"
+            className="d-inline-flex align-items-center gap-1"
             onClick={() => void refresh()}
             disabled={loading || editor !== null}
           >
+            <RefreshCw aria-hidden="true" size={14} />
             Refresh
-          </button>
+          </Button>
         </span>
       </div>
       <p className="text-body-secondary">
         Every configured upstream, in config order — create, edit, or delete;
         changes write through to config.json and hot-apply without a restart.
+        Each card loads the upstream’s live model catalog on demand — the
+        load also refreshes that upstream’s metadata slice.
       </p>
 
-      {error !== null && (
-        <div className="alert alert-danger" role="alert">
-          {error}
-        </div>
-      )}
+      {/* Page-level failures (refresh, delete) — submit errors render inside the editor modal. */}
+      {editor === null && error !== null && <Alert variant="danger">{error}</Alert>}
 
       {probe !== null && (
-        <div className={`alert ${probe.ok ? "alert-success" : "alert-warning"} py-2`} role="status">
+        <Alert variant={probe.ok ? "success" : "warning"} className="py-2" role="status">
           Saved. Probe: {probe.ok ? "ok" : `failed — ${probe.reason ?? "unknown reason"}`}
-        </div>
+        </Alert>
       )}
 
       {loading && (
         <div className="d-flex justify-content-center py-5" role="status">
-          <div className="spinner-border" aria-hidden="true"></div>
+          <Spinner animation="border" aria-hidden="true" />
           <span className="visually-hidden">Loading…</span>
         </div>
       )}
@@ -211,7 +519,7 @@ export function UpstreamsSection(): ReactNode {
         upstreams.length === 0 ? (
           <p className="text-body-secondary">No upstreams configured — add the first one.</p>
         ) : (
-          <table className="table align-middle">
+          <Table className="align-middle">
             <thead>
               <tr>
                 <th scope="col">id</th>
@@ -235,13 +543,9 @@ export function UpstreamsSection(): ReactNode {
                     {upstream.probe === undefined ? (
                       "—"
                     ) : (
-                      <span
-                        className={`badge ${
-                          upstream.probe === "ok" ? "text-bg-success" : "text-bg-danger"
-                        }`}
-                      >
+                      <Badge bg={upstream.probe === "ok" ? "success" : "danger"} text="white">
                         {upstream.probe}
-                      </span>
+                      </Badge>
                     )}
                   </td>
                   <td>{upstream.reason ?? "—"}</td>
@@ -253,135 +557,132 @@ export function UpstreamsSection(): ReactNode {
                   <td>{upstream.tlsFingerprint ?? "—"}</td>
                   <td>
                     <span className="d-inline-flex gap-1">
-                      <button
+                      <Button
                         type="button"
-                        className="btn btn-sm btn-outline-secondary"
+                        variant="outline-secondary"
+                        size="sm"
+                        className="d-inline-flex align-items-center gap-1"
                         onClick={() => openEdit(upstream)}
                         disabled={editor !== null}
                       >
+                        <Pencil aria-hidden="true" size={14} />
                         Edit
-                      </button>
-                      <button
+                      </Button>
+                      <Button
                         type="button"
-                        className="btn btn-sm btn-outline-danger"
+                        variant="outline-danger"
+                        size="sm"
+                        className="d-inline-flex align-items-center gap-1"
                         onClick={() => remove(upstream)}
                         disabled={busy || editor !== null}
                       >
+                        <Trash2 aria-hidden="true" size={14} />
                         Delete
-                      </button>
+                      </Button>
                     </span>
                   </td>
                 </tr>
               ))}
             </tbody>
-          </table>
+          </Table>
         )
       )}
 
-      {editor !== null && (
-        <form className="card mt-3" onSubmit={submit}>
-          <div className="card-body">
-            <h2 className="h5 card-title">{editing ? `Edit upstream ${editor}` : "Add upstream"}</h2>
-            <div className="row g-3">
-              <div className="col-md-4">
-                <label className="form-label" htmlFor="upstream-type">
-                  type
-                </label>
-                <select
-                  id="upstream-type"
-                  className="form-select"
-                  value={form.type}
-                  onChange={(event) => setForm({ ...form, type: event.target.value })}
-                >
-                  {UPSTREAM_TYPES.map((type) => (
-                    <option key={type} value={type}>
-                      {type}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="col-md-4">
-                <label className="form-label" htmlFor="upstream-id">
-                  id
-                </label>
-                <input
-                  id="upstream-id"
-                  className="form-control"
-                  value={form.id}
-                  onChange={(event) => setForm({ ...form, id: event.target.value })}
-                  disabled={editing}
-                  required={!editing}
-                />
-                {editing && (
-                  <div className="form-text">The id is immutable — the path parameter owns it.</div>
-                )}
-              </div>
-              <div className="col-md-4">
-                <label className="form-label" htmlFor="upstream-base-url">
-                  baseUrl
-                </label>
-                <input
-                  id="upstream-base-url"
-                  className="form-control"
-                  type="url"
-                  value={form.baseUrl}
-                  onChange={(event) => setForm({ ...form, baseUrl: event.target.value })}
-                  required
-                  placeholder="https://api.example.com/v1"
-                />
-              </div>
-              <div className="col-md-6">
-                <label className="form-label" htmlFor="upstream-api-key">
-                  apiKey {editing && <span className="text-body-secondary">(пусто = не менять)</span>}
-                </label>
-                <input
-                  id="upstream-api-key"
-                  className="form-control"
-                  type="password"
-                  autoComplete="new-password"
-                  value={form.apiKey}
-                  onChange={(event) => setForm({ ...form, apiKey: event.target.value })}
-                  required={!editing}
-                  placeholder={editing ? `пусто = не менять (сейчас ${CONFIGURED_MASK})` : "provider API key"}
-                />
-                <div className="form-text">
-                  {editing
-                    ? "Leave empty to keep the stored credential — the stored value is never served back."
-                    : "Required on create; stored once, served back only as the mask."}
-                </div>
-              </div>
-              <div className="col-md-6">
-                <label className="form-label" htmlFor="upstream-tls-pin">
-                  tlsFingerprint {editing && <span className="text-body-secondary">(пусто = не менять)</span>}
-                </label>
-                <input
-                  id="upstream-tls-pin"
-                  className="form-control font-monospace"
-                  value={form.tlsFingerprint}
-                  onChange={(event) => setForm({ ...form, tlsFingerprint: event.target.value })}
-                  placeholder={editing ? `пусто = не менять${upstreams?.find((u) => u.id === editor)?.tlsFingerprint == null ? " (сейчас не задан)" : ` (сейчас ${CONFIGURED_MASK})`}` : "optional SHA-256 pin"}
-                />
-                <div className="form-text">
-                  Optional TLS certificate pin. Leave empty to keep the stored pin.
-                </div>
-              </div>
-            </div>
-            <div className="d-flex gap-2 mt-3">
-              <button className="btn btn-primary" type="submit" disabled={busy}>
-                {busy && <span className="spinner-border spinner-border-sm me-2" aria-hidden="true"></span>}
-                {editing ? "Save" : "Create"}
-              </button>
-              <button className="btn btn-outline-secondary" type="button" onClick={close} disabled={busy}>
-                Cancel
-              </button>
-            </div>
-            <p className="form-text mb-0 mt-2">
-              Saving probes the upstream synchronously (within the probe budget) — a failed
-              probe is reported, not cancelled: the change still lands.
-            </p>
-          </div>
-        </form>
+      {!loading && upstreams !== null && upstreams.length > 0 && (
+        <>
+          {upstreams.map((upstream) => (
+            <UpstreamCard
+              key={upstream.id}
+              upstream={upstream}
+              listing={listings[upstream.id] ?? { kind: "idle" }}
+              onLoad={load}
+            />
+          ))}
+        </>
       )}
+
+      {/* The create/edit editor — the shared EditorModal shell over the table. */}
+      <EditorModal
+        show={editor !== null}
+        title={editing ? `Edit upstream ${editor}` : "Add upstream"}
+        editing={editing}
+        busy={busy}
+        onClose={close}
+        onSubmit={submit}
+      >
+          {error !== null && <Alert variant="danger">{error}</Alert>}
+          <div className="row g-3">
+            <Form.Group as="div" className="col-md-4" controlId="upstream-type">
+              <Form.Label>type</Form.Label>
+              <Form.Select
+                value={form.type}
+                onChange={(event) => setForm({ ...form, type: event.target.value })}
+              >
+                {UPSTREAM_TYPES.map((type) => (
+                  <option key={type} value={type}>
+                    {type}
+                  </option>
+                ))}
+              </Form.Select>
+            </Form.Group>
+            <Form.Group as="div" className="col-md-4" controlId="upstream-id">
+              <Form.Label>id</Form.Label>
+              <Form.Control
+                value={form.id}
+                onChange={(event) => setForm({ ...form, id: event.target.value })}
+                disabled={editing}
+              />
+              {editing && (
+                <div className="form-text">The id is immutable — the path parameter owns it.</div>
+              )}
+            </Form.Group>
+            <Form.Group as="div" className="col-md-4" controlId="upstream-base-url">
+              <Form.Label>baseUrl</Form.Label>
+              <Form.Control
+                value={form.baseUrl}
+                onChange={(event) => setForm({ ...form, baseUrl: event.target.value })}
+                placeholder="https://api.example.com/v1"
+              />
+            </Form.Group>
+            <Form.Group as="div" className="col-md-6" controlId="upstream-api-key">
+              <Form.Label>
+                apiKey {editing && <span className="text-body-secondary">(пусто = не менять)</span>}
+              </Form.Label>
+              <Form.Control
+                type="password"
+                autoComplete="new-password"
+                value={form.apiKey}
+                onChange={(event) => setForm({ ...form, apiKey: event.target.value })}
+                placeholder={editing ? `пусто = не менять (сейчас ${CONFIGURED_MASK})` : "provider API key"}
+              />
+              <div className="form-text">
+                {editing
+                  ? "Leave empty to keep the stored credential — the stored value is never served back."
+                  : 'Required on create — even a keyless local server takes any placeholder (e.g. "sk-local"); stored once, served back only as the mask.'}
+              </div>
+            </Form.Group>
+            <Form.Group as="div" className="col-md-6" controlId="upstream-tls-pin">
+              <Form.Label>
+                tlsFingerprint {editing && <span className="text-body-secondary">(пусто = не менять)</span>}
+              </Form.Label>
+              <Form.Control
+                className="font-monospace"
+                value={form.tlsFingerprint}
+                onChange={(event) => setForm({ ...form, tlsFingerprint: event.target.value })}
+                placeholder={editing ? `пусто = не менять${upstreams?.find((u) => u.id === editor)?.tlsFingerprint == null ? " (сейчас не задан)" : ` (сейчас ${CONFIGURED_MASK})`}` : "optional SHA-256 pin"}
+              />
+              <div className="form-text">
+                Optional TLS certificate pin. Leave empty to keep the stored pin.
+              </div>
+            </Form.Group>
+          </div>
+          <p className="form-text mb-0">
+            Saving probes the upstream synchronously (within the probe budget) — a failed
+            probe is reported, not cancelled: the change still lands.
+          </p>
+      </EditorModal>
+
+      <ConfirmModal dialog={dialog} onDismiss={() => setDialog(null)} />
     </section>
   );
 }
