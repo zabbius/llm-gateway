@@ -1,7 +1,7 @@
 /**
  * The wire-contract description module — the OpenAPI document's single
  * source: zod schemas for every gateway-served JSON shape, the
- * `describeRoute` operation configs for all twenty-two routes, and the
+ * `describeRoute` operation configs for all twenty-three routes, and the
  * document options (title, servers, the two security schemes).
  * Descriptive only: nothing here validates a request or a response
  * (no `validator()` middleware — request handling stays exactly as it
@@ -177,10 +177,12 @@ export const StatusResponseSchema = z.object({
 /* ------------------------------------------------------------------ *
  * The redacted configuration-view entry shapes (specs/contracts/
  * gateway-management.md, masking rule): the fixed mask literal
- * "[Configured]" replaces every credential before a view is built, so
- * the mask is part of the wire contract itself (src/config/redact.ts
- * `CONFIGURED_MASK` is the runtime source); these entry shapes are the
- * base of the ADR-013 managed-entry schemas below.
+ * "[Configured]" replaces every credential (apiKey, passwordHash)
+ * before a view is built, so the mask is part of the wire contract
+ * itself (src/config/redact.ts `CONFIGURED_MASK` is the runtime
+ * source); the TLS pin is not a credential — publicly derivable from
+ * the upstream's own certificate, served verbatim (ADR-017). These
+ * entry shapes are the base of the ADR-013 managed-entry schemas below.
  * ------------------------------------------------------------------ */
 
 /** The fixed credential mask — deliberately distinct from the log censor's "[Redacted]". */
@@ -218,32 +220,56 @@ export const UpstreamModelListSchema = z.object({
 });
 
 /* ------------------------------------------------------------------ *
+ * `POST /api/tls-fingerprint` — the operator-triggered TLS fingerprint
+ * probe (ADR-017): `{ url, pin, fetchedAt }` — the SPKI pin of the
+ * certificate the body's https endpoint currently serves, the exact
+ * string an upstream entry's `tlsFingerprint` field expects (ADR-004).
+ * ------------------------------------------------------------------ */
+
+/** The probe request body — one https URL, no other key. */
+export const TlsFingerprintRequestSchema = z.object({
+  url: z.string(),
+});
+
+/** The probe answer — the pin is a public fact, served verbatim (no mask). */
+export const TlsFingerprintResponseSchema = z.object({
+  /** The probed URL, echoed as received. */
+  url: z.string(),
+  /** `base64(SHA-256(SPKI DER))` of the served leaf certificate. */
+  pin: z.string(),
+  /** ISO-8601 instant the gateway completed the handshake. */
+  fetchedAt: z.string(),
+});
+
+/* ------------------------------------------------------------------ *
  * Upstream management CRUD — `GET`/`POST /api/upstreams`,
  * `GET`/`PUT`/`DELETE /api/upstreams/:id` (ADR-013): the write half of the
  * management boundary over the `upstreams` collection. Entries are served
- * through the redacted view — the mask literals below are the wire contract
- * (the runtime source is `CONFIGURED_MASK`, src/config/redact.ts). Create
+ * through the redacted view — the apiKey mask literal below is the wire
+ * contract (the runtime source is `CONFIGURED_MASK`, src/config/redact.ts);
+ * the pin rides the view verbatim (ADR-017). Create
  * and update answer the blocking probe's outcome as data (D8) — a failed
  * probe never cancels the mutation; delete refuses an in-use upstream with
  * the `409 resource_in_use` envelope (D6).
  * ------------------------------------------------------------------ */
 
 /**
- * The masked upstream entry as every management read serves it (D7): the
- * credential and the TLS pin are the fixed mask literal, `proxy` is served
- * verbatim (`null` when the upstream connects directly) — it is not key
- * material, the grammar forbids userinfo in a proxy URL (ADR-015).
+ * The upstream entry as every management read serves it (D7): the credential
+ * is the fixed mask literal — the one value the view never carries back;
+ * `proxy` and `tlsFingerprint` are served verbatim (`null` when absent) —
+ * neither is key material (a proxy URL forbids userinfo, ADR-015; a pin is
+ * publicly derivable from the upstream's own certificate, ADR-017).
  */
 export const ManagedUpstreamSchema = z.object({
   type: z.enum(["openai-compatible"]),
   id: z.string(),
   baseUrl: z.string(),
   apiKey: z.literal(CONFIGURED_MASK),
-  tlsFingerprint: z.union([z.literal(CONFIGURED_MASK), z.null()]),
+  tlsFingerprint: z.string().nullable(),
   proxy: z.string().nullable(),
 });
 
-/** The `GET /api/upstreams` answer — config order, entries masked. */
+/** The `GET /api/upstreams` answer — config order; the credential masked, pin/proxy verbatim. */
 export const UpstreamListSchema = z.object({
   upstreams: z.array(ManagedUpstreamSchema),
 });
@@ -262,8 +288,8 @@ export const UpstreamListSchema = z.object({
  * URL with an explicit port and no userinfo): absent keeps the stored value
  * on update, `null` or the exact `""` clears it (on create the same as
  * absent). A whitespace-only string is neither a value nor a clear for any
- * of the three — 400 `must not be whitespace-only` — and the view's mask
- * literal `[Configured]` is a display fact, never an input — 400. A JSON
+ * of the three — 400 `must not be whitespace-only` — and the mask literal
+ * `[Configured]` is a display fact, never an input — 400. A JSON
  * `null` on any other key is the key not set — it reads exactly as if
  * omitted (a required key is reported missing, an inherited one is
  * inherited). Unknown keys are rejected by the store.
@@ -277,7 +303,7 @@ export const UpstreamWriteRequestSchema = z.object({
   proxy: z.string().nullable().optional(),
 });
 
-/** The create/update answer — the current masked entry plus the probe outcome. */
+/** The create/update answer — the current entry (credential masked, pin/proxy verbatim) plus the probe outcome. */
 export const UpstreamWriteResponseSchema = z.object({
   upstream: ManagedUpstreamSchema,
   probe: z.object({
@@ -507,13 +533,13 @@ const CLIENT_NAME_PARAMETER = {
  *     the absent field (on create `null` reads as missing, `""` as empty);
  *   - a whitespace-only string is neither a value nor a clear — 400
  *     `must not be whitespace-only`;
- *   - the view's mask literal `[Configured]` is a display fact, never a
+ *   - the mask literal `[Configured]` is a display fact, never a
  *     credential — 400.
  * Every refusal is a value-free problem line: no key, pin or proxy value
  * is ever echoed back.
  */
 const WRITE_GRAMMAR_POLICY =
-  "Write-body wire grammar (one policy for every management write): absent = keep — an omitted `apiKey`, `tlsFingerprint` or `proxy` keeps the stored value on update (on create a missing `apiKey` is the 400 \"missing\" line; a missing pin or proxy is simply not set). `null` or the exact empty string `\"\"` = clear — one signal: on the optional `tlsFingerprint` / `proxy` it clears the value; on the required `apiKey` it is refused with 400 `cannot be cleared` — there is no credential-less entry, so send a new value, or omit the field to keep the stored one (on create `null` reads as missing and `\"\"` as empty — 400 either way). A whitespace-only string is neither a value nor a clear — 400 `must not be whitespace-only`. The view's mask literal `[Configured]` is a display fact, never a credential — 400. Every refusal is a value-free problem line.";
+  "Write-body wire grammar (one policy for every management write): absent = keep — an omitted `apiKey`, `tlsFingerprint` or `proxy` keeps the stored value on update (on create a missing `apiKey` is the 400 \"missing\" line; a missing pin or proxy is simply not set). `null` or the exact empty string `\"\"` = clear — one signal: on the optional `tlsFingerprint` / `proxy` it clears the value; on the required `apiKey` it is refused with 400 `cannot be cleared` — there is no credential-less entry, so send a new value, or omit the field to keep the stored one (on create `null` reads as missing and `\"\"` as empty — 400 either way). A whitespace-only string is neither a value nor a clear — 400 `must not be whitespace-only`. The mask literal `[Configured]` is a display fact, never a credential — 400. Every refusal is a value-free problem line.";
 
 /* ------------------------------------------------------------------ *
  * Route descriptions — every route of specs/contracts/client-gateway.md
@@ -672,17 +698,41 @@ export const ROUTE_DESCRIPTIONS = {
     },
   },
 
-  /** `GET /api/upstreams` — every configured upstream, masked (ADR-013). */
+  /** `POST /api/tls-fingerprint` — the ADR-017 TLS fingerprint probe. */
+  probeTlsFingerprint: {
+    tags: ["Management"],
+    operationId: "probeTlsFingerprint",
+    summary: "TLS fingerprint of an https endpoint",
+    description:
+      "The boundary's operator-triggered TLS fingerprint probe (ADR-017): a bare TLS handshake against the body's https URL answers `base64(SHA-256(SPKI DER))` of the served leaf certificate — the exact string an upstream entry's `tlsFingerprint` field expects (ADR-004). No HTTP request is sent and no credential is involved; certificate verification is disabled because a pinned endpoint's chain need not be publicly trusted; the probe is direct-connection only (a `proxy` hop is not accepted — any key other than `url` is refused with the 400 envelope). https-only is a validation rule: a missing, non-string, unparseable, or non-https `url` is the 400 envelope, while a failed handshake, a refused connection, or an expired budget (10 s) is the 502 envelope with a log-safe, credential-free reason. The pin is a publicly derivable fact and is served verbatim — by this answer and by the management view alike (ADR-017); only the credential (`apiKey`) is masked.",
+    security: [{ cookieAuth: [] }],
+    responses: {
+      "200": {
+        description: "The served leaf certificate's SPKI pin plus the handshake instant.",
+        content: { "application/json": { schema: resolver(TlsFingerprintResponseSchema) } },
+      },
+      "400": errorEnvelope(
+        "The body is not an application/json object, a key other than `url` is present, or `url` is missing, not a string, not an absolute URL, or not https — `invalid_request_error`, no code (validation, not an upstream failure).",
+      ),
+      "401": errorEnvelope("No valid session cookie while the session gate is mounted (ADR-007)."),
+      "413": errorEnvelope("The body exceeds the configured request-body cap — `request_too_large`."),
+      "502": errorEnvelope(
+        "The handshake failed, the connection was refused, or the probe budget expired — `api_error` / `upstream_error`; the message names the URL and a log-safe failure fact only.",
+      ),
+    },
+  },
+
+  /** `GET /api/upstreams` — every configured upstream; the credential masked, pin/proxy verbatim (ADR-013, ADR-017). */
   listUpstreams: {
     tags: ["Management"],
     operationId: "listUpstreams",
     summary: "List configured upstreams",
     description:
-      "Every configured upstream through the runtime configuration store's redacted view (ADR-013), in config order — credentials replaced by the fixed mask \"[Configured]\" before anything crosses the boundary. Pure read: no upstream contact, no file read. Reflects runtime mutations immediately (the store's current state, not the startup snapshot).",
+      "Every configured upstream through the runtime configuration store's redacted view (ADR-013), in config order — the credential replaced by the fixed mask \"[Configured]\" before anything crosses the boundary, the pin and proxy verbatim (neither is a credential — ADR-015, ADR-017). Pure read: no upstream contact, no file read. Reflects runtime mutations immediately (the store's current state, not the startup snapshot).",
     security: [{ cookieAuth: [] }],
     responses: {
       "200": {
-        description: "The masked upstream entries, config order.",
+        description: "The upstream entries — credential masked, pin/proxy verbatim — config order.",
         content: { "application/json": { schema: resolver(UpstreamListSchema) } },
       },
       "401": errorEnvelope("No valid session cookie while the session gate is mounted (ADR-007)."),
@@ -704,7 +754,7 @@ export const ROUTE_DESCRIPTIONS = {
     },
     responses: {
       "200": {
-        description: "Created — the masked entry plus the blocking probe's outcome (D8: a failed probe is data).",
+        description: "Created — the entry (credential masked, pin/proxy verbatim) plus the blocking probe's outcome (D8: a failed probe is data).",
         content: { "application/json": { schema: resolver(UpstreamWriteResponseSchema) } },
       },
       "400": errorEnvelope(
@@ -715,18 +765,18 @@ export const ROUTE_DESCRIPTIONS = {
     },
   },
 
-  /** `GET /api/upstreams/:id` — one configured upstream, masked (ADR-013). */
+  /** `GET /api/upstreams/:id` — one configured upstream; the credential masked, pin/proxy verbatim (ADR-013, ADR-017). */
   getUpstream: {
     tags: ["Management"],
     operationId: "getUpstream",
     summary: "Read one upstream",
     description:
-      "One configured upstream through the runtime configuration store's redacted view (ADR-013) — masked like every management read. An unknown id is the 404 envelope, answered before anything else.",
+      "One configured upstream through the runtime configuration store's redacted view (ADR-013) — the credential masked like every management read, the pin and proxy verbatim (ADR-017). An unknown id is the 404 envelope, answered before anything else.",
     security: [{ cookieAuth: [] }],
     parameters: [UPSTREAM_ID_PARAMETER],
     responses: {
       "200": {
-        description: "The masked entry.",
+        description: "The entry — credential masked, pin/proxy verbatim.",
         content: { "application/json": { schema: resolver(ManagedUpstreamSchema) } },
       },
       "401": errorEnvelope("No valid session cookie while the session gate is mounted (ADR-007)."),
@@ -740,7 +790,7 @@ export const ROUTE_DESCRIPTIONS = {
     operationId: "updateUpstream",
     summary: "Update an upstream",
     description:
-      "Replaces an upstream entry (ADR-013): same validate → persist → hot-apply sequence as create. `type`, `baseUrl` required; the id is immutable. The three wire-grammar keys follow the one policy below: absent keeps the stored credential, pin and proxy (never a silent trust-widening by dropping a pin, ADR-004; never a silent egress-topology change by dropping a proxy, ADR-015); the clear signal clears a pin or a proxy — a cleared pin lands as absent, never as an empty string — but never the required credential; a whitespace-only value and the view's mask literal are never an input. A `proxy` value is an `http:` or `socks5:` URL with an explicit port and no userinfo, rejected value-free otherwise. Beyond those three keys a JSON `null` is the key not set — it reads exactly as if omitted, so a `null` `id` is inherited. A fresh instance replaces the old one under the same id and is probed within the startup probe budget (D8 — the outcome rides the answer as data); the next `/llm/v1` selection resolves the replacement — no restart. " +
+      "Replaces an upstream entry (ADR-013): same validate → persist → hot-apply sequence as create. `type`, `baseUrl` required; the id is immutable. The three wire-grammar keys follow the one policy below: absent keeps the stored credential, pin and proxy (never a silent trust-widening by dropping a pin, ADR-004; never a silent egress-topology change by dropping a proxy, ADR-015); the clear signal clears a pin or a proxy — a cleared pin lands as absent, never as an empty string — but never the required credential; a whitespace-only value and the mask literal are never an input. A `proxy` value is an `http:` or `socks5:` URL with an explicit port and no userinfo, rejected value-free otherwise. Beyond those three keys a JSON `null` is the key not set — it reads exactly as if omitted, so a `null` `id` is inherited. A fresh instance replaces the old one under the same id and is probed within the startup probe budget (D8 — the outcome rides the answer as data); the next `/llm/v1` selection resolves the replacement — no restart. " +
         WRITE_GRAMMAR_POLICY,
     security: [{ cookieAuth: [] }],
     parameters: [UPSTREAM_ID_PARAMETER],
@@ -750,7 +800,7 @@ export const ROUTE_DESCRIPTIONS = {
     },
     responses: {
       "200": {
-        description: "Updated — the masked entry plus the blocking probe's outcome (D8: a failed probe is data).",
+        description: "Updated — the entry (credential masked, pin/proxy verbatim) plus the blocking probe's outcome (D8: a failed probe is data).",
         content: { "application/json": { schema: resolver(UpstreamWriteResponseSchema) } },
       },
       "400": errorEnvelope(
@@ -1154,6 +1204,7 @@ export const OPENAPI_ROUTES = [
   { key: "updateClient", method: "PUT", path: "/api/clients/:name" },
   { key: "deleteClient", method: "DELETE", path: "/api/clients/:name" },
   { key: "listUpstreamModels", method: "GET", path: "/api/upstreams/:id/models" },
+  { key: "probeTlsFingerprint", method: "POST", path: "/api/tls-fingerprint" },
 ] as const satisfies readonly {
   key: keyof typeof ROUTE_DESCRIPTIONS;
   method: string;

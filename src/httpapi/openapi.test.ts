@@ -305,26 +305,28 @@ describe("the documenting surface: GET /docs and GET /docs/openapi.json", () => 
     // masking rule; CONFIGURED_MASK in src/config/redact.ts), so the document
     // legitimately describes it — but only in its contract-designated forms:
     // the ADR-013 management CRUD surfaces' own restatements of the rule —
-    // the masked-entry schemas the reads serve and the create/update prose
-    // that says the mask is rejected as input (the upstreams and clients
-    // surfaces; the models surface shares the upstreams prose shapes). Any
-    // other occurrence — a leaked rendered config view, an example payload —
-    // fails here. The counts are a snapshot: 12 consts are the masked-entry
-    // schemas the four reads and the four write answers serve; the 8 prose
-    // restatements are the two list routes' masking rule, the two create
+    // the masked-entry schemas' apiKey literal the reads serve (the upstream
+    // and clients surfaces; since ADR-017 the pin is NOT one of them — it
+    // rides the view verbatim) and the create/update prose that says the
+    // mask is rejected as input. Any other occurrence — a leaked rendered
+    // config view, an example payload — fails here. The counts are a
+    // snapshot: 8 consts are the apiKey literal across the four upstream
+    // reads/write answers and the four client reads/write answers; the 8
+    // prose strings are the two list routes' masking rule, the two create
     // routes' description (which names the mask twice — the "rejected as a
     // key" sentence and the shared wire-grammar policy) and 400 line, and
-    // the two update routes' shared policy — 22 raw mentions in all.
-    expect(raw.split(CONFIGURED_MASK).length - 1).toBe(22);
+    // the two update routes' shared policy — 18 raw mentions.
+    expect(raw.split(CONFIGURED_MASK).length - 1).toBe(18);
     const document = JSON.parse(raw) as unknown;
     const occurrences: { pointer: string[]; value: string }[] = [];
     collectMaskStrings(document, [], occurrences);
-    expect(occurrences).toHaveLength(20);
+    expect(occurrences).toHaveLength(16);
     const designatedPaths = new Set([
       "/api/upstreams",
       "/api/upstreams/{id}",
       "/api/clients",
       "/api/clients/{name}",
+      "/api/tls-fingerprint",
     ]);
     for (const occurrence of occurrences) {
       expect(occurrence.pointer[0]).toBe("paths");
@@ -333,7 +335,7 @@ describe("the documenting surface: GET /docs and GET /docs/openapi.json", () => 
     const prose = occurrences.filter((occurrence) => occurrence.pointer.at(-1) === "description");
     expect(prose).toHaveLength(8);
     const consts = occurrences.filter((occurrence) => occurrence.value === CONFIGURED_MASK);
-    expect(consts).toHaveLength(12);
+    expect(consts).toHaveLength(8);
 
     // No example payloads anywhere in the document — a rendered config view
     // would have to ride one.

@@ -22,7 +22,8 @@
  *                           never provider-specific routes) plus the
  *                           management surface: GET /api/status, the
  *                           operator-triggered GET /api/upstreams/:id/models
- *                           (ADR-005, ADR-010), and — when the
+ *                           (ADR-005, ADR-010), the operator-triggered
+ *                           POST /api/tls-fingerprint (ADR-017), and — when the
  *                           runtime configuration store is wired — the
  *                           management CRUD blocks (ADR-013): the [4d] one
  *                           over the `upstreams` collection (GET/POST
@@ -73,6 +74,7 @@ import { MetadataStore } from "../gateway/metastore.ts";
 import { handleModels } from "./handlers/models.ts";
 import { handleStatus } from "./handlers/status.ts";
 import { handleUpstreamModels } from "./handlers/upstream-models.ts";
+import { handleTlsFingerprint } from "./handlers/tls-fingerprint.ts";
 import { upstreamManagementHandlers } from "./handlers/upstreams.ts";
 import { modelAliasManagementHandlers } from "./handlers/model-aliases.ts";
 import { clientManagementHandlers } from "./handlers/clients.ts";
@@ -375,6 +377,15 @@ export function createApp(
   app.get(
     "/api/upstreams/:id/models",
     handleUpstreamModels(registry, discoveryStore, logger),
+  );
+  // POST /api/tls-fingerprint (ADR-017) — the boundary's operator-triggered
+  // TLS fingerprint probe: a bare handshake against the body's https URL
+  // (the upstream editor's "Get" affordance) answers the SPKI pin within
+  // the probe budget, or the 400 / 502 envelope otherwise. No HTTP request,
+  // no credentials; direct connection only.
+  app.post(
+    "/api/tls-fingerprint",
+    handleTlsFingerprint(logger, configuration.server.maxRequestBodyBytes),
   );
 
   // [4d] Management CRUD (ADR-013) — the runtime write half of the

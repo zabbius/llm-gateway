@@ -3,7 +3,8 @@
  * handlers/upstreams.ts`) through `createApp` — the full request path with
  * the runtime configuration store wired:
  *
- *  - reads list masked entries only (`[Configured]`, never the real key);
+ *  - reads carry the credential as the fixed mask (`[Configured]`, never the
+ *    real key) and the pin verbatim — public by construction (ADR-017);
  *  - create/update run validate → persist → hot-apply: the entry lands on
  *    disk and in the store, the fresh instance is probed within the budget
  *    (a failed probe is data in the answer, not a cancellation), registered,
@@ -519,10 +520,10 @@ describe("PUT /api/upstreams/:id", () => {
       (JSON.parse(await bodyText(response)) as { upstream: { tlsFingerprint: string | null; proxy: string | null } }).upstream;
     const PROXY = "http://proxy.example.com:3128";
 
-    // a set pin answers with the mask (D7: the view never carries the value);
-    // a set proxy — not a credential, the grammar forbids userinfo (ADR-015) —
-    // rides the view verbatim
-    expect((await answer(await put({ tlsFingerprint: SYNTHETIC_PIN }))).tlsFingerprint).toBe("[Configured]");
+    // a set pin rides the view verbatim — public by construction (ADR-017);
+    // a set proxy — not a credential either, the grammar forbids userinfo
+    // (ADR-015) — rides the view verbatim the same way
+    expect((await answer(await put({ tlsFingerprint: SYNTHETIC_PIN }))).tlsFingerprint).toBe(SYNTHETIC_PIN);
     expect(stored("tlsFingerprint")).toBe(SYNTHETIC_PIN);
     expect((await answer(await put({ proxy: PROXY }))).proxy).toBe(PROXY);
     expect(stored("proxy")).toBe(PROXY);
@@ -543,7 +544,7 @@ describe("PUT /api/upstreams/:id", () => {
     // as absent: the answer reads null, the file carries no key at all
     // (never the mask, never ""), and the list agrees
     for (const clear of [null, ""]) {
-      expect((await answer(await put({ tlsFingerprint: SYNTHETIC_PIN }))).tlsFingerprint).toBe("[Configured]");
+      expect((await answer(await put({ tlsFingerprint: SYNTHETIC_PIN }))).tlsFingerprint).toBe(SYNTHETIC_PIN);
       expect((await answer(await put({ tlsFingerprint: clear }))).tlsFingerprint).toBeNull();
       expect(stored("tlsFingerprint")).toBeUndefined();
 

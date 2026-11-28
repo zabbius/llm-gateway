@@ -174,15 +174,16 @@ interface GatewayConfig {
  * served by the management CRUD reads through the runtime store's
  * `ConfigStore.view` (gateway-management.md). The store rebuilds the view
  * from its current snapshot on demand, so a read after a mutation serves
- * the mutated, masked state. Every `apiKey` (upstream or client) is always
- * the fixed mask `[Configured]` (`CONFIGURED_MASK`, src/config/redact.ts);
- * `tlsFingerprint` is the mask when the normalized entry carries the key,
- * `null` when absent — a `null` or `""` configured value is normalized to
- * absent at load and on every management write (whitespace-only is a startup
- * problem / a wire `400`, ADR-016), so it never reaches the entry (or the
- * view) as `""`;
- * `baseUrl` and `proxy` are verbatim (not secret — the proxy grammar admits
- * no userinfo). `auth.passwordHash` is the same mask
+ * the mutated state. Every `apiKey` (upstream or client) is always the
+ * fixed mask `[Configured]` (`CONFIGURED_MASK`, src/config/redact.ts) —
+ * the mask set is exactly the credential set (apiKey, auth.passwordHash);
+ * `baseUrl`, `proxy` and `tlsFingerprint` are verbatim, `null` when absent
+ * (a `null` or `""` configured value is normalized to absent at load and on
+ * every management write — whitespace-only is a startup problem / a wire
+ * `400`, ADR-016 — so it never reaches the entry as `""`); the pin is not a
+ * credential — publicly derivable from the upstream's own certificate
+ * (ADR-017) — and the proxy grammar admits no userinfo (ADR-015).
+ * `auth.passwordHash` is the same mask
  * when configured, `null` when absent (ADR-007). The view is built field by
  * field — the real credential values are never copied into it.
  */
@@ -220,7 +221,7 @@ interface RedactedGatewayConfig {
     id: string;
     baseUrl: string;
     apiKey: string; // always "[Configured]"
-    tlsFingerprint: string | null; // "[Configured]" | null
+    tlsFingerprint: string | null; // verbatim pin — publicly derivable from the upstream's own certificate (ADR-017); null when absent
     proxy: string | null; // verbatim proxy URL — not secret (the grammar admits no userinfo); null when absent (ADR-015)
   }>;
 }
@@ -275,8 +276,8 @@ runtime mutation (ADR-013: POST/PUT/DELETE on /api/{upstreams,models,clients})
 - TLS certificate and key files are read at startup, before the port binds: a missing or unreadable PEM file is a fatal startup error — one stderr line naming the path and the reason, exit 1. The paths may appear in logs; the file contents never do ([security-model.md](../architecture/security-model.md)).
 - `apiKey` values (upstream and client) live in memory only and never appear in logs.
 - `auth.passwordHash` values are validated with apiKey-grade output care: a validation problem names the rule without echoing the configured hash.
-- The management configuration view never carries credential values: `redactedConfigView` (`src/config/redact.ts`) replaces every `apiKey` (upstream or client) with the fixed mask `[Configured]` and a `tlsFingerprint` the normalized entry carries with the same mask — `null` when absent (a `null` or `""` configured value is normalized to absent before the entry exists, and whitespace-only is refused — [ADR-016](../decisions/uniform-optional-value-write-policy.md) — so it reads as absent, never the mask) — building the view field by field so the real values are never copied; the entry point builds the view and the raw config never crosses into the HTTP layer ([security-model.md](../architecture/security-model.md), [gateway-management.md](../contracts/gateway-management.md)).
-- `tlsFingerprint` values are validated with apiKey-grade output care: a validation problem names the rule without echoing the configured pin (a pin is not a secret, but typo diagnosis never needs the value).
+- The management configuration view never carries credential values: `redactedConfigView` (`src/config/redact.ts`) replaces every `apiKey` (upstream or client) and the `auth.passwordHash` with the fixed mask `[Configured]`, while the `tlsFingerprint` pin rides the view verbatim — `null` when absent — because a pin is not a credential: it is publicly derivable from the certificate the upstream serves to every TLS client ([ADR-017](../decisions/management-tls-fingerprint-probe.md)); a `null` or `""` configured value is normalized to absent before the entry exists, and whitespace-only is refused ([ADR-016](../decisions/uniform-optional-value-write-policy.md) — so it reads as absent, never `""`) — building the view field by field so the real credential values are never copied; the entry point builds the view and the raw config never crosses into the HTTP layer ([security-model.md](../architecture/security-model.md), [gateway-management.md](../contracts/gateway-management.md)).
+- `tlsFingerprint` values are validated with apiKey-grade output care: a validation problem names the rule without echoing the configured pin (a pin is public knowledge, but typo diagnosis never needs the value).
 - `config.example.json` always validates against the schema and includes every supported option at its documented default.
 
 ## Configuration

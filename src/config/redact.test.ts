@@ -1,18 +1,21 @@
 /**
  * The `redactedConfigView` contract (specs/contracts/gateway-management.md,
  * specs/architecture/security-model.md): the view carries the fixed mask in
- * place of every credential — never the configured values — for entries with
- * and without a `tlsFingerprint`, passes `server` (the `tls` block becoming
- * `null` when absent) / `logLevel` / `baseUrl` / `proxy` through verbatim
- * (an absent `proxy` becoming `null`), and neither mutates nor shares objects
+ * place of every credential — `apiKey` (upstream and client) and
+ * `auth.passwordHash`, never their configured values — and passes `server`
+ * (the `tls` block becoming `null` when absent) / `logLevel` / `baseUrl` /
+ * `proxy` / `tlsFingerprint` through verbatim (absent ones becoming `null`;
+ * the pin is publicly derivable from the upstream's own certificate, so the
+ * view serves it honestly — ADR-017), and neither mutates nor shares objects
  * with the config.
  */
 import { describe, expect, test } from "bun:test";
 import { CONFIGURED_MASK, redactedConfigView } from "./redact.ts";
 import { DEFAULT_MAX_REQUEST_BODY_BYTES, type NormalizedGatewayConfig, type UpstreamConfig } from "./schema.ts";
 
-/** Distinctive key/pin material that must never surface in the view. */
+/** Distinctive key material that must never surface in the view. */
 const SECRET_KEY = "sk-live-super-secret-key";
+/** A realistic pin — public by construction; the view serves it verbatim (ADR-017). */
 const SECRET_PIN = "ChVe2KjfNPYd8xw7nslGJTBuGOiOq2cQ0CpI1Fh2WhM=";
 
 /** A normalized config holding exactly one upstream entry. */
@@ -34,14 +37,13 @@ function entry(overrides: Partial<UpstreamConfig> = {}): UpstreamConfig {
 }
 
 describe("redactedConfigView", () => {
-  test("an entry with a tlsFingerprint: apiKey and tlsFingerprint are both the fixed mask", () => {
+  test("an entry with a tlsFingerprint: apiKey is the fixed mask, the pin is verbatim", () => {
     const view = redactedConfigView(normalized(entry({ tlsFingerprint: SECRET_PIN })));
 
     expect(view.upstreams[0]?.apiKey).toBe(CONFIGURED_MASK);
-    expect(view.upstreams[0]?.tlsFingerprint).toBe(CONFIGURED_MASK);
+    expect(view.upstreams[0]?.tlsFingerprint).toBe(SECRET_PIN);
     // the exact mask literal the contract pins ([Configured], src/config/redact.ts)
     expect(view.upstreams[0]?.apiKey).toBe("[Configured]");
-    expect(view.upstreams[0]?.tlsFingerprint).toBe("[Configured]");
   });
 
   test("an entry without a tlsFingerprint: null, never the mask, never a value", () => {
@@ -51,12 +53,12 @@ describe("redactedConfigView", () => {
     expect(view.upstreams[0]?.tlsFingerprint).toBeNull();
   });
 
-  test("a configured proxy is verbatim in the view; an absent one is null — the apiKey/tlsFingerprint masks are unchanged", () => {
+  test("a configured proxy is verbatim in the view; an absent one is null — the apiKey mask and the verbatim pin are unchanged", () => {
     const PROXY_URL = "http://forward-proxy.internal:3128";
     const withProxy = redactedConfigView(normalized(entry({ proxy: PROXY_URL, tlsFingerprint: SECRET_PIN })));
-    expect(withProxy.upstreams[0]?.proxy).toBe(PROXY_URL); // verbatim, never the mask
+    expect(withProxy.upstreams[0]?.proxy).toBe(PROXY_URL); // verbatim
     expect(withProxy.upstreams[0]?.apiKey).toBe(CONFIGURED_MASK);
-    expect(withProxy.upstreams[0]?.tlsFingerprint).toBe(CONFIGURED_MASK);
+    expect(withProxy.upstreams[0]?.tlsFingerprint).toBe(SECRET_PIN); // verbatim (ADR-017)
 
     const withoutProxy = redactedConfigView(normalized(entry()));
     expect(withoutProxy.upstreams[0]?.proxy).toBeNull();
@@ -64,13 +66,13 @@ describe("redactedConfigView", () => {
     expect(withoutProxy.upstreams[0]?.tlsFingerprint).toBeNull();
   });
 
-  test("the proxy URL is not secret material: it survives serialization verbatim while the key and pin do not", () => {
+  test("the proxy URL and the pin are not secret material: they survive serialization verbatim while the key does not", () => {
     const PROXY_URL = "socks5://10.0.0.7:1080";
     const raw = JSON.stringify(redactedConfigView(normalized(entry({ proxy: PROXY_URL, tlsFingerprint: SECRET_PIN }))));
 
     expect(raw).toContain(PROXY_URL);
+    expect(raw).toContain(SECRET_PIN);
     expect(raw).not.toContain(SECRET_KEY);
-    expect(raw).not.toContain(SECRET_PIN);
   });
 
   test("a tls block is mirrored field by field: enabled and the PEM paths", () => {
@@ -106,14 +108,14 @@ describe("redactedConfigView", () => {
     expect(view.upstreams[1]?.baseUrl).toBe("https://beta.example/v1");
   });
 
-  test("no real key or pin material anywhere in the serialized view", () => {
+  test("no real key material anywhere in the serialized view; the pin rides verbatim (ADR-017)", () => {
     const view = redactedConfigView(normalized(entry({ tlsFingerprint: SECRET_PIN })));
 
     const raw = JSON.stringify(view);
     expect(raw).not.toContain(SECRET_KEY);
-    expect(raw).not.toContain(SECRET_PIN);
     expect(raw).not.toContain("sk-live");
     expect(raw).toContain(CONFIGURED_MASK);
+    expect(raw).toContain(SECRET_PIN);
   });
 
   test("the view neither mutates nor shares objects with the config", () => {

@@ -5,8 +5,10 @@
  * (`GET /api/status`, ADR-013 D3), the three CRUD collections (upstreams,
  * model aliases, clients), the operator-triggered live model listing
  * (`GET /api/upstreams/:id/models`, ADR-010 as amended by ADR-010 —
- * `?discover=1` folds the metadata-slice swap into the listing), plus the
- * auth actions (`POST /api/login`, `POST /api/logout`, ADR-007).
+ * `?discover=1` folds the metadata-slice swap into the listing), the
+ * operator-triggered TLS fingerprint probe (`POST /api/tls-fingerprint`,
+ * ADR-017), plus the auth actions (`POST /api/login`, `POST /api/logout`,
+ * ADR-007).
  *
  * Response shapes mirror the wire contract; the session cookie is HttpOnly
  * and carried by same-origin fetches automatically; error responses use the
@@ -59,7 +61,8 @@ export interface ManagedUpstream {
   readonly baseUrl: string;
   /** Always the fixed mask literal — presence visible, value never. */
   readonly apiKey: string;
-  /** The fixed mask when configured, null when absent. */
+  /** Verbatim, not secret — a pin is publicly derivable from the
+   * upstream's own certificate (ADR-017); null when absent. */
   readonly tlsFingerprint: string | null;
   /** The outbound proxy URL verbatim — `http://host:port` or
    * `socks5://host:port`; null when the upstream connects directly
@@ -71,7 +74,7 @@ export interface ManagedUpstream {
   readonly reason?: string;
 }
 
-/** The `GET /api/upstreams` body — config order, entries masked. */
+/** The `GET /api/upstreams` body — config order; the credential masked, the pin/proxy verbatim. */
 export interface UpstreamList {
   readonly upstreams: readonly ManagedUpstream[];
 }
@@ -83,8 +86,9 @@ export interface UpstreamProbeReport {
   readonly reason?: string;
 }
 
-/** The create/update answer: the masked entry as it now reads, plus the
- * blocking probe's outcome — data, not a gate (D8). */
+/** The create/update answer: the entry as it now reads (the credential
+ * masked, the pin/proxy verbatim — ADR-017), plus the blocking probe's
+ * outcome — data, not a gate (D8). */
 export interface UpstreamWriteResponse {
   readonly upstream: ManagedUpstream;
   readonly probe: UpstreamProbeReport;
@@ -102,8 +106,10 @@ export interface UpstreamWriteResponse {
  * explicit `null` or `""` on update is refused (`cannot be cleared`), hence
  * no `| null` here. Over all three keys a whitespace-only value is the
  * `400` whitespace-only problem and the `[Configured]` mask is rejected
- * (D7), so the SPA trims before it decides and omits an empty field rather
- * than sending what was typed. A JSON `null` on any other key is the key
+ * (D7), so the SPA trims before it decides: `apiKey` and `proxy` ride the
+ * body only when filled, while `tlsFingerprint` — the view serves the pin
+ * honestly (ADR-017) — is always sent trimmed, an emptied field being the
+ * explicit `""` clear. A JSON `null` on any other key is the key
  * not set — it reads exactly as if omitted (a `null` required key is
  * reported missing).
  */
@@ -285,6 +291,37 @@ export interface UpstreamModels {
 }
 
 /* ------------------------------------------------------------------ *
+ * `POST /api/tls-fingerprint` — the operator-triggered TLS fingerprint
+ * probe (ADR-017): a bare TLS handshake against the body's https URL —
+ * no HTTP request, no credentials — answered with the served leaf
+ * certificate's SPKI pin, the exact string the upstream editor's
+ * `tlsFingerprint` field takes (ADR-004).
+ * ------------------------------------------------------------------ */
+
+/** The probe request body — one https URL; the probe is direct-connection only. */
+export interface TlsFingerprintProbeRequest {
+  readonly url: string;
+}
+
+/**
+ * The `POST /api/tls-fingerprint` body (ADR-017). `pin` is
+ * `base64(SHA-256(SPKI DER))` of the served leaf certificate — a publicly
+ * derivable fact, served verbatim (the `[Configured]` masking rule governs
+ * stored credentials, not this answer). A `400` (the wire grammar: the url
+ * missing / not a string / not an absolute https URL, an unknown body key)
+ * or a `502` (handshake failure, refused connection, probe budget expiry —
+ * the message names the URL and a log-safe reason) throws ApiFetchError.
+ */
+export interface TlsFingerprintProbe {
+  /** The probed URL, echoed as received. */
+  readonly url: string;
+  /** The served leaf certificate's SPKI pin. */
+  readonly pin: string;
+  /** ISO-8601 instant the gateway completed the handshake. */
+  readonly fetchedAt: string;
+}
+
+/* ------------------------------------------------------------------ *
  * Errors — the one envelope (src/httpapi/errors.ts) every
  * gateway-generated failure uses.
  * ------------------------------------------------------------------ */
@@ -410,6 +447,18 @@ export function fetchUpstreamModels(
 ): Promise<UpstreamModels> {
   const suffix = opts?.discover === true ? "?discover=1" : "";
   return request<UpstreamModels>(`/api/upstreams/${encodeURIComponent(id)}/models${suffix}`);
+}
+
+/**
+ * Probe an https endpoint's TLS fingerprint (`POST /api/tls-fingerprint`,
+ * ADR-017): the gateway performs a bare TLS handshake against `url` — the
+ * form's current `baseUrl`, saved or not — and answers the SPKI pin the
+ * upstream editor's Get button fills the `tlsFingerprint` field with.
+ * The probe is direct-connection only and touches nothing: no HTTP request,
+ * no credential, no mutation.
+ */
+export function probeTlsFingerprint(body: TlsFingerprintProbeRequest): Promise<TlsFingerprintProbe> {
+  return send<TlsFingerprintProbe>("POST", "/api/tls-fingerprint", body);
 }
 
 /** Every configured alias entry with its metadata aggregate (`GET /api/models`). */

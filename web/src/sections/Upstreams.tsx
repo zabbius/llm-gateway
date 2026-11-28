@@ -22,12 +22,21 @@
  * `[Configured]` mask back is refused, so the field is never pre-filled;
  * a whitespace-only value is the store's `400`, so the field is trimmed
  * before the emptiness decision and a filled one is sent trimmed, like the
- * pin and the proxy). The outbound
+ * proxy). The outbound
  * `proxy` (ADR-015) is served verbatim — it is not secret, the grammar
  * admits no userinfo — so the edit form pre-fills it; an empty field is
  * omitted the same way (keep the stored proxy on edit, a direct connection
- * on create), and a filled one is grammar-checked client-side like the pin.
- * The blocking
+ * on create), and a filled one is grammar-checked client-side.
+ * The `tlsFingerprint` field carries one affordance of its own (ADR-017):
+ * Get — the gateway probes the form's current `baseUrl` with a bare TLS
+ * handshake (`POST /api/tls-fingerprint`, https-only, direct connection,
+ * the probe budget) and the answered SPKI pin fills the field. The pin is
+ * not a secret — the view serves it verbatim (ADR-017) — so the edit form
+ * pre-fills it and the save submits it always, trimmed: an emptied field
+ * is the exact `""` the wire reads as the ADR-016 clear signal, and "keep"
+ * is the stored value riding along untouched — no armed-clear affordance
+ * exists. A probe failure lands in the shared in-modal alert. The
+ * blocking
  * probe's outcome arrives as data in the create/update answer (D8) and is
  * rendered next to the save confirmation. Client-side checks mirror the
  * store's create grammar (the id pattern, the absolute http(s) baseUrl, the
@@ -40,7 +49,7 @@
  * ConfirmModal (Esc / backdrop / Cancel dismiss; only Delete proceeds).
  */
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
-import { Copy, Download, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { Copy, Download, Fingerprint, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { Alert, Badge, Button, Card, Form, Spinner, Table } from "react-bootstrap";
 import {
   CONFIGURED_MASK,
@@ -48,6 +57,7 @@ import {
   deleteUpstream,
   fetchUpstreamModels,
   fetchUpstreams,
+  probeTlsFingerprint,
   updateUpstream,
   type ManagedUpstream,
   type UpstreamModel,
@@ -64,7 +74,7 @@ const UPSTREAM_TYPES = ["openai-compatible"] as const;
 const NEW_UPSTREAM = Symbol("new");
 type Editor = null | typeof NEW_UPSTREAM | string;
 
-/** Which fields the create form starts with; edit pre-fills everything but the key fields. */
+/** Which fields the create form starts with; edit pre-fills everything but the key field. */
 interface FormState {
   type: string;
   id: string;
@@ -88,10 +98,13 @@ function formFor(upstream: ManagedUpstream): FormState {
     type: upstream.type,
     id: upstream.id,
     baseUrl: upstream.baseUrl,
-    // Never pre-fill the key fields: the mask is display fact, not a
+    // Never pre-fill the key field: the mask is display fact, not a
     // credential (D7) — empty means "keep what is stored".
     apiKey: "",
-    tlsFingerprint: "",
+    // The pin is served verbatim — public by construction (ADR-017) — so
+    // the stored value is shown and editable; an emptied field is the
+    // explicit `""` clear on submit.
+    tlsFingerprint: upstream.tlsFingerprint ?? "",
     // The proxy is served verbatim (not secret — the grammar admits no
     // userinfo, ADR-015), so the current value is shown and editable;
     // empty still means "keep what is stored" on submit.
@@ -115,6 +128,18 @@ function isHttpUrl(value: string): boolean {
     return false;
   }
   return url.protocol === "http:" || url.protocol === "https:";
+}
+
+/** An absolute https URL — the fingerprint probe's input rule (ADR-017: the
+ * probe IS a TLS handshake, so a plain-http endpoint has no pin to take). */
+function isHttpsUrl(value: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  return url.protocol === "https:";
 }
 
 /** The proxy schemes the config grammar admits (ADR-015) — `https:` is not
@@ -386,6 +411,8 @@ export function UpstreamsSection(): ReactNode {
   const [busy, setBusy] = useState(false);
   /** The saved entry's probe verdict (D8) — data next to the confirmation. */
   const [probe, setProbe] = useState<UpstreamWriteResponse["probe"] | null>(null);
+  /** The Get button's in-flight probe (POST /api/tls-fingerprint, ADR-017). */
+  const [probing, setProbing] = useState(false);
   /** Per-upstream live listing state ("Load models", ADR-010 as amended by
    * ADR-010 — the fetch carries `?discover=1` and refreshes the slice). */
   const [listings, setListings] = useState<Record<string, Listing>>({});
@@ -412,6 +439,7 @@ export function UpstreamsSection(): ReactNode {
     setProbe(null);
     setError(null);
     setForm(EMPTY_FORM);
+    setProbing(false);
     setEditor(NEW_UPSTREAM);
   };
 
@@ -419,6 +447,7 @@ export function UpstreamsSection(): ReactNode {
     setProbe(null);
     setError(null);
     setForm(formFor(upstream));
+    setProbing(false);
     setEditor(upstream.id);
   };
 
@@ -427,6 +456,28 @@ export function UpstreamsSection(): ReactNode {
     setForm(EMPTY_FORM);
     setProbe(null);
     setError(null);
+    setProbing(false);
+  };
+
+  /** The editor's Get affordance (ADR-017): the gateway probes the form's
+   * current `baseUrl` with a bare TLS handshake and answers the SPKI pin,
+   * filled into the field. The failure lands in the same in-modal alert a
+   * refused save uses. */
+  const getFingerprint = (): void => {
+    const url = form.baseUrl.trim();
+    if (!isHttpsUrl(url) || probing || busy) return;
+    setError(null);
+    setProbing(true);
+    void (async (): Promise<void> => {
+      try {
+        const answer = await probeTlsFingerprint({ url });
+        setForm((current) => ({ ...current, tlsFingerprint: answer.pin }));
+      } catch (cause) {
+        setError(cause instanceof Error ? cause.message : String(cause));
+      } finally {
+        setProbing(false);
+      }
+    })();
   };
 
   const submit = (event: FormEvent): void => {
@@ -437,16 +488,19 @@ export function UpstreamsSection(): ReactNode {
       type: form.type,
       id: form.id.trim(),
       baseUrl: form.baseUrl.trim(),
-      // Empty = unchanged (D7): the fields ride the body only when filled —
-      // an absent apiKey keeps the stored credential, an absent pin keeps
-      // the stored one; the mask literal is never submitted. "Empty" is
-      // decided after trimming, uniformly for the three fields: on the wire
-      // an empty pin or proxy is the clear signal, while an empty or
-      // whitespace-only apiKey is refused (a required credential cannot be
-      // cleared) — so a blank field is omitted, never sent as typed, and a
-      // filled one is submitted trimmed (the store's own normalization).
+      // Empty = unchanged (D7) for the masked, keep-on-empty fields: apiKey
+      // and proxy ride the body only when filled — an absent field keeps
+      // the stored value, the mask literal is never submitted, and a filled
+      // one is sent trimmed (the store's own normalization); "empty" is
+      // decided after trimming, so a whitespace-only field is omitted,
+      // never sent as typed. The pin is the deliberate exception (ADR-017):
+      // the view serves it honestly and the form pre-fills it, so the field
+      // carries its content verbatim — trimmed, always present; an emptied
+      // field is the exact `""` the wire reads as the ADR-016 clear signal
+      // (on create `""` is simply "not set"), and "keep" is the stored
+      // value riding along untouched.
       ...(form.apiKey.trim() !== "" ? { apiKey: form.apiKey.trim() } : {}),
-      ...(form.tlsFingerprint.trim() !== "" ? { tlsFingerprint: form.tlsFingerprint.trim() } : {}),
+      tlsFingerprint: form.tlsFingerprint.trim(),
       // The proxy follows the same rule (ADR-015): filled → submitted
       // (trimmed, the store's own normalization); empty → omitted, so
       // create means a direct connection and edit keeps the stored proxy.
@@ -636,7 +690,9 @@ export function UpstreamsSection(): ReactNode {
                   </td>
                   {/* The mask renders exactly as the read returned it. */}
                   <td>{upstream.apiKey}</td>
-                  <td>{upstream.tlsFingerprint ?? "—"}</td>
+                  {/* Verbatim, not masked: a pin is publicly derivable from
+                      the upstream's own certificate (ADR-017); null is no pin. */}
+                  <td>{upstream.tlsFingerprint === null ? "—" : <code>{upstream.tlsFingerprint}</code>}</td>
                   {/* Verbatim, not masked: the proxy carries no credentials
                       (ADR-015); null is a direct connection. */}
                   <td>{upstream.proxy === null ? "—" : <code>{upstream.proxy}</code>}</td>
@@ -748,16 +804,35 @@ export function UpstreamsSection(): ReactNode {
             </Form.Group>
             <Form.Group as="div" className="col-md-6" controlId="upstream-tls-pin">
               <Form.Label>
-                tlsFingerprint {editing && <span className="text-body-secondary">(пусто = не менять)</span>}
+                tlsFingerprint <span className="text-body-secondary">(пусто = очистить)</span>
               </Form.Label>
-              <Form.Control
-                className="font-monospace"
-                value={form.tlsFingerprint}
-                onChange={(event) => setForm({ ...form, tlsFingerprint: event.target.value })}
-                placeholder={editing ? `пусто = не менять${upstreams?.find((u) => u.id === editor)?.tlsFingerprint == null ? " (сейчас не задан)" : ` (сейчас ${CONFIGURED_MASK})`}` : "optional SHA-256 pin"}
-              />
+              <div className="d-flex gap-2">
+                <Form.Control
+                  className="font-monospace"
+                  value={form.tlsFingerprint}
+                  onChange={(event) => setForm({ ...form, tlsFingerprint: event.target.value })}
+                  placeholder="optional SHA-256 pin"
+                />
+                {/* Get (ADR-017): the gateway probes the form's current
+                    baseUrl — saved or not — with a bare TLS handshake (no
+                    HTTP request, no credentials) and answers the SPKI pin;
+                    direct connection only, hence https-only input. */}
+                <Button
+                  type="button"
+                  variant="outline-secondary"
+                  className="d-inline-flex align-items-center gap-1 text-nowrap"
+                  onClick={getFingerprint}
+                  disabled={!isHttpsUrl(form.baseUrl.trim()) || probing || busy}
+                  title="Получить отпечаток с сервера: bare TLS handshake к baseUrl из формы (только https, прямое соединение)"
+                >
+                  {probing ? <Spinner size="sm" aria-hidden="true" /> : <Fingerprint aria-hidden="true" size={14} />}
+                  Get
+                </Button>
+              </div>
               <div className="form-text">
-                Optional TLS certificate pin. Leave empty to keep the stored pin.
+                {editing
+                  ? "Показан сохранённый пин — он публичен и выводится без маски (ADR-017). Очистите поле и сохраните, чтобы удалить пин."
+                  : "Необязательный SPKI-пин (ADR-004); пусто = без пина."}
               </div>
             </Form.Group>
             <Form.Group as="div" className="col-md-12" controlId="upstream-proxy">

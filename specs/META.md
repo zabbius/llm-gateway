@@ -63,7 +63,9 @@ specs/
     ├── adopt-react-bootstrap.md         react-bootstrap as the SPA component layer, the shared ConfirmModal
     ├── management-live-model-listing.md discover folded into the live listing (discover=1)
     ├── per-upstream-outbound-proxy.md   per-upstream outbound proxy: the optional `proxy` field (http:/socks5: URL, explicit port, no userinfo)
-    └── uniform-optional-value-write-policy.md  uniform keep / clear / reject grammar for `apiKey` / `tlsFingerprint` / `proxy` on the file and the wire
+    ├── uniform-optional-value-write-policy.md  uniform keep / clear / reject grammar for `apiKey` / `tlsFingerprint` / `proxy` on the file and the wire
+    ├── management-tls-fingerprint-probe.md     operator-triggered TLS fingerprint probe `POST /api/tls-fingerprint`: bare handshake, https-only, direct connection (ADR-017)
+    └── management-tls-fingerprint-probe.md              the TLS pin is public: the management view serves `tlsFingerprint` verbatim, the SPA's empty-means-clear (ADR-017)
 ```
 
 This tree is the canonical layout of the spec system: every spec file under `specs/` lands at the path shown here.

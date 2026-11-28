@@ -439,7 +439,7 @@ describe("ConfigStore — upstream writes", () => {
     expect(blankUpdate.join("\n")).toContain("tlsFingerprint must not be whitespace-only");
     expect(f.store.findUpstream("openai")?.tlsFingerprint).toBe(VALID_PIN);
     expect(Object.hasOwn(onDisk("openai") ?? {}, "tlsFingerprint")).toBe(true);
-    expect(f.store.view.upstreams.find((upstream) => upstream.id === "openai")?.tlsFingerprint).toBe("[Configured]");
+    expect(f.store.view.upstreams.find((upstream) => upstream.id === "openai")?.tlsFingerprint).toBe(VALID_PIN);
     expectFileValidates(f.path);
   });
 

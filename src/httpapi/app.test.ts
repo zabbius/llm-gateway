@@ -1046,7 +1046,7 @@ describe("docs namespace: GET /docs and GET /docs/openapi.json", () => {
   });
 
   /**
-   * The thirteen operation paths the artifact always describes — the document
+   * The fourteen operation paths the artifact always describes — the document
    * is deployment-independent: the auth actions belong to the interface
    * whether or not a given deployment enables the session gate (`:id`/
    * `:alias`/`:name` render as `{id}`/`{alias}`/`{name}` in the OpenAPI
@@ -1060,6 +1060,7 @@ describe("docs namespace: GET /docs and GET /docs/openapi.json", () => {
     "/api/upstreams",
     "/api/upstreams/{id}",
     "/api/upstreams/{id}/models",
+    "/api/tls-fingerprint",
     "/api/models",
     "/api/models/{alias}",
     "/api/clients",
@@ -1096,7 +1097,7 @@ describe("docs namespace: GET /docs and GET /docs/openapi.json", () => {
     };
     expect(document.openapi).toMatch(/^3\./);
     expect(document.info.title).toBe("llm-gateway");
-    // The artifact describes the full interface — all twenty-two operations,
+    // The artifact describes the full interface — all twenty-three operations,
     // independent of this deployment's auth block: a static document is
     // deployment-independent, and the auth actions' own descriptions state
     // the auth.enabled condition.

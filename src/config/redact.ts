@@ -4,11 +4,14 @@
  * crosses into the HTTP layer.
  *
  * The view is built field by field — never by spreading a config entry:
- * every `apiKey` (upstream or client) is always the fixed mask, a configured
- * `tlsFingerprint` becomes the same mask, an absent one becomes `null`;
- * `baseUrl` and `proxy` are copied verbatim (neither can carry a credential —
- * the proxy grammar rejects userinfo, ADR-015), an absent `proxy` becomes
- * `null`. The real key and pin values are simply not copied, so no handler
+ * every `apiKey` (upstream or client) is always the fixed mask and a
+ * configured `auth.passwordHash` becomes the same mask, an absent one
+ * `null`; `baseUrl`, `proxy` and `tlsFingerprint` are copied verbatim —
+ * none can carry a credential (the proxy grammar rejects userinfo, ADR-015;
+ * the pin is base64(SHA-256(SPKI DER)) of the certificate the upstream
+ * serves to every TLS client — publicly derivable, masking it carries no
+ * information, ADR-017), an absent `proxy` / `tlsFingerprint` becomes
+ * `null`. The real key and hash values are simply not copied, so no handler
  * downstream of this function can serialize them. `server` mirrors the
  * config's listener block verbatim — `listen`, the request-body cap and the
  * `cert`/`key` PEM paths are not secret.
@@ -33,7 +36,8 @@ export interface RedactedUpstreamConfig {
   baseUrl: string;
   /** always the fixed mask — presence visible, value never */
   apiKey: string;
-  /** the fixed mask when configured, `null` when absent */
+  /** verbatim pin — publicly derivable from the upstream's own certificate
+   * (ADR-017); `null` when absent */
   tlsFingerprint: string | null;
   /** verbatim outbound proxy URL — not secret (the grammar admits no userinfo); `null` when absent (ADR-015) */
   proxy: string | null;
@@ -134,8 +138,8 @@ export interface RedactedGatewayConfig {
 /**
  * Build the redacted view of a validated (normalized) config. Deterministic:
  * the same config always yields the same view. The input is never mutated
- * and no view object is shared with it — the real `apiKey` /
- * `tlsFingerprint` values live on in the config domain only.
+ * and no view object is shared with it — the real `apiKey` / `passwordHash`
+ * values live on in the config domain only.
  */
 export function redactedConfigView(config: NormalizedGatewayConfig): RedactedGatewayConfig {
   const tls = config.server.tls;
@@ -196,7 +200,7 @@ export function redactedConfigView(config: NormalizedGatewayConfig): RedactedGat
       id: entry.id,
       baseUrl: entry.baseUrl,
       apiKey: CONFIGURED_MASK,
-      tlsFingerprint: entry.tlsFingerprint !== undefined ? CONFIGURED_MASK : null,
+      tlsFingerprint: entry.tlsFingerprint ?? null,
       proxy: entry.proxy ?? null,
     })),
   };
