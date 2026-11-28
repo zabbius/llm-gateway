@@ -22,25 +22,30 @@
  * client-supplied ones (specs/architecture/security-model.md).
  */
 import type { LogLevel } from "../types.ts";
-import type { BalanceStrategy, NormalizedGatewayConfig, UpstreamType } from "./schema.ts";
+import type {
+  BalanceStrategy,
+  GatewayUpstreamModule,
+  NormalizedGatewayConfig,
+  UpstreamConfig,
+  UpstreamType,
+} from "./schema.ts";
+import { CONFIGURED_MASK, upstreamModuleIndex } from "./schema.ts";
 
-/** The fixed mask replacing every credential in the management view. */
-export const CONFIGURED_MASK = "[Configured]";
+/** The fixed mask replacing every credential in the management view (declared by the schema grammar, re-exported here). */
+export { CONFIGURED_MASK };
 
-/** One upstream entry of the redacted view — credentials replaced by the mask. */
+/** One upstream entry of the redacted view — descriptor-driven masking (ADR-018). */
 export interface RedactedUpstreamConfig {
   type: UpstreamType;
   /** ^[a-z0-9][a-z0-9-]*$ — mirrors the config entry */
   id: string;
-  /** verbatim — not secret: every client request already carries it */
-  baseUrl: string;
-  /** always the fixed mask — presence visible, value never */
-  apiKey: string;
-  /** verbatim pin — publicly derivable from the upstream's own certificate
-   * (ADR-017); `null` when absent */
-  tlsFingerprint: string | null;
-  /** verbatim outbound proxy URL — not secret (the grammar admits no userinfo); `null` when absent (ADR-015) */
-  proxy: string | null;
+  /**
+   * The entry type's descriptor fields: a `masked` field is always the
+   * fixed `[Configured]` mask (presence visible, value never), a
+   * `verbatim` field is the configured value copied verbatim — `null` when
+   * absent. Key order mirrors the descriptor's declaration order.
+   */
+  [field: string]: unknown;
 }
 
 /** TLS options of the redacted view — paths verbatim, absent values as `null`. */
@@ -136,12 +141,19 @@ export interface RedactedGatewayConfig {
 }
 
 /**
- * Build the redacted view of a validated (normalized) config. Deterministic:
- * the same config always yields the same view. The input is never mutated
- * and no view object is shared with it — the real `apiKey` / `passwordHash`
+ * Build the redacted view of a validated (normalized) config against the
+ * injected upstream module bundle (ADR-018): each upstream entry's fields
+ * are served through its type's descriptor — `masked` fields become the
+ * fixed mask, `verbatim` fields are copied with absent values as `null`.
+ * Deterministic: the same config always yields the same view. The input is
+ * never mutated and no view object is shared with it — the real credential
  * values live on in the config domain only.
  */
-export function redactedConfigView(config: NormalizedGatewayConfig): RedactedGatewayConfig {
+export function redactedConfigView(
+  config: NormalizedGatewayConfig,
+  modules: readonly GatewayUpstreamModule[],
+): RedactedGatewayConfig {
+  const moduleByType = upstreamModuleIndex(modules);
   const tls = config.server.tls;
   const auth = config.auth;
   const clients = config.clients;
@@ -195,13 +207,35 @@ export function redactedConfigView(config: NormalizedGatewayConfig): RedactedGat
                     output: entry.limits.output ?? null,
                   },
           })),
-    upstreams: config.upstreams.map((entry) => ({
-      type: entry.type,
-      id: entry.id,
-      baseUrl: entry.baseUrl,
-      apiKey: CONFIGURED_MASK,
-      tlsFingerprint: entry.tlsFingerprint ?? null,
-      proxy: entry.proxy ?? null,
-    })),
+    upstreams: config.upstreams.map((entry) => redactedUpstreamEntry(entry, moduleByType)),
   };
+}
+
+/**
+ * The descriptor-driven redaction of one upstream entry (ADR-018): shell
+ * verbatim, then each descriptor field by its masking class. A `masked`
+ * field is the fixed mask; a `verbatim` field is the value, `null` when
+ * absent. An unknown type (unreachable for a config the grammar validated —
+ * every persisted type was checked against the bundle) serves the shell
+ * only: nothing is guessed about fields the grammar never saw.
+ */
+function redactedUpstreamEntry(
+  entry: UpstreamConfig,
+  moduleByType: ReadonlyMap<string, GatewayUpstreamModule>,
+): RedactedUpstreamConfig {
+  const view: Record<string, unknown> = { type: entry.type, id: entry.id };
+  const module = moduleByType.get(entry.type);
+  if (module === undefined) {
+    return view as RedactedUpstreamConfig;
+  }
+  for (const field of module.descriptor.fields) {
+    const value = entry[field.key];
+    view[field.key] =
+      field.masking === "masked"
+        ? CONFIGURED_MASK
+        : value === undefined || value === null
+          ? null
+          : value;
+  }
+  return view as RedactedUpstreamConfig;
 }

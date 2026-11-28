@@ -16,13 +16,13 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import net from "node:net";
 import type pino from "pino";
-import type { ProxyRequest, ModelEntry, UpstreamConfig } from "./upstream.ts";
+import type { ProxyRequest, ModelEntry, UpstreamConfig } from "../upstream.ts";
 import {
   OpenAICompatibleUpstream,
   type OpenAICompatibleTimeouts,
-} from "./openai-compatible.ts";
-import { MockHttpProxy } from "./testing/mock-http-proxy.ts";
-import { httpResponse, MockRawTarget, MockSocks5Server, pairTo } from "./testing/mock-socks.ts";
+} from "./index.ts";
+import { MockHttpProxy } from "../testing/mock-http-proxy.ts";
+import { httpResponse, MockRawTarget, MockSocks5Server, pairTo } from "../testing/mock-socks.ts";
 
 /** Minimal capturing stand-in for the injected pino child logger. */
 function fakeLogger(bindings: Record<string, unknown> = {}): {

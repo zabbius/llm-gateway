@@ -8,14 +8,14 @@ Upstreams make one-way outbound calls to provider HTTP APIs; providers are exter
 
 | Interface | Package | Consumed By | Purpose |
 | --------- | ------- | ----------- | ------- |
-| `Upstream` (TS interface) | `src/upstreams/upstream.ts` | gateway core: router, upstream registry | Uniform surface: `connect()`, `listModels()`, `forward()` — shape below |
-| `OpenAICompatibleUpstream` (TS class) | `src/upstreams/openai-compatible.ts` | upstream registry (constructed from config `type: "openai-compatible"`) | openai-compatible implementation: `baseUrl` (with `/v1`) + Bearer `apiKey`, pure proxy; every outbound call honors the entry's optional `proxy` ([ADR-015](../decisions/per-upstream-outbound-proxy.md)) — `http://` through Bun's native proxy support, `socks5://` through a per-upstream loopback bridge (`src/upstreams/proxy.ts`, `src/upstreams/socks-bridge.ts`) |
+| `Upstream` (TS interface) | `upstreams/upstream.ts` | gateway core: router, upstream registry | Uniform surface: `connect()`, `listModels()`, `forward()` — shape below |
+| `OpenAICompatibleUpstream` (TS class) | `upstreams/openai-compatible/index.ts` | upstream registry (constructed through the `openaiCompatibleModule` bundle entry's factory, ADR-018) | openai-compatible implementation: `baseUrl` (with `/v1`) + Bearer `apiKey`, pure proxy; every outbound call honors the entry's optional `proxy` ([ADR-015](../decisions/per-upstream-outbound-proxy.md)) — `http://` through Bun's native proxy support, `socks5://` through a per-upstream loopback bridge (`upstreams/proxy.ts`, `upstreams/socks-bridge.ts`) |
 | `POST {baseUrl}/chat/completions` (provider HTTP) | provider API | `OpenAICompatibleUpstream` | chat completions upstream call (JSON or SSE response) |
 | `POST {baseUrl}/completions` (provider HTTP) | provider API | `OpenAICompatibleUpstream` | legacy completions upstream call (JSON or SSE response) |
 | `GET {baseUrl}/models` (provider HTTP) | provider API | `OpenAICompatibleUpstream.listModels()` | provider model discovery for the startup probe and the ADR-010 operator listing (the client-facing `/llm/v1/models` is the alias catalog and contacts no upstream, [ADR-008](../decisions/alias-table-routing.md)) |
 | `GET {baseUrl without the trailing /v1}/api/v0/models` (provider HTTP) | LM Studio native REST API | `OpenAICompatibleUpstream.connect()` / `.discover()` — the probe's native leg | LM Studio's native model catalog folded into the probe snapshot native-first by exact id; best-effort — any 4xx/5xx, transport failure, over-bound (>1 MiB) or unparseable answer silently skips the leg |
 
-Shape of the uniform upstream surface as landed in `src/upstreams/upstream.ts`:
+Shape of the uniform upstream surface as landed in `upstreams/upstream.ts`:
 
 ```typescript
 interface Upstream {

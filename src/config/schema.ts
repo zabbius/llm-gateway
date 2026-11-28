@@ -2,10 +2,16 @@
  * The gateway config file's schema and validation rules
  * (specs/domains/configuration.md).
  *
- * Validation and normalization live in exactly one place — here. A new
- * upstream `type` extends this module with its own required per-type fields
- * and their checks; the loading/reporting machinery in `src/config/load.ts`
- * never grows per-field knowledge.
+ * Validation and normalization live in exactly one place — here. This module
+ * is the config side of the plugin edge (ADR-018): it owns the COMMON engine
+ * — the upstream shell (`type` + `id`), the strict-key pass, the null rule,
+ * totality, and the cross-block references — while every upstream `type`
+ * describes its own fields in an `UpstreamTypeDescriptor` carried by a
+ * `GatewayUpstreamModule`. The module bundle is injected by the entry point
+ * (`src/index.ts`); `validateGatewayConfig(raw, modules)` never names a
+ * concrete upstream and this module imports nothing from `src/upstreams/` —
+ * an in-tree upstream and one mounted from an external submodule are
+ * indistinguishable to the grammar.
  *
  * The schema is strict: unknown keys are rejected at every level — root,
  * `server`, `server.tls`, `auth`, per-client, per-model (including the nested
@@ -20,13 +26,137 @@
 import type { LogLevel } from "../types.ts";
 
 /**
- * Registered upstream types — one per implemented upstream module
- * (specs/domains/upstreams/README.md). A new upstream module adds its type
- * string here and its validation to `validateGatewayConfig`.
+ * The open set of registered upstream types: exactly the `type` keys the
+ * injected module bundle carries (ADR-018) — a plain string, because the
+ * config grammar must stay upstream-free and is extended by descriptors,
+ * never by editing this module.
  */
-export const UPSTREAM_TYPES = ["openai-compatible"] as const;
+export type UpstreamType = string;
 
-export type UpstreamType = (typeof UPSTREAM_TYPES)[number];
+/**
+ * The grammar class of one per-type upstream field — how the FILE grammar
+ * (`validateGatewayConfig`, the startup loader) and the WIRE grammar (the
+ * runtime store's upstream writes, ADR-013/018) read it:
+ *
+ * - `required-credential` — required on both paths; the value is never
+ *   echoed into a problem line and is masked `[Configured]` in the
+ *   management view; on the wire an absent field keeps the stored value on
+ *   an update, and the clear signal (`null` / `""`) is refused — there is
+ *   no credential-less upstream (ADR-016).
+ * - `optional-pin-like` — optional on both paths with apiKey-grade output
+ *   care: absent / `null` / `""` is "no value", whitespace-only is a
+ *   problem, never a clear (ADR-016); on the wire absent keeps the stored
+ *   value on an update and the clear signal clears (the stored entry never
+ *   carries the field as `""`).
+ * - `verbatim` — required plain data: the management view serves it
+ *   verbatim and problem lines may echo the value; on the wire it is
+ *   required on every write (never inherited) and read under the null rule.
+ * - `plain` — optional plain data: on the wire absent means "not set"
+ *   (an update replaces it wholesale, like a route `weight` — ADR-016 D5),
+ *   never keep.
+ */
+export type UpstreamFieldClass =
+  | "required-credential"
+  | "optional-pin-like"
+  | "verbatim"
+  | "plain";
+
+/**
+ * The masking class of one per-type field — how the redacted management
+ * view (`src/config/redact.ts`) serves it: `masked` → the fixed
+ * `[Configured]` mask (presence visible, value never), `verbatim` → the
+ * configured value copied verbatim, `null` when absent.
+ */
+export type UpstreamFieldMasking = "masked" | "verbatim";
+
+/**
+ * The problem formulations of one per-type field. The engine composes every
+ * line as ``${label}: ${key} ${text}`` — the FILE grammar labels the entry
+ * `upstreams[i]`, the WIRE grammar labels it `upstream` — so these texts
+ * carry only the rule; a non-secret field echoes the rejected value via
+ * `shownValue`, credential- and pin-grade formulations stay value-free
+ * (specs/architecture/security-model.md).
+ */
+export interface UpstreamFieldProblems {
+  /**
+   * A present value failed the field grammar — shared by both paths (only
+   * the engine's label differs). Echoing is the formulation's own decision.
+   */
+  invalid(value: unknown): string;
+  /** The not-a-string refusal (optional-pin-like fields, both paths). */
+  notString?(): string;
+  /** FILE grammar only: the whitespace-only refusal (optional-pin-like fields — ADR-016). */
+  whitespaceOnly?(): string;
+  /** WIRE grammar only: the whitespace-only refusal (optional-pin-like and required-credential fields — ADR-016). */
+  blank?(): string;
+  /**
+   * WIRE grammar only: the `[Configured]` mask-literal refusal. Absent →
+   * the mask literal flows into the field grammar and fails there (the
+   * proxy's URL verdict, ADR-016 D4).
+   */
+  mask?(): string;
+  /** WIRE grammar only: the clear-signal refusal on an update (required-credential fields — a credential is never cleared). */
+  cannotClear?(): string;
+}
+
+/** One per-type field of an upstream entry, as its descriptor declares it. */
+export interface UpstreamFieldDescriptor {
+  /** The config key inside the entry; never `type` / `id` — the engine's shell. */
+  readonly key: string;
+  /** How the FILE and WIRE grammars read the field (see {@link UpstreamFieldClass}). */
+  readonly class: UpstreamFieldClass;
+  /** How the management view masks the field (see {@link UpstreamFieldMasking}). */
+  readonly masking: UpstreamFieldMasking;
+  /** The field's value grammar, checked after `normalize`. */
+  readonly validate: (value: unknown) => boolean;
+  /** Raw string → stored string, or `undefined` for "not set" (the pin-like empty normalization); omitted → identity. */
+  readonly normalize?: (value: string) => string | undefined;
+  /** The problem formulations (see {@link UpstreamFieldProblems}). */
+  readonly problems: UpstreamFieldProblems;
+}
+
+/**
+ * One upstream type's config grammar (ADR-018): the fields an entry of this
+ * `type` may carry beyond the engine's shell. Declaration order is the
+ * management view's key order for the type's entries.
+ */
+export interface UpstreamTypeDescriptor {
+  readonly fields: readonly UpstreamFieldDescriptor[];
+}
+
+/**
+ * One upstream plugin as the entry point's bundle carries it (ADR-018):
+ * the `type` key, the config grammar its entries obey, and the factory the
+ * registry constructs instances through. The factory slot is GENERIC — the
+ * config domain declares the contract and consumes only `type` +
+ * `descriptor`; `src/upstreams/upstream.ts` instantiates it as
+ * `GatewayUpstreamModule<UpstreamFactory>`. An in-tree module and one
+ * mounted from an external submodule are indistinguishable.
+ */
+export interface GatewayUpstreamModule<F = unknown> {
+  readonly type: string;
+  readonly descriptor: UpstreamTypeDescriptor;
+  readonly factory: F;
+}
+
+/**
+ * Index the module bundle by `type`. A duplicate type is a wiring bug and
+ * throws — the grammar cannot silently pick a winner (the entry point owns
+ * the bundle; every consumer — startup loader, runtime store, redaction —
+ * indexes through this one helper).
+ */
+export function upstreamModuleIndex(
+  modules: readonly GatewayUpstreamModule[],
+): ReadonlyMap<string, GatewayUpstreamModule> {
+  const byType = new Map<string, GatewayUpstreamModule>();
+  for (const module of modules) {
+    if (byType.has(module.type)) {
+      throw new Error(`duplicate upstream module type "${module.type}"`);
+    }
+    byType.set(module.type, module);
+  }
+  return byType;
+}
 
 /**
  * Upstream id grammar: lowercase letters, digits and hyphens, starting with a
@@ -74,8 +204,17 @@ export const DEFAULT_MAX_REQUEST_BODY_BYTES = 4 * 1024 * 1024;
  */
 export const MAX_REQUEST_BODY_BYTES_LIMIT = 64 * 1024 * 1024;
 
-/** One provider connection entry of the `upstreams` array. */
+/**
+ * One provider connection entry of the `upstreams` array. The shell
+ * (`type` + `id`) is the engine's; the remaining documented keys are the
+ * fields the shipped `openai-compatible` descriptor declares (ADR-018) —
+ * the typed accessors its implementation reads. A future upstream type's
+ * extra fields ride the index signature and are read (narrowed) by that
+ * type's own implementation; the engine validates them from the type's
+ * descriptor, never from this interface.
+ */
 export interface UpstreamConfig {
+  /** selects the upstream module through the injected bundle (ADR-018) */
   type: UpstreamType;
   /** ^[a-z0-9][a-z0-9-]*$ — unique across the config; never contains "/" */
   id: string;
@@ -108,6 +247,8 @@ export interface UpstreamConfig {
    * — a pasted `user:pass@host` URL must not reach stderr.
    */
   proxy?: string;
+  /** per-type fields of other registered upstreams, validated from their descriptors (ADR-018) */
+  [field: string]: unknown;
 }
 
 /** TLS options of the gateway's own listener (`server.tls` in the config file). */
@@ -277,7 +418,6 @@ export const MODEL_KEYS: readonly string[] = ["alias", "routes", "balance", "lim
 export const MODEL_ROUTE_KEYS: readonly string[] = ["upstream", "model", "weight"];
 export const BALANCE_KEYS: readonly string[] = ["strategy"];
 export const LIMITS_KEYS: readonly string[] = ["context", "output"];
-export const UPSTREAM_KEYS: readonly string[] = ["type", "id", "baseUrl", "apiKey", "tlsFingerprint", "proxy"];
 
 /**
  * A PHC-format password hash prefix (ADR-007): `$argon2id$…` / `$argon2i$…` /
@@ -477,31 +617,10 @@ export function isValidProxyUrl(value: string): boolean {
 }
 
 /**
- * Copy a normalized `proxy` into an upstream entry — only when one is
- * configured; an absent/null/empty value yields no key at all (a
- * whitespace-only value never reaches this from the file path — the
- * validator rejects it first).
- */
-function normalizedProxy(value: unknown): { proxy: string } | {} {
-  const trimmed = normalizeProxy(value);
-  return trimmed !== undefined ? { proxy: trimmed } : {};
-}
-
-/**
- * Copy a normalized `tlsFingerprint` into an upstream entry — only when a
- * pin is configured; an absent/null/empty value yields no key at all (a
- * whitespace-only value never reaches this from the file path — the
- * validator rejects it first).
- */
-function normalizedTlsFingerprint(value: unknown): { tlsFingerprint: string } | {} {
-  const pin = normalizeTlsFingerprint(value);
-  return pin !== undefined ? { tlsFingerprint: pin } : {};
-}
-
-/**
- * Validate and normalize a parsed config value. Collects every problem —
- * unknown keys, grammar violations, missing keys, duplicate ids/aliases,
- * broken cross-block references — into one `problems` list in a stable order
+ * Validate and normalize a parsed config value against the injected
+ * upstream module bundle (ADR-018). Collects every problem — unknown keys,
+ * grammar violations, missing keys, duplicate ids/aliases, broken
+ * cross-block references — into one `problems` list in a stable order
  * (top level first, then the `server` block, then the `auth` block, then
  * client entries, model entries (with their nested `routes`, `balance` and
  * `limits` blocks) by index, then upstream entries by index, then the
@@ -512,8 +631,16 @@ function normalizedTlsFingerprint(value: unknown): { tlsFingerprint: string } | 
  * an unknown key is reported even when its value is `null`. The returned
  * config is deep-frozen: the validated shape is immutable for the process
  * lifetime — the config is read exactly once per start and never reloaded.
+ *
+ * `modules` is the entry point's bundle (`GatewayUpstreamModule[]`): the
+ * registered `type` keys, each type's field descriptors, and nothing else —
+ * a duplicate type in the bundle is a wiring bug and throws. An empty bundle
+ * is honest: every upstream entry fails its `type` check.
  */
-export function validateGatewayConfig(value: unknown): ValidatedConfig {
+export function validateGatewayConfig(
+  value: unknown,
+  modules: readonly GatewayUpstreamModule[],
+): ValidatedConfig {
   const problems: string[] = [];
 
   if (!isPlainObject(value)) {
@@ -919,119 +1046,22 @@ export function validateGatewayConfig(value: unknown): ValidatedConfig {
     return { ok: false, problems };
   }
 
+  const moduleByType = upstreamModuleIndex(modules);
   const seenIds = new Map<string, number[]>();
+  const normalizedUpstreams: Record<string, unknown>[] = [];
 
   upstreams.forEach((rawEntry, index) => {
-    if (!isPlainObject(rawEntry)) {
-      problems.push(`upstreams[${index}] must be a JSON object`);
-      return;
+    const checked = validateUpstreamEntryFile(rawEntry, index, moduleByType);
+    problems.push(...checked.problems);
+    if (checked.normalized !== undefined) {
+      normalizedUpstreams.push(checked.normalized);
     }
-
-    for (const key of Object.keys(rawEntry)) {
-      if (!UPSTREAM_KEYS.includes(key)) {
-        problems.push(`upstreams[${index}]: unknown key "${key}" (valid keys: ${UPSTREAM_KEYS.join(", ")})`);
-      }
-    }
-
-    const entry = withoutNulls(rawEntry);
-
-    const type = entry.type;
-    if (type === undefined) {
-      problems.push(
-        `upstreams[${index}]: missing required key "type" (registered upstream types: ${UPSTREAM_TYPES.join(", ")})`,
-      );
-    } else if (!(UPSTREAM_TYPES as readonly unknown[]).includes(type)) {
-      problems.push(
-        `upstreams[${index}]: unknown upstream type ${shown(type)} (registered upstream types: ${UPSTREAM_TYPES.join(", ")})`,
-      );
-    }
-
-    const id = entry.id;
-    if (id === undefined) {
-      problems.push(`upstreams[${index}]: missing required key "id"`);
-    } else if (typeof id !== "string" || !UPSTREAM_ID_PATTERN.test(id)) {
-      problems.push(
-        `upstreams[${index}]: upstream id ${shown(id)} must match ^[a-z0-9][a-z0-9-]*$ (lowercase letters, digits, hyphens; never "/")`,
-      );
-    } else {
-      const indexes = seenIds.get(id);
+    if (checked.id !== undefined) {
+      const indexes = seenIds.get(checked.id);
       if (indexes === undefined) {
-        seenIds.set(id, [index]);
+        seenIds.set(checked.id, [index]);
       } else {
         indexes.push(index);
-      }
-    }
-
-    const baseUrl = entry.baseUrl;
-    if (baseUrl === undefined) {
-      problems.push(`upstreams[${index}]: missing required key "baseUrl"`);
-    } else if (typeof baseUrl !== "string" || !isHttpUrl(baseUrl)) {
-      problems.push(
-        `upstreams[${index}]: baseUrl ${shown(baseUrl)} must be an absolute http(s) URL including the API root with "/v1"`,
-      );
-    }
-
-    // The apiKey value is never echoed into a problem line — it must never
-    // reach stderr or any log (specs/architecture/security-model.md). A
-    // whitespace-only value is not a credential either: it fails exactly
-    // like the empty string.
-    const apiKey = entry.apiKey;
-    if (apiKey === undefined) {
-      problems.push(`upstreams[${index}]: missing required key "apiKey"`);
-    } else if (typeof apiKey !== "string" || apiKey.trim().length === 0) {
-      problems.push(`upstreams[${index}]: apiKey must be a non-empty string`);
-    }
-
-    // The problem line names the key and the rule but never echoes the
-    // configured value — validation output stays free of pin material the
-    // same way it stays free of apiKey. "No pin" is expressed only as
-    // absent, `null` or `""` (the null rule and the empty-string
-    // normalization below — the entry never carries `""` or `null`); a
-    // whitespace-only value is a problem, never read as "no pin" — checked
-    // BEFORE `isValidTlsFingerprint`, which is lenient about it for the
-    // management surface's clear path. A pin on a plain-http baseUrl stays
-    // valid but is inert (ADR-004).
-    const tlsFingerprint = entry.tlsFingerprint;
-    if (tlsFingerprint !== undefined) {
-      if (typeof tlsFingerprint !== "string") {
-        problems.push(
-          `upstreams[${index}]: tlsFingerprint must be a string — base64 of the SHA-256 SPKI digest (32 bytes)`,
-        );
-      } else if (isWhitespaceOnly(tlsFingerprint)) {
-        problems.push(
-          `upstreams[${index}]: tlsFingerprint must not be whitespace-only — omit the key, use null or "" for no value`,
-        );
-      } else if (!isValidTlsFingerprint(tlsFingerprint)) {
-        problems.push(
-          `upstreams[${index}]: tlsFingerprint must be base64 (standard alphabet) decoding to exactly 32 bytes — compute it with tools/tls-fingerprint.ts`,
-        );
-      }
-    }
-
-    // The proxy value is never echoed into a problem line — a pasted
-    // `user:pass@host` URL carries credentials that must not reach stderr or
-    // any log (specs/architecture/security-model.md, ADR-015). "Direct
-    // connection" is expressed only as absent, `null` or `""`; a
-    // whitespace-only value is a problem, never read as "direct" — checked
-    // BEFORE `normalizeProxy`, which maps it to "no value" for the
-    // management surface's clear path.
-    const proxy = entry.proxy;
-    if (proxy !== undefined) {
-      if (typeof proxy !== "string") {
-        problems.push(
-          `upstreams[${index}]: proxy must be a string — an http: or socks5: URL with an explicit port, or null for a direct connection`,
-        );
-      } else if (isWhitespaceOnly(proxy)) {
-        problems.push(
-          `upstreams[${index}]: proxy must not be whitespace-only — omit the key, use null or "" for no value`,
-        );
-      } else {
-        const trimmed = normalizeProxy(proxy);
-        if (trimmed !== undefined && !isValidProxyUrl(trimmed)) {
-          problems.push(
-            `upstreams[${index}]: proxy must be an http: or socks5: URL with a non-empty host, an explicit port in 1-65535, no username/password, and no path, query or fragment`,
-          );
-        }
       }
     }
   });
@@ -1122,14 +1152,7 @@ export function validateGatewayConfig(value: unknown): ValidatedConfig {
       ...(authBlock !== undefined ? { auth: authBlock } : {}),
       ...(clientsBlock !== undefined ? { clients: clientsBlock } : {}),
       ...(modelsBlock !== undefined ? { models: modelsBlock } : {}),
-      upstreams: (upstreams as Record<string, unknown>[]).map((entry) => ({
-        type: entry.type as UpstreamType,
-        id: entry.id as string,
-        baseUrl: normalizeBaseUrl(entry.baseUrl as string),
-        apiKey: entry.apiKey as string,
-        ...normalizedTlsFingerprint(entry.tlsFingerprint),
-        ...normalizedProxy(entry.proxy),
-      })),
+      upstreams: normalizedUpstreams as UpstreamConfig[],
     }),
   };
 }
@@ -1204,7 +1227,429 @@ export function deepFreeze<T>(value: T): T {
   return value;
 }
 
+// ---------------------------------------------------------------------------
+// the upstream engine — descriptor-driven entry validation (ADR-018)
+// ---------------------------------------------------------------------------
+
+/**
+ * The fixed mask replacing every credential in the management view — and
+ * the literal the WIRE grammar refuses as a credential value (ADR-013 D7,
+ * ADR-016 D4). Declared here because the wire grammar needs the literal;
+ * `src/config/redact.ts` re-exports it.
+ */
+export const CONFIGURED_MASK = "[Configured]";
+
+/** A per-entry WIRE-grammar result: the normalized entry or its value-free problems. */
+export type ValidatedUpstreamEntry =
+  | { ok: true; value: UpstreamConfig }
+  | { ok: false; problems: string[] };
+
+/** The engine's per-entry FILE-grammar result. */
+interface UpstreamEntryFileCheck {
+  problems: string[];
+  /** the id when it validated — feeds the whole-array uniqueness map */
+  id?: string;
+  /** the normalized entry when the type resolved and every field held */
+  normalized?: Record<string, unknown>;
+}
+
+/** A per-field result shared by both grammars. */
+interface UpstreamFieldCheck {
+  problems: string[];
+  value?: unknown;
+}
+
+/** The entry's full key set for one resolved descriptor: the shell, then the descriptor's fields. */
+function upstreamEntryKeys(module: GatewayUpstreamModule): string[] {
+  return ["type", "id", ...module.descriptor.fields.map((field) => field.key)];
+}
+
+/**
+ * The entry's key set when no descriptor resolves (the `type` key is itself
+ * missing or unknown): the shell plus every registered type's fields, so an
+ * unknown key is still reported — totality survives the unresolvable type.
+ */
+function upstreamEntryKeysUnion(moduleByType: ReadonlyMap<string, GatewayUpstreamModule>): string[] {
+  return [
+    "type",
+    "id",
+    ...new Set(
+      [...moduleByType.values()].flatMap((module) => module.descriptor.fields.map((field) => field.key)),
+    ),
+  ];
+}
+
+/**
+ * The FILE grammar for one upstream entry (ADR-018): the engine owns the
+ * shell — `type` resolves against the bundle, `id` obeys
+ * `UPSTREAM_ID_PATTERN` — and hands every remaining key to the resolved
+ * descriptor's fields. When the type does not resolve, the entry already
+ * fails on the type problem and its per-type fields are skipped: their
+ * grammar is the missing descriptor's, and inventing one would fabricate
+ * problems. The `null` rule ran before this function; the strict-key pass
+ * sees the raw entry.
+ */
+function validateUpstreamEntryFile(
+  rawEntry: unknown,
+  index: number,
+  moduleByType: ReadonlyMap<string, GatewayUpstreamModule>,
+): UpstreamEntryFileCheck {
+  const label = `upstreams[${index}]`;
+  if (!isPlainObject(rawEntry)) {
+    return { problems: [`${label} must be a JSON object`] };
+  }
+
+  const problems: string[] = [];
+  const entry = withoutNulls(rawEntry);
+  const registered = [...moduleByType.keys()];
+
+  const module = typeof entry.type === "string" ? moduleByType.get(entry.type) : undefined;
+  const validKeys = module !== undefined ? upstreamEntryKeys(module) : upstreamEntryKeysUnion(moduleByType);
+  for (const key of Object.keys(rawEntry)) {
+    if (!validKeys.includes(key)) {
+      problems.push(`${label}: unknown key "${key}" (valid keys: ${validKeys.join(", ")})`);
+    }
+  }
+
+  const type = entry.type;
+  if (type === undefined) {
+    problems.push(`${label}: missing required key "type" (registered upstream types: ${registered.join(", ")})`);
+  } else if (module === undefined) {
+    problems.push(`${label}: unknown upstream type ${shown(type)} (registered upstream types: ${registered.join(", ")})`);
+  }
+
+  const id = entry.id;
+  let validId: string | undefined;
+  if (id === undefined) {
+    problems.push(`${label}: missing required key "id"`);
+  } else if (typeof id !== "string" || !UPSTREAM_ID_PATTERN.test(id)) {
+    problems.push(
+      `${label}: upstream id ${shown(id)} must match ^[a-z0-9][a-z0-9-]*$ (lowercase letters, digits, hyphens; never "/")`,
+    );
+  } else {
+    validId = id;
+  }
+
+  const normalized: Record<string, unknown> = {};
+  let clean = module !== undefined && validId !== undefined;
+  if (module !== undefined) {
+    for (const field of module.descriptor.fields) {
+      const checked = validateFieldFile(field, entry[field.key], label);
+      problems.push(...checked.problems);
+      if (checked.problems.length > 0) clean = false;
+      if (checked.value !== undefined) normalized[field.key] = checked.value;
+    }
+  }
+
+  if (validId === undefined) {
+    return { problems };
+  }
+  // The id feeds the whole-array uniqueness map and the models→upstreams
+  // cross-check regardless of the per-field verdicts — an entry whose pin
+  // failed still declares its id (the old fixed-key validator recorded it
+  // the same way); `normalized` is handed out only for fully clean entries.
+  return {
+    problems,
+    id: validId,
+    ...(clean ? { normalized: { type: entry.type as string, id: validId, ...normalized } } : {}),
+  };
+}
+
+/**
+ * The FILE grammar for one descriptor field (ADR-018). Required classes
+ * (`required-credential`, `verbatim`) report a missing key; the
+ * `optional-pin-like` class reads absent / `null` (stripped) as no value,
+ * refuses a non-string and a whitespace-only value BEFORE its own grammar
+ * (ADR-016 — never a silent clear), and normalizes `""` to "not set" — the
+ * stored entry never carries the key empty. `plain` is optional and read
+ * under the null rule. Every class validates the normalized value and is
+ * stored only when it held; problem texts come from the descriptor, the
+ * `${label}: ${key} ` composition from the engine.
+ */
+function validateFieldFile(field: UpstreamFieldDescriptor, raw: unknown, label: string): UpstreamFieldCheck {
+  if (raw === undefined) {
+    if (field.class === "required-credential" || field.class === "verbatim") {
+      return { problems: [`${label}: missing required key "${field.key}"`] };
+    }
+    return { problems: [] };
+  }
+
+  if (field.class === "optional-pin-like") {
+    if (typeof raw !== "string") {
+      return {
+        problems: [`${label}: ${field.key} ${field.problems.notString?.() ?? field.problems.invalid(raw)}`],
+      };
+    }
+    if (isWhitespaceOnly(raw)) {
+      return {
+        problems: [`${label}: ${field.key} ${field.problems.whitespaceOnly?.() ?? field.problems.invalid(raw)}`],
+      };
+    }
+  }
+
+  const normalized = typeof raw === "string" && field.normalize !== undefined ? field.normalize(raw) : raw;
+  if (normalized === undefined) {
+    return { problems: [] }; // normalized to "not set" — never carried as ""
+  }
+  if (!field.validate(normalized)) {
+    return { problems: [`${label}: ${field.key} ${field.problems.invalid(raw)}`] };
+  }
+  return { problems: [], value: normalized };
+}
+
+/**
+ * How one write-body value reads under the WIRE grammar (ADR-016's table):
+ * `absent` (the key was not sent), `clear` (`null` or the exact empty
+ * string — one signal), `blank` (whitespace-only but not `""` — never a
+ * value), or `value` (anything else). Classified on the RAW body, before
+ * the null rule drops `null` keys.
+ */
+type WireKind = "absent" | "clear" | "blank" | "value";
+
+export function wireKind(raw: unknown): WireKind {
+  if (raw === undefined) return "absent";
+  if (raw === null || raw === "") return "clear";
+  if (typeof raw === "string" && raw.trim() === "") return "blank";
+  return "value";
+}
+
+/**
+ * The WIRE grammar for one upstream entry (ADR-018): the runtime store's
+ * whole-upstream validation, descriptor-driven like the FILE grammar. The
+ * three wire-grammar classes are classified on the RAW body — a required
+ * credential keeps when absent and refuses the clear signal; an
+ * optional-pin-like field keeps when absent, clears on `null` / `""`, and
+ * refuses whitespace-only; a `verbatim` field is required on every write;
+ * a `plain` field is replaced wholesale (absent = not set). Every other
+ * key follows the null rule through the keep-list. The id — given or
+ * inherited — must not collide with `others` and never changes on an
+ * update; the returned entry is normalized exactly like the startup
+ * validator's (a stored entry never carries a pin-like field as `""`).
+ */
+export function validateUpstreamWrite(
+  given: unknown,
+  context: { others: readonly UpstreamConfig[]; existing?: UpstreamConfig },
+  modules: readonly GatewayUpstreamModule[],
+): ValidatedUpstreamEntry {
+  const problems: string[] = [];
+  if (!isPlainObject(given)) {
+    return { ok: false, problems: ["upstream entry must be a JSON object"] };
+  }
+
+  const moduleByType = upstreamModuleIndex(modules);
+  const registered = [...moduleByType.keys()];
+  const label = "upstream";
+
+  // The descriptor that reads this body: the body's own `type` when it is
+  // registered, else the updated entry's (an update inherits the type) —
+  // and when neither resolves, the union key set keeps the strict-key pass
+  // total while the type problem fails the write anyway.
+  const rawType = (given as Record<string, unknown>).type;
+  const module =
+    (typeof rawType === "string" ? moduleByType.get(rawType) : undefined) ??
+    (context.existing !== undefined ? moduleByType.get(context.existing.type) : undefined);
+
+  const validKeys = module !== undefined ? upstreamEntryKeys(module) : upstreamEntryKeysUnion(moduleByType);
+  for (const key of Object.keys(given)) {
+    if (!validKeys.includes(key)) {
+      problems.push(`${label}: unknown key "${key}" (valid keys: ${validKeys.join(", ")})`);
+    }
+  }
+
+  // The grammar's null rule, point-applied: a `null` body value is the key
+  // not set — `type`, `id` and every plain/verbatim field read exactly as
+  // if omitted (the strict-key pass above still saw the raw body). The
+  // optional-pin-like fields keep their `null` so an explicit clear never
+  // collapses into "absent from the patch", which on update means keep.
+  const keepNull =
+    module !== undefined
+      ? module.descriptor.fields.filter((field) => field.class === "optional-pin-like").map((field) => field.key)
+      : [...moduleByType.values()].flatMap((module) =>
+          module.descriptor.fields.filter((field) => field.class === "optional-pin-like").map((field) => field.key),
+        );
+  const input = withoutNulls(given, keepNull);
+
+  const type = input.type;
+  let validType: UpstreamType | undefined;
+  if (type === undefined) {
+    problems.push(`${label}: missing required key "type" (registered upstream types: ${registered.join(", ")})`);
+  } else if (module === undefined || typeof type !== "string") {
+    problems.push(`${label}: unknown upstream type ${shown(type)} (registered upstream types: ${registered.join(", ")})`);
+  } else {
+    validType = type;
+  }
+
+  const id = input.id;
+  let validId: string | undefined;
+  if (id === undefined) {
+    if (context.existing === undefined) {
+      problems.push(`${label}: missing required key "id"`);
+    } else {
+      validId = context.existing.id;
+    }
+  } else if (typeof id !== "string" || !UPSTREAM_ID_PATTERN.test(id)) {
+    problems.push(
+      `${label}: upstream id ${shown(id)} must match ^[a-z0-9][a-z0-9-]*$ (lowercase letters, digits, hyphens; never "/")`,
+    );
+  } else if (context.existing !== undefined && id !== context.existing.id) {
+    problems.push(
+      `${label}: id ${shown(id)} does not match the updated entry's id ${shown(context.existing.id)} — an upstream id is immutable (delete and re-create to rename)`,
+    );
+  } else if (context.others.some((entry) => entry.id === id)) {
+    problems.push(`${label}: duplicate upstream id ${shown(id)}`);
+  } else {
+    validId = id;
+  }
+
+  const normalized: Record<string, unknown> = {};
+  let clean = module !== undefined && validType !== undefined && validId !== undefined;
+  if (module !== undefined) {
+    for (const field of module.descriptor.fields) {
+      const checked = validateFieldWire(
+        field,
+        (given as Record<string, unknown>)[field.key],
+        context.existing === undefined ? undefined : context.existing[field.key],
+        label,
+      );
+      problems.push(...checked.problems);
+      if (checked.problems.length > 0) clean = false;
+      if (checked.value !== undefined) normalized[field.key] = checked.value;
+    }
+  }
+
+  if (problems.length > 0 || !clean) {
+    return { ok: false, problems };
+  }
+  return {
+    ok: true,
+    value: { type: validType as UpstreamType, id: validId as string, ...normalized } as UpstreamConfig,
+  };
+}
+
+/**
+ * The WIRE grammar for one descriptor field (ADR-018) — the class flows of
+ * {@link validateUpstreamWrite}, one field at a time. `raw` is the body
+ * value BEFORE the null rule (a `null` must not read as "absent from the
+ * patch"); `existing` is the stored value on an update (absent on a
+ * create). Problem texts come from the descriptor.
+ */
+function validateFieldWire(
+  field: UpstreamFieldDescriptor,
+  raw: unknown,
+  existing: unknown,
+  label: string,
+): UpstreamFieldCheck {
+  const compose = (text: string): string => `${label}: ${field.key} ${text}`;
+  const missing = `${label}: missing required key "${field.key}"`;
+
+  if (field.class === "required-credential") {
+    switch (wireKind(raw)) {
+      case "absent":
+        return existing === undefined ? { problems: [missing] } : { problems: [], value: existing };
+      case "clear":
+        if (existing === undefined) {
+          return {
+            problems: [raw === null ? missing : compose(field.problems.invalid(raw))],
+          };
+        }
+        return {
+          problems: [
+            compose(
+              field.problems.cannotClear?.() ??
+                "cannot be cleared — send a new value, or omit the field to keep the stored one",
+            ),
+          ],
+        };
+      case "blank":
+        return {
+          problems: [
+            compose(field.problems.blank?.() ?? "must not be whitespace-only — send the real value, or omit the field to keep the stored one"),
+          ],
+        };
+      case "value":
+        break;
+    }
+    if (typeof raw !== "string") {
+      return { problems: [compose(field.problems.invalid(raw))] };
+    }
+    if (field.problems.mask !== undefined && raw === CONFIGURED_MASK) {
+      return { problems: [compose(field.problems.mask())] };
+    }
+    const normalized = field.normalize !== undefined ? field.normalize(raw) : raw;
+    if (!field.validate(normalized)) {
+      return { problems: [compose(field.problems.invalid(raw))] };
+    }
+    return { problems: [], value: normalized };
+  }
+
+  if (field.class === "optional-pin-like") {
+    switch (wireKind(raw)) {
+      case "absent":
+        return existing === undefined ? { problems: [] } : { problems: [], value: existing };
+      case "clear":
+        return { problems: [] }; // the explicit clear — the entry carries no key
+      case "blank":
+        return {
+          problems: [
+            compose(field.problems.blank?.() ?? "must not be whitespace-only — send null or an empty string to clear, or a real value"),
+          ],
+        };
+      case "value":
+        break;
+    }
+    if (typeof raw !== "string") {
+      return { problems: [compose(field.problems.notString?.() ?? field.problems.invalid(raw))] };
+    }
+    if (field.problems.mask !== undefined && raw === CONFIGURED_MASK) {
+      return { problems: [compose(field.problems.mask())] };
+    }
+    const normalized = field.normalize !== undefined ? field.normalize(raw) : raw;
+    if (normalized === undefined) {
+      return { problems: [] }; // defensive: a non-blank string normalizes to a value
+    }
+    if (!field.validate(normalized)) {
+      return { problems: [compose(field.problems.invalid(raw))] };
+    }
+    return { problems: [], value: normalized };
+  }
+
+  if (field.class === "verbatim") {
+    // read through the null rule: a `null` body value is the key not set —
+    // reported missing exactly like an absent one (required on every write)
+    if (raw === undefined || raw === null) {
+      return { problems: [missing] };
+    }
+    const normalized = typeof raw === "string" && field.normalize !== undefined ? field.normalize(raw) : raw;
+    if (!field.validate(normalized)) {
+      return { problems: [compose(field.problems.invalid(raw))] };
+    }
+    return { problems: [], value: normalized };
+  }
+
+  // plain: optional, replaced wholesale — absent (or `null`, via the null
+  // rule) leaves the entry without the field, never keeps a stored value
+  if (raw === undefined || raw === null) {
+    return { problems: [] };
+  }
+  const normalized = typeof raw === "string" && field.normalize !== undefined ? field.normalize(raw) : raw;
+  if (!field.validate(normalized)) {
+    return { problems: [compose(field.problems.invalid(raw))] };
+  }
+  return { problems: [], value: normalized };
+}
+
 /** Render a rejected value for a problem line; strings are quoted. */
 function shown(value: unknown): string {
   return typeof value === "string" ? `"${value}"` : String(value);
+}
+
+/**
+ * The public quoting helper for descriptor problem formulations: only
+ * non-secret fields echo the rejected value — a `verbatim` / `plain`
+ * field's `problems.invalid` may embed `shownValue(raw)`, while
+ * credential- and pin-grade formulations stay value-free
+ * (specs/architecture/security-model.md).
+ */
+export function shownValue(value: unknown): string {
+  return shown(value);
 }

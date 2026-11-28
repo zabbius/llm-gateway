@@ -285,7 +285,7 @@ export function createApp(
   // middleware so 401 answers are logged like every request (≥1 line each).
   // The gate consumes the client's Authorization header — it is still never
   // forwarded upstream: the upstream attaches its own credential from its
-  // config (openai-compatible.ts header whitelist).
+  // config (openai-compatible/index.ts header whitelist).
   const clientAuthGate =
     options.configStore !== undefined || (clientsConfig !== undefined && clientsConfig.length > 0)
       ? createClientAuthGate(

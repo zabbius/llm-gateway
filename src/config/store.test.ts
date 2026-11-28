@@ -30,9 +30,18 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { validateGatewayConfig } from "./schema.ts";
+import { validateGatewayConfig as validateWithModules } from "./schema.ts";
 import { ConfigStore } from "./store.ts";
 import type { StoreResult } from "./store.ts";
+import { testModules } from "./descriptor-fixtures.ts";
+import type { GatewayUpstreamModule } from "./schema.ts";
+
+/** The store tests run against the injected fixture bundle (ADR-018). */
+const MODULES = testModules();
+
+function validateGatewayConfig(value: unknown): ReturnType<typeof validateWithModules> {
+  return validateWithModules(value, MODULES as readonly GatewayUpstreamModule[]);
+}
 
 // ---------------------------------------------------------------------------
 // fixtures — every credential below is synthetic
@@ -106,7 +115,7 @@ function makeStore(rawOverrides: Record<string, unknown> = {}): Fixture {
   if (!validated.ok) {
     throw new Error(`invalid store fixture config: ${validated.problems.join("; ")}`);
   }
-  return { store: new ConfigStore(validated.config, path), path, dir };
+  return { store: new ConfigStore(validated.config, path, MODULES), path, dir };
 }
 
 /** Overwrite the fixture's config file with raw JSON (hand-edit simulation). */

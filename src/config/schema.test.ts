@@ -21,8 +21,20 @@ import {
   LIMITS_KEYS,
   MODEL_KEYS,
   MODEL_ROUTE_KEYS,
-  validateGatewayConfig,
+  validateGatewayConfig as validateWithModules,
 } from "./schema.ts";
+import type { GatewayUpstreamModule } from "./schema.ts";
+import { customFieldsModule, openaiCompatibleFixtureModule, testModules } from "./descriptor-fixtures.ts";
+
+/**
+ * Every schema test validates through the injected fixture bundle (ADR-018):
+ * the engine consumes descriptors — these tests never hard-wire a type.
+ */
+const MODULES = testModules();
+
+function validateGatewayConfig(value: unknown, modules: readonly GatewayUpstreamModule[] = MODULES) {
+  return validateWithModules(value, modules);
+}
 
 const CLIENT_SECRET = "client-key-material-that-never-leaks";
 
@@ -496,5 +508,129 @@ describe("validateGatewayConfig — the file grammar's \"no value\" rule", () =>
     if (!validated.ok) return;
     expect(validated.config.upstreams[0]?.tlsFingerprint).toBe(pin);
     expect(validated.config.upstreams[0]?.proxy).toBe("http://proxy.example:8080");
+  });
+});
+
+describe("validateGatewayConfig — the descriptor-driven engine (ADR-018)", () => {
+  /** One valid entry of the second fixture type (one field per class). */
+  function acme(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+    return { type: "acme-legacy", id: "acme-1", token: "tok-secret", region: "eu", maxConns: 4, ...overrides };
+  }
+
+  test("a second registered type validates and normalizes from its own descriptor", () => {
+    const validated = validateGatewayConfig({ upstreams: [acme()] }, [customFieldsModule]);
+    expect(validated.ok).toBe(true);
+    if (!validated.ok) return;
+    expect(validated.config.upstreams).toEqual([
+      { type: "acme-legacy", id: "acme-1", token: "tok-secret", region: "eu", maxConns: 4 },
+    ] as never);
+  });
+
+  test("the registered-type list in the unknown-type problem comes from the injected bundle", () => {
+    const validated = validateGatewayConfig(config(), [customFieldsModule]);
+    expect(validated.ok).toBe(false);
+    if (validated.ok) return;
+    expect(validated.problems).toEqual([
+      'upstreams[0]: unknown key "baseUrl" (valid keys: type, id, token, region, maxConns)',
+      'upstreams[0]: unknown key "apiKey" (valid keys: type, id, token, region, maxConns)',
+      'upstreams[0]: unknown upstream type "openai-compatible" (registered upstream types: acme-legacy)',
+      'upstreams[1]: unknown key "baseUrl" (valid keys: type, id, token, region, maxConns)',
+      'upstreams[1]: unknown key "apiKey" (valid keys: type, id, token, region, maxConns)',
+      'upstreams[1]: unknown upstream type "openai-compatible" (registered upstream types: acme-legacy)',
+    ]);
+  });
+
+  test("an empty bundle fails every entry honestly — no registered types", () => {
+    const validated = validateGatewayConfig({ upstreams: [upstream()] }, []);
+    expect(validated.ok).toBe(false);
+    if (validated.ok) return;
+    expect(validated.problems).toEqual([
+      'upstreams[0]: unknown key "baseUrl" (valid keys: type, id)',
+      'upstreams[0]: unknown key "apiKey" (valid keys: type, id)',
+      'upstreams[0]: unknown upstream type "openai-compatible" (registered upstream types: )',
+    ]);
+  });
+
+  test("duplicate types in a bundle are a wiring bug and throw", () => {
+    expect(() =>
+      validateWithModules(config(), [openaiCompatibleFixtureModule(), openaiCompatibleFixtureModule()]),
+    ).toThrow('duplicate upstream module type "openai-compatible"');
+  });
+
+  test("an unresolved type skips per-field validation but keeps totality: the strict-key pass runs over the union", () => {
+    const validated = validateGatewayConfig(
+      { upstreams: [{ token: "tok", baseUrl: "https://x.example/v1", id: "mystery", mysteryKey: 1 }] },
+      [customFieldsModule, ...MODULES],
+    );
+    expect(validated.ok).toBe(false);
+    if (validated.ok) return;
+    expect(validated.problems).toEqual([
+      'upstreams[0]: unknown key "mysteryKey" (valid keys: type, id, token, region, maxConns, baseUrl, apiKey, tlsFingerprint, proxy)',
+      'upstreams[0]: missing required key "type" (registered upstream types: acme-legacy, openai-compatible)',
+    ]);
+  });
+
+  test("strict keys of a resolved type come from its own descriptor — another type's fields are unknown keys", () => {
+    const validated = validateGatewayConfig(
+      { upstreams: [acme({ apiKey: "sk-x" })] },
+      [customFieldsModule, ...MODULES],
+    );
+    expect(validated.ok).toBe(false);
+    if (validated.ok) return;
+    expect(validated.problems).toEqual([
+      'upstreams[0]: unknown key "apiKey" (valid keys: type, id, token, region, maxConns)',
+    ]);
+  });
+
+  test("per-type required fields report missing like the shell does", () => {
+    const validated = validateGatewayConfig({ upstreams: [acme({ token: undefined, region: undefined, maxConns: undefined })] }, [
+      customFieldsModule,
+    ]);
+    expect(validated.ok).toBe(false);
+    if (validated.ok) return;
+    expect(validated.problems).toEqual([
+      'upstreams[0]: missing required key "token"',
+      'upstreams[0]: missing required key "region"',
+    ]);
+  });
+
+  test("a plain optional field is absent-tolerant; null is not set; a bad value names the descriptor's rule", () => {
+    const absent = validateGatewayConfig({ upstreams: [acme({ maxConns: undefined })] }, [customFieldsModule]);
+    expect(absent.ok).toBe(true);
+
+    const cleared = validateGatewayConfig({ upstreams: [acme({ maxConns: null })] }, [customFieldsModule]);
+    expect(cleared.ok).toBe(true);
+    if (cleared.ok) {
+      expect(cleared.config.upstreams[0]).toEqual({ type: "acme-legacy", id: "acme-1", token: "tok-secret", region: "eu" } as never);
+    }
+
+    const bad = validateGatewayConfig({ upstreams: [acme({ maxConns: "4" })] }, [customFieldsModule]);
+    expect(bad.ok).toBe(false);
+    if (!bad.ok) {
+      expect(bad.problems).toEqual(["upstreams[0]: maxConns must be a positive integer"]);
+    }
+  });
+
+  test("per-type credential problems stay value-free; verbatim problems may echo", () => {
+    const validated = validateGatewayConfig(
+      { upstreams: [acme({ token: "", region: "EU1" })] },
+      [customFieldsModule],
+    );
+    expect(validated.ok).toBe(false);
+    if (validated.ok) return;
+    expect(validated.problems).toEqual([
+      "upstreams[0]: token must be a non-empty token string",
+      'upstreams[0]: region "EU1" must be a lowercase region id',
+    ]);
+  });
+
+  test("descriptor normalization: a trailing slash on the fixture baseUrl is stripped", () => {
+    const validated = validateGatewayConfig(
+      { upstreams: [{ ...upstream(), baseUrl: "https://api.openai.com/v1/" }] },
+      MODULES,
+    );
+    expect(validated.ok).toBe(true);
+    if (!validated.ok) return;
+    expect(validated.config.upstreams[0]?.baseUrl).toBe("https://api.openai.com/v1");
   });
 });

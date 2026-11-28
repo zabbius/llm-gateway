@@ -16,8 +16,6 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
 import {
-  UPSTREAM_KEYS,
-  UPSTREAM_TYPES,
   TOP_LEVEL_KEYS,
   SERVER_KEYS,
   TLS_KEYS,
@@ -26,8 +24,23 @@ import {
   MODEL_ROUTE_KEYS,
   BALANCE_KEYS,
   LIMITS_KEYS,
-  validateGatewayConfig,
+  validateGatewayConfig as validateWithModules,
 } from "./schema.ts";
+import { openaiCompatibleFixtureModule } from "./descriptor-fixtures.ts";
+
+/**
+ * The example is synced against the descriptor-driven grammar (ADR-018):
+ * the upstream key set and the registered types come from the fixture
+ * module — the same grammar the shipped descriptor declares, built
+ * independently of `src/upstreams/` so config tests stay upstream-free.
+ */
+const EXAMPLE_MODULE = openaiCompatibleFixtureModule();
+const UPSTREAM_KEYS: readonly string[] = ["type", "id", ...EXAMPLE_MODULE.descriptor.fields.map((field) => field.key)];
+const UPSTREAM_TYPES: readonly string[] = [EXAMPLE_MODULE.type];
+
+function validateGatewayConfig(value: unknown): ReturnType<typeof validateWithModules> {
+  return validateWithModules(value, [EXAMPLE_MODULE]);
+}
 
 /** Repo root, resolved the same way as in `src/index.test.ts`. */
 const EXAMPLE_PATH = join(import.meta.dir, "..", "..", "config.example.json");

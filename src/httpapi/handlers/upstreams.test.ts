@@ -40,6 +40,10 @@ import { createApp, type UiServingOptions } from "../app.ts";
 import { redactedConfigView } from "../../config/redact.ts";
 import { ConfigStore } from "../../config/store.ts";
 import { validateGatewayConfig } from "../../config/schema.ts";
+import { openaiCompatibleModule } from "../../../upstreams/openai-compatible/index.ts";
+
+/** The descriptor bundle the store and the view thread through (ADR-018). */
+const MODULES = [openaiCompatibleModule];
 import { MetadataStore } from "../../gateway/metastore.ts";
 
 /** Minimal silent stand-in for the root pino logger (app.test.ts pattern). */
@@ -154,9 +158,9 @@ async function gateway(specs: Map<string, FakeSpec> = new Map(), ui: UiServingOp
   mkdirSync(dir, { recursive: true });
   const configPath = join(dir, "config.json");
   writeFileSync(configPath, `${JSON.stringify(fixtureConfig(), null, 2)}\n`, "utf8");
-  const validated = validateGatewayConfig(JSON.parse(readFileSync(configPath, "utf8")));
+  const validated = validateGatewayConfig(JSON.parse(readFileSync(configPath, "utf8")), MODULES);
   if (!validated.ok) throw new Error(`invalid fixture config: ${validated.problems.join("; ")}`);
-  const store = new ConfigStore(validated.config, configPath);
+  const store = new ConfigStore(validated.config, configPath, MODULES);
 
   const entries = validated.config.upstreams;
   const factories: UpstreamFactories = {
@@ -168,7 +172,7 @@ async function gateway(specs: Map<string, FakeSpec> = new Map(), ui: UiServingOp
   const logger = silentLogger();
   const registry = await UpstreamRegistry.create(entries, factories, logger);
   const metadata = new MetadataStore();
-  const app = createApp(registry, logger, redactedConfigView(validated.config), {
+  const app = createApp(registry, logger, redactedConfigView(validated.config, MODULES), {
     models: validated.config.models,
     clients: validated.config.clients,
     metadataStore: metadata,
@@ -645,14 +649,14 @@ describe("DELETE /api/upstreams/:id", () => {
       upstreams: [{ type: "openai-compatible", id: "solo", baseUrl: "https://solo.example.com/v1", apiKey: "sk-upstream-synthetic-solo" }],
     };
     writeFileSync(configPath, `${JSON.stringify(raw, null, 2)}\n`, "utf8");
-    const validated = validateGatewayConfig(JSON.parse(readFileSync(configPath, "utf8")));
+    const validated = validateGatewayConfig(JSON.parse(readFileSync(configPath, "utf8")), MODULES);
     if (!validated.ok) throw new Error(`invalid fixture config: ${validated.problems.join("; ")}`);
-    const store = new ConfigStore(validated.config, configPath);
+    const store = new ConfigStore(validated.config, configPath, MODULES);
     const logger = silentLogger();
     const registry = await UpstreamRegistry.create(validated.config.upstreams, {
       "openai-compatible": (entry) => new FakeUpstream(entry),
     }, logger);
-    const app = createApp(registry, logger, redactedConfigView(validated.config), {
+    const app = createApp(registry, logger, redactedConfigView(validated.config, MODULES), {
       configStore: store,
       probeBudgetMs: 50,
     });

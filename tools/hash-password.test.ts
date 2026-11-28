@@ -7,6 +7,8 @@
  */
 import { describe, expect, test } from "bun:test";
 import { validateGatewayConfig, isValidPasswordHash } from "../src/config/schema.ts";
+import type { GatewayUpstreamModule } from "../src/config/schema.ts";
+import { openaiCompatibleModule } from "../upstreams/openai-compatible/index.ts";
 import { configSnippet, hashPassword } from "./hash-password.ts";
 
 const USER = "admin";
@@ -56,12 +58,15 @@ describe("configSnippet", () => {
     expect(auth.auth.user).toBe(USER);
     expect(isValidPasswordHash(auth.auth.passwordHash)).toBe(true);
 
-    const result = validateGatewayConfig({
-      upstreams: [
-        { type: "openai-compatible", id: "openai", baseUrl: "https://api.openai.com/v1", apiKey: "sk-test" },
-      ],
-      auth: auth.auth,
-    });
+    const result = validateGatewayConfig(
+      {
+        upstreams: [
+          { type: "openai-compatible", id: "openai", baseUrl: "https://api.openai.com/v1", apiKey: "sk-test" },
+        ],
+        auth: auth.auth,
+      },
+      [openaiCompatibleModule] as readonly GatewayUpstreamModule[],
+    );
 
     expect(result.ok).toBe(true);
     if (!result.ok) return;

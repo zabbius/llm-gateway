@@ -14,13 +14,15 @@ Stack on MVP: TypeScript on Bun, Hono as the HTTP framework, JSON configuration.
 | Hono app | `src/httpapi/*` | HTTP concerns only: middleware (request logging, error mapping), route mounting, route handlers (`handlers/`: models catalog, completions dispatch, management endpoints), the `/docs` documentation surface ([ADR-012](../decisions/openapi-docs-surface.md): the build-time description module `openapi.ts` + generator `generate-openapi.ts`, the runtime-served dep-free shell `docs-shell.ts` and the static artifact mount) |
 | gateway router | `src/gateway/router.ts` | alias-table routing ([ADR-008](../decisions/alias-table-routing.md)): resolves a model alias to the entry's usable routes, balance- and health-selected through the route balancer; a null resolution leaves the 404 decision to the HTTP layer |
 | route balancer | `src/gateway/balancer.ts` | per-alias route selection (round-robin / weighted round-robin) and in-memory per-route health with failover ([load-balancing.md](../domains/load-balancing.md)); wrapped by the routing table, never contacts an upstream itself |
-| upstream registry | `src/upstreams/registry.ts` | holds upstream instances keyed by upstream id; exact-match lookup; populated at startup, written by the management CRUD's hot-apply, disposed at shutdown |
-| upstreams | `src/upstreams/*` | speak one provider dialect each; the openai-compatible upstream is a pure pass-through proxy |
+| upstream registry | `upstreams/registry.ts` | holds upstream instances keyed by upstream id; exact-match lookup; populated at startup, written by the management CRUD's hot-apply, disposed at shutdown |
+| upstreams | `upstreams/*` (`src/upstreams/*` = re-export shims) | speak one provider dialect each; the openai-compatible upstream is a pure pass-through proxy |
 
 Cross-cutting modules importable by every layer:
 
 - shared protocol types: `src/types.ts`
 - leveled logging (trace/debug/info/warning/error/none, stderr): `src/logging/logger.ts`
+
+The upstreams domain lives at the repo root: `upstreams/` holds the shared modules (`upstream.ts`, `registry.ts`, `proxy.ts`, `tls-pinning.ts`, `socks-bridge.ts`) with their tests, the mock doubles (`upstreams/testing/`), and the TLS fixtures (`upstreams/fixtures/`). The rest of `src` reaches the shared modules through the `src/upstreams/` shim layer — one 1:1 re-export per module (`export * from "../../upstreams/<module>.ts"`; `testing/` mirrors the same way). Typed upstream modules live in per-type subfolders of the same home (MVP: `upstreams/openai-compatible/` — `index.ts` the implementation plus the `{ type, descriptor, factory }` module constant, `config.ts` the type's config grammar, `ui.ts` the management-UI descriptor, ADR-018) and are imported by bundle path directly (`../upstreams/openai-compatible/index.ts`); the src-side shims stay the stable address an external submodule mounts against (mount → shim → register). A type folder imports its grammar helpers (validators, normalizers, the mask literal, the value quoter) from `src/config/schema.ts` — the one downward edge ADR-018 allows the domain home, so the grammar lives with the implementation that reads it and cannot drift from the engine.
 
 ## Dependency Diagram
 
@@ -47,7 +49,7 @@ Cross-cutting modules importable by every layer:
                                    | looks up by upstream id
                                    v
 +--------------------------------------------------------------------+
-| upstream registry: src/upstreams/registry.ts                       |
+| upstream registry: upstreams/registry.ts                           |
 | upstream id -> instance; populated at startup, then written only   |
 | by the management CRUD's hot-apply (add/replace/remove, ADR-013);  |
 | disposed at shutdown (every instance, in config order)             |
@@ -56,15 +58,16 @@ Cross-cutting modules importable by every layer:
                                    | (always as the interface)
                                    v
 +--------------------------------------------------------------------+
-| upstream interface: src/upstreams/upstream.ts                      |
+| upstream interface: upstreams/upstream.ts                          |
 | the only upstream shape the core and the registry see              |
 +--------------------------------------------------------------------+
                                    | implemented by every upstream
                                    v
 +--------------------------------------------------------------------+
-| upstreams: src/upstreams/*                                         |
+| upstreams: upstreams/*                                             |
+| (src/upstreams/* = 1:1 re-export shims into src)                   |
 | one provider dialect per upstream                                  |
-| MVP: openai-compatible (src/upstreams/openai-compatible.ts)        |
+| MVP: openai-compatible/ (index + config + ui bundle, ADR-018)      |
 +--------------------------------------------------------------------+
 ```
 
@@ -72,13 +75,13 @@ Cross-cutting modules importable by every layer:
 
 Import rules (the dependency contract of the gateway):
 
-Type-only imports (`import type`, type-only re-exports) carry shared vocabulary across layers with no runtime coupling; the numbered rules below govern runtime imports. The production type-only edges: HTTP-layer modules import registry and upstream vocabulary directly from `src/upstreams/*`, the redacted-view type from `src/config/redact.ts`, the `AuthConfig`/`ClientConfig`/`ModelConfig` vocabulary from `src/config/schema.ts`, and the `ConfigStore` type from `src/config/store.ts` — the one runtime value on these edges is the `RUNTIME_PROBE_BUDGET_MS` constant `handlers/upstreams.ts` imports from `registry.ts` (the probe budget the CRUD shares with startup; a number, no registry behavior); `src/upstreams/upstream.ts` re-exports `UpstreamConfig`/`UpstreamType` from `src/config/schema.ts`; the gateway core re-exports the `UpstreamRegistry` type for the `createApp` signature.
+Type-only imports (`import type`, type-only re-exports) carry shared vocabulary across layers with no runtime coupling; the numbered rules below govern runtime imports. The production type-only edges: HTTP-layer modules import registry and upstream vocabulary directly from `src/upstreams/*` (the shims over the root `upstreams/` domain), the redacted-view type from `src/config/redact.ts`, the `AuthConfig`/`ClientConfig`/`ModelConfig` vocabulary from `src/config/schema.ts`, and the `ConfigStore` type from `src/config/store.ts` — the one runtime value on these edges is the `RUNTIME_PROBE_BUDGET_MS` constant `handlers/upstreams.ts` imports from `registry.ts` (the probe budget the CRUD shares with startup; a number, no registry behavior); `upstreams/upstream.ts` re-exports `UpstreamConfig`/`UpstreamType` from `src/config/schema.ts`; the gateway core re-exports the `UpstreamRegistry` type for the `createApp` signature.
 
 1. Dependencies point strictly downward: entry point → Hono app → gateway core → upstreams. A layer imports only layers below it plus cross-cutting modules; upward imports and import cycles never occur.
 2. Only the config domain reads the config file — `load.ts` at startup (through the entry point) and `store.ts` on a management mutation's persist — and only the entry point names concrete upstream classes. Every other layer receives already-constructed instances or interfaces; concrete upstream imports live in exactly one place — the startup wiring in `src/index.ts`.
 3. At runtime the Hono app (`src/httpapi/app.ts`) imports the gateway core only — never the registry, an upstream, or the config loader; its registry and config references are the type-only vocabulary above (injected instances arrive from the entry point).
-4. The gateway core and the registry reference upstreams exclusively through the upstream interface (`src/upstreams/upstream.ts`); a concrete upstream name never appears in core code.
-5. Upstreams import only upstream-layer modules (the shared interface, sibling helpers such as `src/upstreams/tls-pinning.ts` and `src/upstreams/proxy.ts`) and cross-cutting modules (shared types, logging); their only config touch is the type-only vocabulary re-export above, and they never import the HTTP layer, the router, or the registry.
+4. The gateway core and the registry reference upstreams exclusively through the upstream interface (`upstreams/upstream.ts`); a concrete upstream name never appears in core code.
+5. Upstreams import only upstream-layer modules (the shared interface, sibling helpers such as `upstreams/tls-pinning.ts` and `upstreams/proxy.ts`) and cross-cutting modules (shared types, logging); their config touch is the type-only vocabulary re-export above plus the one downward descriptor edge ADR-018 grants the type folder — a module's `config.ts` imports its grammar helpers (validators, normalizers, the mask literal, the value quoter) from `src/config/schema.ts` — and they never import the HTTP layer, the router, or the registry.
 6. The upstream interface sits at the bottom of the graph: at runtime it imports only shared types (its config-vocabulary re-export is type-only), and both the core and the upstreams depend on it.
 7. Cross-cutting modules (`src/types.ts`, `src/logging/logger.ts`) are imported by any layer and import no project module except shared types.
 
@@ -87,7 +90,7 @@ Structural invariants:
 - The process has exactly one entry point; all wiring happens there.
 - The registry is the only holder of upstream instances; it is written at startup and by the management CRUD's hot-apply (add/replace/remove, [ADR-013](../decisions/runtime-management-crud.md)), and a completion request only reads it.
 - The Hono app is the only layer that maps a thrown error to an HTTP status (`app.onError` → the 502 `upstream_error` envelope) and the only one that answers routing decisions (404/403/503) through the shared mapper; an upstream never throws across the boundary — it synthesizes its own 502/504 `Response` per [gateway-upstream.md](../contracts/gateway-upstream.md#error-propagation).
-- The upstream interface is the only upstream shape visible outside `src/upstreams/`.
+- The upstream interface is the only upstream shape visible outside the upstreams domain (`upstreams/*` at the repo root, mirrored into `src` by the `src/upstreams/` re-export shims).
 - The wire-contract description module (`src/httpapi/openapi.ts`, the `/docs` surface — [ADR-012](../decisions/openapi-docs-surface.md)) is a **build-time** HTTP-layer module: the OpenAPI document is compiled from its `OPENAPI_ROUTES` / `ROUTE_DESCRIPTIONS` tables by `generate-openapi.ts` (`bun run apidocs`), the gateway never imports it, and `hono-openapi` + `zod` are devDependencies. The module imports only within the layer (plus its descriptive dependencies) — a wire description never depends on the modules whose behavior it documents (no `config/`, `gateway/`, or `upstreams/` import) — and it stays descriptive: it validates no request and mutates no response. The runtime's one docs module, `docs-shell.ts` (the Swagger UI shell constant), is dependency-free by design, and `app.ts` serves the generated `dist/openapi.json` statically.
 
 ## Anti-Patterns

@@ -14,20 +14,32 @@
  * describes the masking rule's "[Configured]" contract forms and nothing
  * else (no credential material from a fully credentialed fixture). The
  * freshness test keeps the on-disk dist/openapi.json honest against a
- * fresh generation.
+ * fresh generation. The upstream union schemas are held structurally to
+ * the type descriptors (ADR-018) — a deliberate test edge importing the
+ * descriptor the description module itself must never import.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import type pino from "pino";
+import { z } from "zod";
 import type { Upstream, UpstreamConfig, ModelEntry, ProxyRequest } from "../upstreams/upstream.ts";
 import { UpstreamRegistry, type UpstreamFactories } from "../upstreams/registry.ts";
 import { createApp, OPENAPI_DOC_PATH } from "./app.ts";
-import { redactedConfigView } from "../config/redact.ts";
+import { redactedConfigView as redactedViewWithModules } from "../config/redact.ts";
+import { openaiCompatibleModule } from "../../upstreams/openai-compatible/index.ts";
+import { openaiCompatibleDescriptor } from "../../upstreams/openai-compatible/config.ts";
+
+/** The descriptor bundle threaded through the tests' view and store (ADR-018). */
+const MODULES = [openaiCompatibleModule];
+
+function redactedConfigView(config: Parameters<typeof redactedViewWithModules>[0]): ReturnType<typeof redactedViewWithModules> {
+  return redactedViewWithModules(config, MODULES);
+}
 import { ConfigStore } from "../config/store.ts";
 import { DEFAULT_MAX_REQUEST_BODY_BYTES, type ClientConfig, type ModelConfig } from "../config/schema.ts";
 import { SESSION_COOKIE } from "./auth.ts";
-import { CONFIGURED_MASK, OPENAPI_ROUTES } from "./openapi.ts";
+import { CONFIGURED_MASK, ManagedUpstreamSchema, OPENAPI_ROUTES, UpstreamWriteRequestSchema } from "./openapi.ts";
 import { OPENAPI_ARTIFACT_PATH, buildOpenApiDocument, writeOpenApiArtifact } from "./generate-openapi.ts";
 
 /* ------------------------------------------------------------------ */
@@ -150,6 +162,7 @@ async function credentialedGateway() {
         upstreams: entries,
       },
       join(DOCS_FIXTURE_DIR, "config.json"),
+      MODULES,
     ),
   });
   return { app, upstreams };
@@ -413,3 +426,134 @@ function collectKeysNamed(node: unknown, names: string[], pointer: string[], fou
     }
   }
 }
+
+/* ------------------------------------------------------------------ */
+/* the upstream unions held to the type descriptors (ADR-018)          */
+/* ------------------------------------------------------------------ */
+
+/** A union variant sliced down to what the structural hold reads. */
+interface VariantSchema {
+  shape: Record<string, z.ZodType>;
+}
+
+/** The restated shape of one descriptor field, unwrapped from its zod chain. */
+interface FieldShape {
+  base: "string" | "literal";
+  /** The literal's value when `base` is `"literal"` (the mask literal on reads). */
+  literal?: unknown;
+  optional: boolean;
+  nullable: boolean;
+}
+
+/** The read view's field class → its restated shape (D7): the credential is the mask literal, the pin-like optionals verbatim-nullable. */
+const MANAGED_FIELD_SHAPES: Record<string, FieldShape> = {
+  verbatim: { base: "string", optional: false, nullable: false },
+  "required-credential": { base: "literal", literal: CONFIGURED_MASK, optional: false, nullable: false },
+  "optional-pin-like": { base: "string", optional: false, nullable: true },
+};
+
+/** The write view's field class → its restated shape (ADR-016): `verbatim` required on every write, absent keeps on the others, `null`/`""` clears a pin-like. */
+const WRITE_FIELD_SHAPES: Record<string, FieldShape> = {
+  verbatim: { base: "string", optional: false, nullable: false },
+  "required-credential": { base: "string", optional: true, nullable: false },
+  "optional-pin-like": { base: "string", optional: true, nullable: true },
+};
+
+/**
+ * The union's variants keyed by their restated `type` literal — the
+ * discriminator table. Throws when a variant's `type` is not a literal:
+ * the unions stay type-discriminated, never a shared enum.
+ */
+function variantsOf(union: { options: readonly unknown[] }): Map<string, VariantSchema> {
+  const variants = new Map<string, VariantSchema>();
+  for (const option of union.options) {
+    const variant = option as VariantSchema;
+    const discriminator = variant.shape.type;
+    if (!(discriminator instanceof z.ZodLiteral)) {
+      throw new Error('a variant\'s "type" is not a literal — the upstream unions stay type-discriminated');
+    }
+    for (const value of discriminator.values) variants.set(String(value), variant);
+  }
+  return variants;
+}
+
+/** Unwrap an optional/nullable chain down to the base string or literal; a missing key or other base fails loudly. */
+function fieldShape(key: string, field: z.ZodType | undefined): FieldShape {
+  if (field === undefined) throw new Error(`the variant does not restate the field "${key}"`);
+  let cursor: z.ZodType = field;
+  let optional = false;
+  let nullable = false;
+  for (;;) {
+    if (cursor instanceof z.ZodOptional) {
+      optional = true;
+      cursor = cursor.unwrap() as z.ZodType;
+      continue;
+    }
+    if (cursor instanceof z.ZodNullable) {
+      nullable = true;
+      cursor = cursor.unwrap() as z.ZodType;
+      continue;
+    }
+    break;
+  }
+  if (cursor instanceof z.ZodLiteral) return { base: "literal", literal: [...cursor.values][0], optional, nullable };
+  if (cursor instanceof z.ZodString) return { base: "string", optional, nullable };
+  throw new Error(`the restated field "${key}" is neither a string nor a literal — ${cursor.constructor.name}`);
+}
+
+describe("the upstream unions stay held to the type descriptors (ADR-018)", () => {
+  const readVariants = variantsOf(ManagedUpstreamSchema);
+  const writeVariants = variantsOf(UpstreamWriteRequestSchema);
+
+  test("the descriptor's type has a read and a write variant, each discriminator restated as a literal", () => {
+    const type = openaiCompatibleModule.type;
+    expect(readVariants.get(type)).toBeDefined();
+    expect(writeVariants.get(type)).toBeDefined();
+  });
+
+  test("the managed-read variant restates the descriptor — key order and field classes", () => {
+    const variant = readVariants.get(openaiCompatibleModule.type);
+    expect(variant).toBeDefined();
+    const shape = variant!.shape;
+    // The engine shell ({ type, id }) then the descriptor's fields in its
+    // declaration order — the same order a write-back serializes and the
+    // management view serves.
+    expect(Object.keys(shape)).toEqual([
+      "type",
+      "id",
+      ...openaiCompatibleDescriptor.fields.map((field) => field.key),
+    ]);
+    // The shell's id is a plain required string — never masked, never optional.
+    expect(fieldShape("id", shape.id)).toEqual({ base: "string", optional: false, nullable: false });
+    for (const field of openaiCompatibleDescriptor.fields) {
+      const expected = MANAGED_FIELD_SHAPES[field.class];
+      if (expected === undefined) {
+        throw new Error(
+          `field class "${field.class}" is unmapped in the read restatement — extend ManagedUpstreamSchema and MANAGED_FIELD_SHAPES together`,
+        );
+      }
+      expect(fieldShape(field.key, shape[field.key])).toEqual(expected);
+    }
+  });
+
+  test("the write-request variant restates the descriptor — key order and field classes", () => {
+    const variant = writeVariants.get(openaiCompatibleModule.type);
+    expect(variant).toBeDefined();
+    const shape = variant!.shape;
+    expect(Object.keys(shape)).toEqual([
+      "type",
+      "id",
+      ...openaiCompatibleDescriptor.fields.map((field) => field.key),
+    ]);
+    expect(fieldShape("id", shape.id)).toEqual({ base: "string", optional: false, nullable: false });
+    for (const field of openaiCompatibleDescriptor.fields) {
+      const expected = WRITE_FIELD_SHAPES[field.class];
+      if (expected === undefined) {
+        throw new Error(
+          `field class "${field.class}" is unmapped in the write restatement — extend UpstreamWriteRequestSchema and WRITE_FIELD_SHAPES together`,
+        );
+      }
+      expect(fieldShape(field.key, shape[field.key])).toEqual(expected);
+    }
+  });
+});

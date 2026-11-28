@@ -20,7 +20,6 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  UPSTREAM_TYPES,
   DEFAULT_LISTEN,
   DEFAULT_LOG_LEVEL,
   DEFAULT_MAX_REQUEST_BODY_BYTES,
@@ -36,12 +35,34 @@ import {
   CONFIG_ENV_VAR,
   DEFAULT_CONFIG_PATH,
   describeJsonError,
-  loadConfig,
+  loadConfig as loadConfigWithModules,
   resolveConfigPath,
 } from "./load.ts";
-import { redactedConfigView } from "./redact.ts";
+import type { LoadConfigOptions } from "./load.ts";
+import { redactedConfigView as redactedViewWithModules } from "./redact.ts";
+import type { NormalizedGatewayConfig } from "./schema.ts";
+import { testModules } from "./descriptor-fixtures.ts";
 
 const LOAD_PATH = join(import.meta.dir, "load.ts");
+const FIXTURES_PATH = join(import.meta.dir, "descriptor-fixtures.ts");
+
+/**
+ * Every load test validates through the injected fixture bundle (ADR-018):
+ * the grammar consumes descriptors, so the tests carry their own module —
+ * never a hard-wired type registry.
+ */
+const MODULES = testModules();
+
+/** The fixture bundle's registered types, as the problem lines list them. */
+const REGISTERED_TYPES = MODULES.map((module) => module.type).join(", ");
+
+function loadConfig(options: Omit<LoadConfigOptions, "modules">): ReturnType<typeof loadConfigWithModules> {
+  return loadConfigWithModules({ ...options, modules: MODULES });
+}
+
+function redactedConfigView(config: NormalizedGatewayConfig): ReturnType<typeof redactedViewWithModules> {
+  return redactedViewWithModules(config, MODULES);
+}
 
 // ---------------------------------------------------------------------------
 // fixtures
@@ -758,7 +779,7 @@ test("a missing upstream type is rejected and registered types are listed", () =
   expect(result.ok).toBe(false);
   if (result.ok) return;
   expect(result.problems).toEqual([
-    `upstreams[0]: missing required key "type" (registered upstream types: ${UPSTREAM_TYPES.join(", ")})`,
+    `upstreams[0]: missing required key "type" (registered upstream types: ${REGISTERED_TYPES})`,
   ]);
 });
 
@@ -770,7 +791,7 @@ test("an unknown upstream type is rejected and registered types are listed", () 
   expect(result.ok).toBe(false);
   if (result.ok) return;
   expect(result.problems).toEqual([
-    `upstreams[0]: unknown upstream type "azure-openai" (registered upstream types: ${UPSTREAM_TYPES.join(", ")})`,
+    `upstreams[0]: unknown upstream type "azure-openai" (registered upstream types: ${REGISTERED_TYPES})`,
   ]);
 });
 
@@ -939,8 +960,11 @@ test("a null required key is reported missing exactly like an absent one — at 
     'models[0]: missing required key "balance"',
     'upstreams[0]: missing required key "type" (registered upstream types: openai-compatible)',
     'upstreams[0]: missing required key "id"',
-    'upstreams[0]: missing required key "baseUrl"',
-    'upstreams[0]: missing required key "apiKey"',
+    // the entry's `type` is null — it resolves to no module, so the engine
+    // reports the shell problems (type, id) and skips the per-type fields:
+    // their grammar is the missing descriptor's, and guessing it would
+    // fabricate problems (ADR-018). Engine-owned blocks still report their
+    // missing keys above.
   ]);
 });
 
@@ -1307,8 +1331,9 @@ test("all problems of one config are collected, printed, and returned together",
     logLevel: "loud", // invalid logLevel
     server: { listen: "localhost" }, // malformed server.listen
     upstreams: [
-      // unknown key, unknown type, bad id, bad baseUrl, whitespace-only
-      // apiKey / pin / proxy — the three "no value" rules fail in one pass
+      // unknown key + unknown type + bad id — the type does not resolve to a
+      // module, so the entry's per-type fields are not guessed at (ADR-018);
+      // the known-type entries carry the grammar checks in their own tests
       { type: "azure", id: "Bad_ID", baseUrl: "ftp://x/v1", apiKey: "   ", retry: true, tlsFingerprint: "   ", proxy: "   " },
       // entry 1 is valid
       { type: "openai-compatible", id: "acme", baseUrl: "https://a.example/v1", apiKey: "k-one" },
@@ -1325,7 +1350,7 @@ test("all problems of one config are collected, printed, and returned together",
 
   expect(result.ok).toBe(false);
   if (result.ok) return;
-  expect(result.problems).toHaveLength(12);
+  expect(result.problems).toHaveLength(8);
 
   const all = result.problems.join("\n");
   expect(all).toContain('unknown top-level key "listern"');
@@ -1334,10 +1359,6 @@ test("all problems of one config are collected, printed, and returned together",
   expect(all).toContain('upstreams[0]: unknown key "retry"');
   expect(all).toContain('upstreams[0]: unknown upstream type "azure"');
   expect(all).toContain('upstream id "Bad_ID" must match ^[a-z0-9][a-z0-9-]*$');
-  expect(all).toContain('upstreams[0]: baseUrl "ftp://x/v1" must be an absolute http(s) URL');
-  expect(all).toContain("upstreams[0]: apiKey must be a non-empty string");
-  expect(all).toContain('upstreams[0]: tlsFingerprint must not be whitespace-only — omit the key, use null or "" for no value');
-  expect(all).toContain('upstreams[0]: proxy must not be whitespace-only — omit the key, use null or "" for no value');
   expect(all).toContain('duplicate upstream id "acme" (entries 1, 2)');
   expect(all).toContain("upstreams[4] must be a JSON object");
 
@@ -1447,7 +1468,8 @@ test("loadConfigOrExit prints each problem as a component:'config' error line, t
   const result = await runFixture(
     [
       `import { loadConfigOrExit } from ${JSON.stringify(LOAD_PATH)};`,
-      `loadConfigOrExit({ path: configPath });`,
+      `import { testModules } from ${JSON.stringify(FIXTURES_PATH)};`,
+      `loadConfigOrExit({ path: configPath, modules: testModules() });`,
     ].join("\n"),
     configJson,
   );
@@ -1472,7 +1494,8 @@ test("loadConfigOrExit returns the normalized config and prints nothing on succe
   const result = await runFixture(
     [
       `import { loadConfigOrExit } from ${JSON.stringify(LOAD_PATH)};`,
-      `const config = loadConfigOrExit({ path: configPath });`,
+      `import { testModules } from ${JSON.stringify(FIXTURES_PATH)};`,
+      `const config = loadConfigOrExit({ path: configPath, modules: testModules() });`,
       `console.log(JSON.stringify(config));`,
     ].join("\n"),
     configJson,

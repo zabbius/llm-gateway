@@ -41,7 +41,7 @@ import { notFoundResponse, upstreamErrorResponse } from "../errors.ts";
 
 /**
  * The live-listing budget: the upstream domain's startup probe budget
- * (`CONNECT_PROBE_TIMEOUT_MS`, src/upstreams/openai-compatible.ts), restated
+ * (`CONNECT_PROBE_TIMEOUT_MS`, upstreams/openai-compatible/index.ts), restated
  * here because the HTTP layer names no concrete upstream module
  * (specs/architecture/layers.md invariant 2). `listModels()` itself carries
  * the longer forward budget internally; this race bounds the operator-facing

@@ -52,7 +52,7 @@ import { fetchLeafCertificate } from "../../upstreams/tls-pinning.ts";
 /**
  * The probe budget: the upstream domain's startup probe budget restated
  * here (the same value as the live listing's UPSTREAM_MODELS_TIMEOUT_MS —
- * `CONNECT_PROBE_TIMEOUT_MS` in src/upstreams/openai-compatible.ts; the
+ * `CONNECT_PROBE_TIMEOUT_MS` in upstreams/openai-compatible/index.ts; the
  * HTTP layer names no concrete upstream module, specs/architecture/layers.md
  * invariant 2). `fetchLeafCertificate` enforces it internally — its timer
  * destroys the handshake socket, so the awaited promise always settles.

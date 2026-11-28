@@ -14,9 +14,9 @@
  * fingerprint IS what is being fetched): no HTTP request is sent, no
  * credentials are involved. Self-signed and internal-PKI certificates are
  * fingerprinted like any other; "trusted or not" plays no role. All TLS
- * handling is reused from src/upstreams/tls-pinning.ts.
+ * handling is reused from upstreams/tls-pinning.ts.
  */
-import { fetchLeafCertificate, probePinnedLeaf, type PinnedLeaf } from "../src/upstreams/tls-pinning.ts";
+import { fetchLeafCertificate, probePinnedLeaf, type PinnedLeaf } from "../upstreams/tls-pinning.ts";
 
 const PROBE_TIMEOUT_MS = 10_000;
 

@@ -254,14 +254,19 @@ export const TlsFingerprintResponseSchema = z.object({
  * ------------------------------------------------------------------ */
 
 /**
- * The upstream entry as every management read serves it (D7): the credential
- * is the fixed mask literal — the one value the view never carries back;
- * `proxy` and `tlsFingerprint` are served verbatim (`null` when absent) —
- * neither is key material (a proxy URL forbids userinfo, ADR-015; a pin is
- * publicly derivable from the upstream's own certificate, ADR-017).
+ * The upstream entry as every management read serves it (D7): a
+ * `type`-discriminated union — one variant per upstream type, the variant's
+ * fields the restatement of that type's grammar (the descriptor living in
+ * the type's own folder; `openapi.test.ts` holds the union to the
+ * descriptor, the same structural hold the contracts demand for the
+ * vocabulary restatements). The credential is the fixed mask literal — the
+ * one value the view never carries back; `proxy` and `tlsFingerprint` are
+ * served verbatim (`null` when absent) — neither is key material (a proxy
+ * URL forbids userinfo, ADR-015; a pin is publicly derivable from the
+ * upstream's own certificate, ADR-017).
  */
-export const ManagedUpstreamSchema = z.object({
-  type: z.enum(["openai-compatible"]),
+const ManagedOpenAICompatibleUpstreamSchema = z.object({
+  type: z.literal("openai-compatible"),
   id: z.string(),
   baseUrl: z.string(),
   apiKey: z.literal(CONFIGURED_MASK),
@@ -269,15 +274,23 @@ export const ManagedUpstreamSchema = z.object({
   proxy: z.string().nullable(),
 });
 
+export const ManagedUpstreamSchema = z.discriminatedUnion("type", [
+  ManagedOpenAICompatibleUpstreamSchema,
+]);
+
 /** The `GET /api/upstreams` answer — config order; the credential masked, pin/proxy verbatim. */
 export const UpstreamListSchema = z.object({
   upstreams: z.array(ManagedUpstreamSchema),
 });
 
 /**
- * The create/update request body — the config entry's grammar
- * (`src/config/store.ts` owns validation under the management contract's
- * write-body wire grammar, specs/contracts/gateway-management.md):
+ * The create/update request body — a `type`-discriminated union, one
+ * variant per upstream type, each variant restating that type's grammar
+ * (the descriptor in the type's own folder; `openapi.test.ts` holds the
+ * union to the descriptor). The openai-compatible variant — the config
+ * entry's grammar (`src/config/store.ts` owns validation under the
+ * management contract's write-body wire grammar,
+ * specs/contracts/gateway-management.md):
  * `type`, `id`, `baseUrl` required. `apiKey` is a plain string, never
  * `null` on the wire: required on create, absent on update keeps the stored
  * credential (D7 — the masked view never carries it back), and the clear
@@ -294,14 +307,18 @@ export const UpstreamListSchema = z.object({
  * omitted (a required key is reported missing, an inherited one is
  * inherited). Unknown keys are rejected by the store.
  */
-export const UpstreamWriteRequestSchema = z.object({
-  type: z.enum(["openai-compatible"]),
+const OpenAICompatibleUpstreamWriteSchema = z.object({
+  type: z.literal("openai-compatible"),
   id: z.string(),
   baseUrl: z.string(),
   apiKey: z.string().optional(),
-  tlsFingerprint: z.union([z.string(), z.null()]).optional(),
+  tlsFingerprint: z.string().nullable().optional(),
   proxy: z.string().nullable().optional(),
 });
+
+export const UpstreamWriteRequestSchema = z.discriminatedUnion("type", [
+  OpenAICompatibleUpstreamWriteSchema,
+]);
 
 /** The create/update answer — the current entry (credential masked, pin/proxy verbatim) plus the probe outcome. */
 export const UpstreamWriteResponseSchema = z.object({

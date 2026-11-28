@@ -8,21 +8,23 @@ Vocabulary: an *upstream* is one configured provider connection — a config ent
 
 ## Key Files
 
-- `src/upstreams/upstream.ts` — the `Upstream` interface, `UpstreamConfig`, `UpstreamType`, `ProxyRequest`, `ModelEntry`
-- `src/upstreams/registry.ts` — `UpstreamRegistry`: builds instances from config (the `type` → factory dispatch lives here; the factory map is injected by the entry point), id-keyed lookup, retained startup-probe outcomes (`status()` — the frozen snapshot the metadata seed and the route inventory consume at startup; no HTTP read serves it — the management list is the redacted view only, ADR-013 D3), `dispose()` over every instance in config order at shutdown (and the retired instance of a runtime `replace`/`remove`); `listModels()` feeds the startup probe and the ADR-010 operator listing, never the client surface
-- `src/upstreams/openai-compatible.ts` — the MVP `openai-compatible` upstream (pure HTTP proxy); resolves a configured `proxy` lazily and maps proxy failures to `upstream_proxy_error` (ADR-015)
-- `src/upstreams/tls-pinning.ts` — TLS SPKI pinning shared by the pinned upstream path: the per-request pinned connection (`pinnedUpstreamRequest`, its socket direct or through a proxy's CONNECT tunnel), pin decisions (`assertPinnedCertificate`, `computeSpkiPin`), the bare-handshake probe for the fingerprint CLI, `UpstreamTlsPinError`
-- `src/upstreams/proxy.ts` — the outbound-proxy transport primitives (ADR-015): `parseProxyUrl`, `resolveProxyTransport` (an `http://` proxy as-is, a `socks5://` proxy through its bridge), `openConnectTunnel`, `UpstreamProxyError`, `PROXY_DIAL_TIMEOUT_MS`
-- `src/upstreams/socks-bridge.ts` — the per-upstream loopback HTTP→SOCKS5 bridge behind a `socks5://` proxy (`SocksBridge`): started on the upstream's first outbound call, stopped by `dispose()`
+The domain's canonical layout: the domain home is the repo-root `upstreams/` — shared modules at its root, their tests alongside, the mock doubles in `upstreams/testing/`, the TLS fixtures in `upstreams/fixtures/` — and typed upstream modules live in per-type subfolders of the same home, each shipping its complete bundle: `index.ts` (the implementation + the `openaiCompatibleModule` constant — `{ type, descriptor, factory }`), `config.ts` (the type's config grammar as an `UpstreamTypeDescriptor`, ADR-018) and `ui.ts` (the type's management-UI descriptor — form fields, labels, hints, client-side validators, submit semantics, table columns; React-free, browser-safe). The rest of `src` imports a module's bundle folder directly (`../../upstreams/openai-compatible/index.ts`); the 1:1 re-export shims in `src/upstreams/` (`export * from "../../upstreams/<module>.ts"`) keep a stable src-side address for an external submodule to mount against (ADR-018 D6) — nothing in-tree imports them.
+
+- `upstreams/upstream.ts` — the `Upstream` interface, `UpstreamConfig`, `UpstreamType`, `ProxyRequest`, `ModelEntry`
+- `upstreams/registry.ts` — `UpstreamRegistry`: builds instances from config (the `type` → factory dispatch lives here; the factory map is injected by the entry point), id-keyed lookup, retained startup-probe outcomes (`status()` — the frozen snapshot the metadata seed and the route inventory consume at startup; no HTTP read serves it — the management list is the redacted view only, ADR-013 D3), `dispose()` over every instance in config order at shutdown (and the retired instance of a runtime `replace`/`remove`); `listModels()` feeds the startup probe and the ADR-010 operator listing, never the client surface
+- `upstreams/openai-compatible/` — the MVP `openai-compatible` upstream module (ADR-018): `index.ts` — `OpenAICompatibleUpstream` (pure HTTP proxy; resolves a configured `proxy` lazily and maps proxy failures to `upstream_proxy_error`, ADR-015) plus the `openaiCompatibleModule` bundle constant; `config.ts` — the type's config grammar (`openaiCompatibleDescriptor`: keys, field classes, validators/normalizers on the `src/config/` helpers, problem formulations, masking classes); `ui.ts` — `openaiCompatibleUi`, the management-UI descriptor the SPA section renders from
+- `upstreams/tls-pinning.ts` — TLS SPKI pinning shared by the pinned upstream path: the per-request pinned connection (`pinnedUpstreamRequest`, its socket direct or through a proxy's CONNECT tunnel), pin decisions (`assertPinnedCertificate`, `computeSpkiPin`), the bare-handshake probe for the fingerprint CLI, `UpstreamTlsPinError`
+- `upstreams/proxy.ts` — the outbound-proxy transport primitives (ADR-015): `parseProxyUrl`, `resolveProxyTransport` (an `http://` proxy as-is, a `socks5://` proxy through its bridge), `openConnectTunnel`, `UpstreamProxyError`, `PROXY_DIAL_TIMEOUT_MS`
+- `upstreams/socks-bridge.ts` — the per-upstream loopback HTTP→SOCKS5 bridge behind a `socks5://` proxy (`SocksBridge`): started on the upstream's first outbound call, stopped by `dispose()`
 - `tools/tls-fingerprint.ts` — CLI that prints (or fail-closed verifies with `--expect`) the pin for an upstream's `tlsFingerprint`
 
 ## Core Types
 
 ```ts
-type UpstreamType = "openai-compatible"; // grows as provider upstreams land
+type UpstreamType = string; // open set — the type keys registered in the entry point's module bundle (ADR-018)
 
 interface UpstreamConfig {
-  type: UpstreamType;   // selects the implementation
+  type: UpstreamType;   // selects the module through the injected bundle
   id: string;          // unique; registry key the models[].routes[].upstream references name
   baseUrl: string;     // absolute http(s) upstream URL
   apiKey: string;      // secret, sent upstream only
@@ -32,6 +34,9 @@ interface UpstreamConfig {
   proxy?: string;           // optional outbound proxy — http://host:port or socks5://host:port,
                             // explicit port, never credentials (ADR-015); carries every outbound
                             // call of the upstream; absent/null → a direct connection
+  [field: string]: unknown; // a future type's extra fields ride the index signature; their
+                            // grammar lives in the type's own descriptor (ADR-018), and its
+                            // implementation reads them narrowed
 }
 
 /** One upstream model entry, as an upstream reports it — ids are unprefixed. */
@@ -156,9 +161,10 @@ Provided entirely by the `upstreams` array of the gateway config — one entry p
 
 ## Extension Points
 
-- New provider: implement `Upstream` in a new module and register the constructor in the factory under a new `UpstreamType` — the registry, routing, and the alias catalog need no changes.
+- New provider: add a type folder under `upstreams/<type>/` shipping the complete module — `index.ts` (the `Upstream` implementation + the module constant `{ type, descriptor, factory }`), `config.ts` (the type's config grammar as an `UpstreamTypeDescriptor`) and `ui.ts` (the management-UI descriptor) — and register exactly one bundle entry in `src/index.ts` (`UPSTREAM_MODULES`). The registry, routing, alias catalog, config grammar and management surface need no changes: the descriptor teaches the config engine, the redaction view and the write-back; the UI descriptor teaches the SPA.
+- An upstream type developed in an external repository integrates mount → shim → register (ADR-018 D6): mount — the type's folder lands as a git submodule under `upstreams/<type>/` (or an npm dependency); shim — a `src/upstreams/<name>.ts` re-export gives it the stable src-side address; register — one `UPSTREAM_MODULES` entry. Requirements: the submodule ships TypeScript sources (the gateway imports `.ts` directly and typechecks the mounted code — no build artifacts), and CI initializes submodules (`git submodule update --init`) before typecheck and tests.
 - Per-upstream behavior (timeouts, header policy) stays local to each upstream module.
-- A new upstream that honors `proxy` reuses the transport primitives in `src/upstreams/proxy.ts` (fetch path: `fetch(url, { proxy: transport.fetchUrl })`; a path that opens its own sockets: `openConnectTunnel`) and stops a `socks5://` bridge from its `dispose()` — nothing in the registry or the config store is proxy-aware.
+- A new upstream that honors `proxy` reuses the transport primitives in `upstreams/proxy.ts` (fetch path: `fetch(url, { proxy: transport.fetchUrl })`; a path that opens its own sockets: `openConnectTunnel`) and stops a `socks5://` bridge from its `dispose()` — nothing in the registry or the config store is proxy-aware.
 
 ## Related Specs
 

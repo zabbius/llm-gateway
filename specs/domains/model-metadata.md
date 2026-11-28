@@ -14,7 +14,7 @@ Detects per-model facts — context window, output limit, tool calling, reasonin
 - `src/httpapi/handlers/upstream-models.ts` — the live listing with its `discover=1` metadata-slice swap (one `listModels()` within the probe budget, retain-last-good wholesale swap before the answer, [ADR-010](../decisions/management-live-model-listing.md))
 - `src/httpapi/handlers/upstreams.ts` — the CRUD hot-apply that seeds or clears the affected slice from the blocking probe's outcome ([ADR-013](../decisions/runtime-management-crud.md) D8)
 - `src/config/schema.ts` — the optional `models[].limits` block (validation, normalization, redacted view)
-- `src/upstreams/openai-compatible.ts` — the two-leg startup probe (standard `GET {baseUrl}/models` + LM Studio native leg, merged native-first) that seeds the store, and the single-leg `listModels()` fetch the `discover=1` listing races
+- `upstreams/openai-compatible/index.ts` — the two-leg startup probe (standard `GET {baseUrl}/models` + LM Studio native leg, merged native-first) that seeds the store, and the single-leg `listModels()` fetch the `discover=1` listing races
 - `src/index.ts` — wiring step [4c]: store construction + `seed(registry.status())` after the probes resolve
 
 ## Core Types

@@ -18,7 +18,7 @@ import pino from "pino";
 import {
   validateGatewayConfig,
 } from "./schema.ts";
-import type { NormalizedGatewayConfig } from "./schema.ts";
+import type { GatewayUpstreamModule, NormalizedGatewayConfig } from "./schema.ts";
 
 /** The env var that overrides the default config path. */
 export const CONFIG_ENV_VAR = "LLM_GATEWAY_CONFIG";
@@ -40,6 +40,12 @@ export interface LoadConfigOptions {
   path?: string;
   /** Where problems are reported; defaults to {@link bootstrapConfigLogger}. */
   log?: ConfigProblemLogger;
+  /**
+   * The upstream module bundle the grammar validates against (ADR-018) —
+   * injected by the entry point, never imported from `src/upstreams/`
+   * here: config stays upstream-free.
+   */
+  modules: readonly GatewayUpstreamModule[];
 }
 
 export type ConfigLoadResult =
@@ -57,7 +63,7 @@ export function resolveConfigPath(env: Record<string, string | undefined> = proc
  * its contents. Problems are logged one line each as they are found, and the
  * full list is also returned to the caller. Never throws.
  */
-export function loadConfig(options: LoadConfigOptions = {}): ConfigLoadResult {
+export function loadConfig(options: LoadConfigOptions): ConfigLoadResult {
   const path = options.path ?? resolveConfigPath();
   const log = options.log ?? bootstrapConfigLogger();
 
@@ -75,7 +81,7 @@ export function loadConfig(options: LoadConfigOptions = {}): ConfigLoadResult {
     return fail(log, path, [describeJsonError(path, text, error)]);
   }
 
-  const validated = validateGatewayConfig(parsed);
+  const validated = validateGatewayConfig(parsed, options.modules);
   if (!validated.ok) {
     return fail(log, path, validated.problems);
   }
@@ -87,7 +93,7 @@ export function loadConfig(options: LoadConfigOptions = {}): ConfigLoadResult {
  * (already done by `loadConfig`) and exit with code 1 on failure, or return
  * the normalized config.
  */
-export function loadConfigOrExit(options: LoadConfigOptions = {}): NormalizedGatewayConfig {
+export function loadConfigOrExit(options: LoadConfigOptions): NormalizedGatewayConfig {
   const result = loadConfig(options);
   if (!result.ok) {
     process.exit(1);

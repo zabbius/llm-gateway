@@ -6,15 +6,16 @@ Defines the interface every provider upstream implements and the `connect → se
 
 ## Key Files
 
-- `src/upstreams/upstream.ts` — the `Upstream` interface and its request/response types, plus `UpstreamStatus` (the retained startup-probe outcome)
-- `src/upstreams/registry.ts` — drives the lifecycle: constructs upstreams (factory dispatch on `type` through the entry-point-injected factory map), calls `connect()` at startup, retains each probe outcome (`status()` — the frozen snapshot the metadata seed and the route inventory consume at startup; no HTTP read serves it — ADR-013 D3), disposes the retired instance of a runtime `replace`/`remove`, and calls `dispose()` on every instance in config order at shutdown
+- `upstreams/upstream.ts` — the `Upstream` interface and its request/response types, plus `UpstreamStatus` (the retained startup-probe outcome); instantiates the config domain's generic module contract as `GatewayUpstreamModule<UpstreamFactory>` (ADR-018)
+- `upstreams/registry.ts` — drives the lifecycle: constructs upstreams (factory dispatch on `type` through the entry-point-injected factory map), calls `connect()` at startup, retains each probe outcome (`status()` — the frozen snapshot the metadata seed and the route inventory consume at startup; no HTTP read serves it — ADR-013 D3), disposes the retired instance of a runtime `replace`/`remove`, and calls `dispose()` on every instance in config order at shutdown
+- `upstreams/openai-compatible/` — the shipped module bundle (ADR-018): `index.ts` (the implementation + `openaiCompatibleModule`), `config.ts` (the type's config grammar as an `UpstreamTypeDescriptor`), `ui.ts` (`openaiCompatibleUi`, the management-UI descriptor)
 
 ## Behavior
 
 ### Interface
 
 ```ts
-type UpstreamType = "openai-compatible"; // grows as provider upstreams land
+type UpstreamType = string; // open set — the type keys the entry point's module bundle registers (ADR-018)
 
 interface Upstream {
   /** Config identity: unique routing namespace + implementation discriminator. */
@@ -31,8 +32,10 @@ interface Upstream {
       and the ADR-010 operator listing, never rewritten into the alias namespace. */
   listModels(): Promise<ModelEntry[]>;
 
-  /** Pure pass-through of one OpenAI-protocol request. Returns the upstream
-      response as-is (status, headers, streamed body), so SSE flows untouched. */
+  /** Serves one request in the upstream's own dialect. The dialect
+      translation lives entirely inside the upstream — the shipped
+      openai-compatible module passes the OpenAI-protocol request through
+      unchanged (status, headers, streamed body), so SSE flows untouched. */
   forward(request: ProxyRequest): Promise<Response>;
 
   /** The startup snapshot this upstream retained from connect() (optional —
@@ -82,6 +85,16 @@ interface UpstreamStatus {
   models?: ModelEntry[];
 }
 ```
+
+### The module bundle (ADR-018)
+
+An upstream type ships as one `GatewayUpstreamModule<UpstreamFactory>` — `{ type, descriptor, factory }` — declared complete in its own folder and registered by exactly one entry in the entry point's `UPSTREAM_MODULES`:
+
+- `type` — the config `type` key the module serves (the open `UpstreamType` set is exactly the registered bundle's keys);
+- `descriptor` — the type's config grammar as an `UpstreamTypeDescriptor` (`upstreams/<type>/config.ts`): the field keys beyond the engine's `{ type, id }` shell, each field's class (`required-credential` / `optional-pin-like` / `verbatim` / `plain`), validator, optional normalizer, problem formulations and masking class. The config engine consumes it for the file and wire grammars, the redaction view projects the management view from it, and the store's write-back serializes by it — the module's grammar cannot drift from the engine because they meet through this one object;
+- `factory` — the constructor the registry dispatches on `type`.
+
+Beside the config grammar a type folder carries `ui.ts` — the type's **UI descriptor**: a declarative, React-free description of the module's management-UI slice (form fields: labels, per-mode hints, placeholders, client-side validators, edit pre-fill and submit semantics — `omit-if-empty` keeps the stored value, `send-always-clear` sends the exact `""` clear signal; table columns: label, render, null handling). The SPA renders the section from descriptors; a new type's fields appear in the UI without the SPA learning the type.
 
 ### Lifecycle: connect → serve → dispose
 
@@ -140,7 +153,7 @@ interface UpstreamStatus {
 
 - Every upstream reports the `id` and `type` of its own config entry.
 - `connect()` runs exactly once per upstream and completes before any `forward()` or `listModels()` call reaches it.
-- `forward()` relays the request body as received and the upstream response as received; it never parses, filters, or re-emits payload bytes.
+- `forward()` serves one request in the upstream's own dialect, entirely inside the upstream — whether the dialect is produced by translation or by pass-through is the module's own affair (the shipped openai-compatible module passes through); the client body arrives at the module boundary as received, and the module never fabricates a success response.
 - `listModels()` exposes only models of its own upstream, with provider-native unprefixed ids.
 - `discover()` (when implemented) resolves with freshly fetched entries and never writes the startup snapshot; its rejections carry a log-safe reason.
 - The registry retains every startup-probe outcome in config order (`status()` → `UpstreamStatus`: `id`, `type`, `probe`, `reason?`, plus `models` — the upstream's frozen startup catalog — when the probe succeeded and the upstream retained its probe result) and never changes it after startup; every retained outcome and catalog is frozen at assembly, and the retained data carries no credential or config material.

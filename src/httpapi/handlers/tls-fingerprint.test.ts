@@ -29,7 +29,7 @@ import { handleTlsFingerprint } from "./tls-fingerprint.ts";
  * openssl; PIN_CERT is the openssl ground truth of the served certificate)
  * ------------------------------------------------------------------------- */
 
-const FIXTURES = join(import.meta.dir, "../../upstreams/fixtures");
+const FIXTURES = join(import.meta.dir, "../../../upstreams/fixtures");
 const PIN_CERT = "K4vmDE8v8SKXajayPc4yMc49GIvJEHyUF8mRo7bu/EM="; // openssl: x509 → pubkey → DER → sha256 → base64
 
 /** One local TLS provider endpoint serving the fixture cert/key pair. */

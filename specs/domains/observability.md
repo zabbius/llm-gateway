@@ -30,7 +30,7 @@ declare function createLogger(level: LogLevel): pino.Logger;
 
 Component loggers are children of the root logger, bound as
 `logger.child({ component: "router" | "http" | "config" | "upstream:<id>" | "auth" | "client-auth" })`.
-A `socks5://` proxy's loopback bridge (`src/upstreams/socks-bridge.ts`) has no logger of its own — it receives its owning upstream's child logger at construction, so its lifecycle and dial lines carry that upstream's `component` binding (ADR-015).
+A `socks5://` proxy's loopback bridge (`upstreams/socks-bridge.ts`) has no logger of its own — it receives its owning upstream's child logger at construction, so its lifecycle and dial lines carry that upstream's `component` binding (ADR-015).
 
 ## Flow
 

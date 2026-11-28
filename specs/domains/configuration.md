@@ -2,26 +2,97 @@
 
 ## Purpose
 
-Defines the gateway's config file: where it lives, its JSON schema (the `server` listener block — `listen`, `maxRequestBodyBytes`, `tls` — plus `logLevel`, the `auth` block ([ADR-007](../decisions/gateway-auth.md)), the `clients` array, the `models` array and the `upstreams` array — whose optional per-upstream outbound `proxy` is [ADR-015](../decisions/per-upstream-outbound-proxy.md)), how it is validated at startup, how validation failures are reported, and how the three mutable collections are validated and written back at runtime ([ADR-013](../decisions/runtime-management-crud.md)). `config.example.json` is the canonical example of that schema and is kept in sync with `src/config/schema.ts`.
+Defines the gateway's config file: where it lives, its JSON schema (the `server` listener block — `listen`, `maxRequestBodyBytes`, `tls` — plus `logLevel`, the `auth` block ([ADR-007](../decisions/gateway-auth.md)), the `clients` array, the `models` array and the `upstreams` array — whose optional per-upstream outbound `proxy` is [ADR-015](../decisions/per-upstream-outbound-proxy.md)), how it is validated at startup, how validation failures are reported, and how the three mutable collections are validated and written back at runtime ([ADR-013](../decisions/runtime-management-crud.md)). The `upstreams[]` grammar is descriptor-driven ([ADR-018](../decisions/per-type-upstream-configs.md)): the engine here owns the common shell (`type` + `id`), the strict-key pass, the null rule, totality and the cross-block references, while every upstream type's fields are declared in an `UpstreamTypeDescriptor` carried by a `GatewayUpstreamModule` injected as a bundle from the entry point — `src/config/` imports nothing from `upstreams/`. `config.example.json` is the canonical example of that schema and is kept in sync with the grammar.
 
 ## Key Files
 
-- `src/config/schema.ts` — `GatewayConfig` types and validation rules, including per-type upstream fields and the `clients`/`models` blocks with their cross-block references
-- `src/config/schema.test.ts` — unit tests for the schema's validation rules, focused on the `clients`/`models` blocks (freeze, unknown keys, cross-references, strategy/weight consistency)
-- `src/config/redact.ts` — `redactedConfigView`: the masked management view of the config (`RedactedGatewayConfig`), the only config shape the HTTP layer ever receives
-- `src/config/load.ts` — file discovery, read, parse, error aggregation, normalized config out
-- `src/config/store.ts` — the runtime configuration store ([ADR-013](../decisions/runtime-management-crud.md) D1): the holder of the current normalized config whose `upstreams` / `models` / `clients` collections the management boundary mutates — every mutation is a synchronous validate → persist → apply pass writing `config.json` back (sibling temp file + atomic rename)
+- `src/config/schema.ts` — the validation engine: `GatewayConfig` types, the `GatewayUpstreamModule` / `UpstreamTypeDescriptor` contract (field classes, validators, normalizers, problem formulations, masking), `validateGatewayConfig(raw, modules)` and the wire twin `validateUpstreamWrite` — including the `clients`/`models` blocks with their cross-block references
+- `src/config/descriptor-fixtures.ts` — the config tests' own module bundles: descriptor fixtures built independently of `upstreams/`, proving the engine consumes arbitrary descriptors (ADR-018)
+- `src/config/schema.test.ts` — unit tests for the schema's validation rules, focused on the `clients`/`models` blocks (freeze, unknown keys, cross-references, strategy/weight consistency) and the descriptor-driven engine (per-type grammar, bundle-driven strict keys, per-class problem behavior)
+- `src/config/redact.ts` — `redactedConfigView`: the masked management view of the config (`RedactedGatewayConfig`), the only config shape the HTTP layer ever receives — upstream entries masked through their descriptor's masking classes
+- `src/config/load.ts` — file discovery, read, parse, error aggregation, normalized config out (the module bundle is a required load option, injected by the entry point)
+- `src/config/store.ts` — the runtime configuration store ([ADR-013](../decisions/runtime-management-crud.md) D1): the holder of the current normalized config whose `upstreams` / `models` / `clients` collections the management boundary mutates — every mutation is a synchronous validate → persist → apply pass writing `config.json` back (sibling temp file + atomic rename); upstream writes go through the engine over the store's injected bundle
 - `src/config/store.test.ts` — unit tests for the store's write rules (keep-existing credentials and proxy, clear-on-null for the optional fields, whitespace-only refusal, mask-literal rejection, immutable identity keys, reference refusals, last-entry rules, atomic persist, value-free problem lines)
 - `config.example.json` — canonical example config at the repo root: every supported option at its documented default, ready to copy to `config.json`
-- `src/config/example.test.ts` — sync enforcement: fails `bun test` when the example drifts from the schema
+- `src/config/example.test.ts` — sync enforcement: fails `bun test` when the example drifts from the grammar (validated through a descriptor fixture bundle)
 
 ## Core Types
+
+The `upstreams[]` grammar is descriptor-driven (ADR-018): the contract types below live in `src/config/schema.ts`, the shipped `openai-compatible` descriptor in its type folder's `upstreams/openai-compatible/config.ts` (the domain home of the grammar — beside the implementation that reads it and the UI descriptor that renders it), and the bundle is assembled in `src/index.ts`.
 
 ```ts
 type LogLevel = "trace" | "debug" | "info" | "warning" | "error" | "none";
 
-type UpstreamType = "openai-compatible"; // one per implemented upstream module
+/**
+ * The open set of registered upstream types: exactly the `type` keys the
+ * injected module bundle carries (ADR-018).
+ */
+type UpstreamType = string;
 
+/**
+ * How the FILE grammar (`validateGatewayConfig`) and the WIRE grammar (the
+ * runtime store's upstream writes) read one per-type field:
+ * - required-credential — required on both paths, value-free problem lines,
+ *   masked `[Configured]` in the view, wire keep-on-absent / clear refused;
+ * - optional-pin-like — optional with the ADR-016 keep / clear / reject wire
+ *   grammar (absent / null / "" is "no value"; whitespace-only refused);
+ * - verbatim — required plain data, echoed problem lines allowed, verbatim
+ *   in the view, required on every write;
+ * - plain — optional plain data, wholesale-replaced on the wire (like a
+ *   route weight), never kept on an update.
+ */
+type UpstreamFieldClass =
+  | "required-credential"
+  | "optional-pin-like"
+  | "verbatim"
+  | "plain";
+
+/** How the redacted management view serves the field. */
+type UpstreamFieldMasking = "masked" | "verbatim";
+
+interface UpstreamFieldDescriptor {
+  /** the config key inside the entry (never type / id — the engine's shell) */
+  key: string;
+  class: UpstreamFieldClass;
+  masking: UpstreamFieldMasking;
+  /** the field's value grammar, checked after normalize */
+  validate: (value: unknown) => boolean;
+  /** raw string → stored string, or undefined for "not set"; omitted → identity */
+  normalize?: (value: string) => string | undefined;
+  /** problem formulations; the engine composes `${label}: ${key} ${text}` */
+  problems: {
+    invalid(value: unknown): string; // present value failed the grammar (both paths)
+    notString?(): string;            // optional-pin-like, both paths
+    whitespaceOnly?(): string;       // FILE grammar (optional-pin-like, ADR-016)
+    blank?(): string;                // WIRE grammar (optional-pin-like / credential)
+    mask?(): string;                 // WIRE `[Configured]` refusal; absent → grammar verdict
+    cannotClear?(): string;          // WIRE clear-signal refusal (required-credential)
+  };
+}
+
+/** One upstream type's config grammar beyond the shell (ADR-018). */
+interface UpstreamTypeDescriptor {
+  fields: readonly UpstreamFieldDescriptor[];
+}
+
+/**
+ * One upstream plugin: the type key, its config grammar, and the factory
+ * the registry constructs through. The factory slot is generic — config
+ * consumes type + descriptor and never names an implementation
+ * (`upstreams/upstream.ts` instantiates `GatewayUpstreamModule<UpstreamFactory>`).
+ */
+interface GatewayUpstreamModule<F = unknown> {
+  type: string;
+  descriptor: UpstreamTypeDescriptor;
+  factory: F;
+}
+
+/**
+ * One provider connection entry of the `upstreams` array. The shell
+ * (`type` + `id`) is the engine's; the documented fields below are the
+ * shipped openai-compatible descriptor's; a future type's fields ride the
+ * index signature and are validated from their descriptor, never here.
+ */
 interface UpstreamConfig {
   type: UpstreamType;
   /** ^[a-z0-9][a-z0-9-]*$ — unique across the config; never contains "/" */
@@ -50,6 +121,7 @@ interface UpstreamConfig {
    * the value is never echoed into a problem line
    */
   proxy?: string;
+  [field: string]: unknown;
 }
 
 interface ServerConfig {
@@ -256,6 +328,7 @@ runtime mutation (ADR-013: POST/PUT/DELETE on /api/{upstreams,models,clients})
 ## Invariants
 
 - At startup the config is read and validated exactly once per process start; the running gateway reloads nothing implicitly — the only runtime change channel is the management CRUD's write-back ([ADR-013](../decisions/runtime-management-crud.md)), which re-validates every mutation through the same grammar before it persists.
+- The upstream grammar is descriptor-driven ([ADR-018](../decisions/per-type-upstream-configs.md)): the registered types, per-type fields, validators, normalizers, problem formulations and masking classes all come from the injected `GatewayUpstreamModule` bundle — `src/config/` names no upstream type and imports nothing from `upstreams/`; a duplicate `type` in a bundle throws (a wiring bug), and an unresolvable entry `type` fails the config on the type problem without fabricating per-type problems.
 - A config that fails validation prevents the server from binding any port.
 - Every validation problem is reported in the same startup run — the gateway never fails on the first problem and hides the rest.
 - Upstream ids are unique across the whole `upstreams` array, independent of `type`.
@@ -328,7 +401,7 @@ The canonical, always-current example lives in `config.example.json` at the repo
 | `upstreams[].baseUrl` | yes | absolute `http(s)` URL, including the API root with `/v1` | Upstream API root the upstream proxies to; a single trailing slash is normalized away at load |
 | `upstreams[].apiKey` | yes | non-empty string | The secret sent upstream as the Bearer credential; never logged |
 | `upstreams[].tlsFingerprint` | no (default: absent) | optional; base64 (standard alphabet, optional padding) decoding to exactly 32 bytes — the SHA-256 digest of the upstream certificate's SPKI DER; surrounding whitespace tolerated, stripped at load; `null` or `""` is not set — the entry carries no key, never `null` or `""`; whitespace-only is a startup problem ([ADR-016](../decisions/uniform-optional-value-write-policy.md)) | TLS SPKI pin: set → the upstream accepts ONLY the pinned key, fail closed ([ADR-004](../decisions/per-upstream-tls-pinning.md)); absent / `null` / `""` → the system CA pool verifies the upstream; inert on a plain-http `baseUrl`; compute with `tools/tls-fingerprint.ts` |
-| `upstreams[].proxy` | no (default: absent) | optional; `null` or `""` → a direct connection; whitespace-only is a startup problem ([ADR-016](../decisions/uniform-optional-value-write-policy.md)); otherwise an `http:` or `socks5:` URL with a non-empty host, an explicit port in 1–65535, no username/password, and no path (beyond `/`), query or fragment — stored trimmed; an explicit `:80` is accepted (`new URL` elides a default port) | Outbound proxy the upstream's requests go through ([ADR-015](../decisions/per-upstream-outbound-proxy.md)); absent → a direct connection. Proxy credentials are never admitted — a `user:pass@` URL is a config error and the problem line never echoes the value. An `http:` value is handed to Bun's `fetch({ proxy })` as-is; a `socks5:` value is carried by the gateway's per-upstream loopback HTTP→SOCKS5 bridge (`src/upstreams/socks-bridge.ts`), because Bun 1.4.5's `fetch` rejects the scheme natively (`UnsupportedProxyProtocol`) — the config contract describes the URL space, not one client's capability |
+| `upstreams[].proxy` | no (default: absent) | optional; `null` or `""` → a direct connection; whitespace-only is a startup problem ([ADR-016](../decisions/uniform-optional-value-write-policy.md)); otherwise an `http:` or `socks5:` URL with a non-empty host, an explicit port in 1–65535, no username/password, and no path (beyond `/`), query or fragment — stored trimmed; an explicit `:80` is accepted (`new URL` elides a default port) | Outbound proxy the upstream's requests go through ([ADR-015](../decisions/per-upstream-outbound-proxy.md)); absent → a direct connection. Proxy credentials are never admitted — a `user:pass@` URL is a config error and the problem line never echoes the value. An `http:` value is handed to Bun's `fetch({ proxy })` as-is; a `socks5:` value is carried by the gateway's per-upstream loopback HTTP→SOCKS5 bridge (`upstreams/socks-bridge.ts`), because Bun 1.4.5's `fetch` rejects the scheme natively (`UnsupportedProxyProtocol`) — the config contract describes the URL space, not one client's capability |
 
 Unknown keys are rejected at every level — root, `server`, `server.tls`, `auth`, per-client, per-model (including the nested `routes`, `balance` and `limits` blocks), and per-upstream — so typos fail loudly at startup.
 
@@ -388,7 +461,7 @@ Since [ADR-013](../decisions/runtime-management-crud.md) the schema's grammar li
 
 ## Extension Points
 
-- A new upstream `type` extends the schema with its own required fields inside `src/config/schema.ts`; validation stays in one place — the startup loader and the runtime store both consume it, so a runtime-created upstream of the new type validates identically ([ADR-013](../decisions/runtime-management-crud.md)).
+- A new upstream `type` adds a module folder carrying its `GatewayUpstreamModule` ({ `type`, `descriptor`, `factory }`) and exactly one bundle entry in the entry point (`src/index.ts`) — the config engine picks up its fields, problem formulations and masking classes without any `src/config/` change ([ADR-018](../decisions/per-type-upstream-configs.md)). The startup loader and the runtime store both consume the same bundle, so a runtime-created upstream of the new type validates identically ([ADR-013](../decisions/runtime-management-crud.md)). An external submodule or npm package mounts the same way (mount → shim → register, ADR-018 D6).
 - Future: environment-variable interpolation of secrets (`apiKey`) — the file format does not change.
 
 ## Related Specs
@@ -402,3 +475,4 @@ Since [ADR-013](../decisions/runtime-management-crud.md) the schema's grammar li
 - [ADR-006: listener under a `server` block with explicit TLS](../decisions/tls-listener-server-block.md) — the hard break from top-level `listen` and the explicit `tls.enabled` switch this schema enforces
 - [ADR-007: cookie-session auth for the management surface](../decisions/gateway-auth.md) — the `auth` block semantics (`enabled` switch, PHC hash, `tools/hash-password.ts`)
 - [ADR-013: runtime management CRUD](../decisions/runtime-management-crud.md) — the runtime store: write-back semantics (atomic persist), the D6/D7 write rules, and the hot-apply the mutations feed
+- [ADR-018: per-type upstream configs](../decisions/per-type-upstream-configs.md) — the plugin edge: `GatewayUpstreamModule` bundles, the field classes, the descriptor-driven engine and view, the root `upstreams/` domain with shims, and the submodule integration path

@@ -18,7 +18,15 @@ import type { GatewayEnv } from "../gateway/router.ts";
 import type { Upstream, UpstreamConfig, ModelEntry, ProxyRequest } from "../upstreams/upstream.ts";
 import { UpstreamRegistry } from "../upstreams/registry.ts";
 import { createApp, type UiServingOptions } from "./app.ts";
-import { redactedConfigView } from "../config/redact.ts";
+import { redactedConfigView as redactedViewWithModules } from "../config/redact.ts";
+import { openaiCompatibleModule } from "../../upstreams/openai-compatible/index.ts";
+
+/** The descriptor bundle threaded through every view the tests build (ADR-018). */
+const MODULES = [openaiCompatibleModule];
+
+function redactedConfigView(config: Parameters<typeof redactedViewWithModules>[0]): ReturnType<typeof redactedViewWithModules> {
+  return redactedViewWithModules(config, MODULES);
+}
 import { DEFAULT_MAX_REQUEST_BODY_BYTES, type ClientConfig, type ModelConfig } from "../config/schema.ts";
 import { bearerTokenOf, clientKeyMatches } from "./client-auth.ts";
 

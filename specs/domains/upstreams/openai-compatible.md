@@ -6,10 +6,14 @@ The MVP provider upstream: a pure HTTP proxy in front of any provider API that s
 
 ## Key Files
 
-- `src/upstreams/openai-compatible.ts` — `OpenAICompatibleUpstream`: proxying, header policy, timeouts, model-entry normalization (`toModelEntry`), the pinned upstream path (`upstreamFetch`), the outbound-proxy resolution and failure mapping (`proxyFetchUrl`, `dispose`, `upstream_proxy_error`)
-- `src/upstreams/tls-pinning.ts` — the TLS SPKI pinning module it enforces the pin with: `pinnedUpstreamRequest`, `assertPinnedCertificate`, `computeSpkiPin`, the bare-handshake probe for the fingerprint CLI (`fetchLeafCertificate`, `probePinnedLeaf`), `UpstreamTlsPinError`
-- `src/upstreams/proxy.ts` — the outbound-proxy transport primitives (ADR-015): `parseProxyUrl` (the defensive second parse), `resolveProxyTransport` (http: as-is, socks5: through a bridge), `openConnectTunnel` (the pinned path's CONNECT), `UpstreamProxyError`, `PROXY_DIAL_TIMEOUT_MS`
-- `src/upstreams/socks-bridge.ts` — the per-upstream loopback HTTP→SOCKS5 bridge behind a `socks5://` proxy (`SocksBridge`), and the dial-failed marker header the upstream maps to `upstream_proxy_error`
+The module is a type folder in the domain home (ADR-018), shipping the complete bundle as three files:
+
+- `upstreams/openai-compatible/index.ts` — `OpenAICompatibleUpstream`: proxying, header policy, timeouts, model-entry normalization (`toModelEntry`), the pinned upstream path (`upstreamFetch`), the outbound-proxy resolution and failure mapping (`proxyFetchUrl`, `dispose`, `upstream_proxy_error`) — plus `openaiCompatibleModule`, the `{ type, descriptor, factory }` bundle constant the entry point registers
+- `upstreams/openai-compatible/config.ts` — the type's config grammar (`openaiCompatibleDescriptor`): the four fields (`baseUrl`, `apiKey`, `tlsFingerprint`, `proxy`) with their classes, validators/normalizers on the `src/config/` helpers, problem formulations and masking classes — the only home of this type's grammar
+- `upstreams/openai-compatible/ui.ts` — `openaiCompatibleUi`, the management-UI descriptor the SPA's Upstreams section renders from: form fields (labels, per-mode hints, placeholders, client-side validators, submit semantics — `omit-if-empty` keeps the stored value, `send-always-clear` sends the exact `""` clear signal) and table columns; React-free, browser-safe
+- `upstreams/tls-pinning.ts` — the TLS SPKI pinning module it enforces the pin with: `pinnedUpstreamRequest`, `assertPinnedCertificate`, `computeSpkiPin`, the bare-handshake probe for the fingerprint CLI (`fetchLeafCertificate`, `probePinnedLeaf`), `UpstreamTlsPinError`
+- `upstreams/proxy.ts` — the outbound-proxy transport primitives (ADR-015): `parseProxyUrl` (the defensive second parse), `resolveProxyTransport` (http: as-is, socks5: through a bridge), `openConnectTunnel` (the pinned path's CONNECT), `UpstreamProxyError`, `PROXY_DIAL_TIMEOUT_MS`
+- `upstreams/socks-bridge.ts` — the per-upstream loopback HTTP→SOCKS5 bridge behind a `socks5://` proxy (`SocksBridge`), and the dial-failed marker header the upstream maps to `upstream_proxy_error`
 
 ## Behavior
 
@@ -86,12 +90,12 @@ Properties that hold on this path:
 
 A configured `proxy` — `http://host:port` or `socks5://host:port`, [ADR-015](../../decisions/per-upstream-outbound-proxy.md) — carries **every** outbound call of the upstream through that proxy: `forward()`, both probe legs of `connect()` / `discover()`, and `listModels()`, on the pinned and the unpinned path alike. `null` / absent means a direct connection — the pre-existing behavior, byte for byte. The proxy URL never carries credentials (the config grammar rejects userinfo), so nothing about it is secret.
 
-**Resolution — lazy.** The constructor only reads `config.proxy`. The transport is resolved on the first outbound call (`resolveProxyTransport`, `src/upstreams/proxy.ts`) and retained:
+**Resolution — lazy.** The constructor only reads `config.proxy`. The transport is resolved on the first outbound call (`resolveProxyTransport`, `upstreams/proxy.ts`) and retained:
 
 | Configured scheme | Transport | What `fetch` is handed |
 | ----------------- | --------- | ---------------------- |
 | `http://` | Bun's native proxy support | the proxy URL itself — `fetch(url, { ...init, proxy })` |
-| `socks5://` | a per-upstream loopback HTTP→SOCKS5 bridge (`src/upstreams/socks-bridge.ts`, `Bun.listen` on `127.0.0.1:0`) started at resolution | the bridge's `http://127.0.0.1:<port>` — the bridge dials the SOCKS5 server (RFC 1928, no-auth) for every request |
+| `socks5://` | a per-upstream loopback HTTP→SOCKS5 bridge (`upstreams/socks-bridge.ts`, `Bun.listen` on `127.0.0.1:0`) started at resolution | the bridge's `http://127.0.0.1:<port>` — the bridge dials the SOCKS5 server (RFC 1928, no-auth) for every request |
 
 The bridge starts with the first request, never at construction — an upstream whose provider is never contacted never listens — and stops with the instance (`dispose()`), which the registry calls when a runtime CRUD write replaces or removes it ([ADR-013](../../decisions/runtime-management-crud.md)) and, in config order, on every instance at shutdown. A `proxy` value that fails its defensive re-parse rejects that call with `UpstreamProxyError` (the config grammar already refused every such value at startup — this is the second gate, not a second grammar).
 

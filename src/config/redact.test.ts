@@ -10,8 +10,21 @@
  * with the config.
  */
 import { describe, expect, test } from "bun:test";
-import { CONFIGURED_MASK, redactedConfigView } from "./redact.ts";
-import { DEFAULT_MAX_REQUEST_BODY_BYTES, type NormalizedGatewayConfig, type UpstreamConfig } from "./schema.ts";
+import { CONFIGURED_MASK, redactedConfigView as redactedViewWithModules } from "./redact.ts";
+import type { NormalizedGatewayConfig, UpstreamConfig } from "./schema.ts";
+import { DEFAULT_MAX_REQUEST_BODY_BYTES } from "./schema.ts";
+import { customFieldsModule, testModules } from "./descriptor-fixtures.ts";
+
+/**
+ * The view is masked through the injected fixture bundle (ADR-018): masking
+ * is a descriptor decision (`masked` vs `verbatim`), never a hard-wired
+ * field list.
+ */
+const MODULES = testModules();
+
+function redactedConfigView(config: NormalizedGatewayConfig): ReturnType<typeof redactedViewWithModules> {
+  return redactedViewWithModules(config, MODULES);
+}
 
 /** Distinctive key material that must never surface in the view. */
 const SECRET_KEY = "sk-live-super-secret-key";
@@ -248,5 +261,34 @@ describe("redactedConfigView", () => {
     const view = redactedConfigView(normalized(entry()));
     expect(view.clients).toBeNull();
     expect(view.models).toBeNull();
+  });
+
+  test("masking follows the descriptor's masking class, not a field list (ADR-018)", () => {
+    const view = redactedViewWithModules(
+      {
+        ...normalized({
+          type: "acme-legacy",
+          id: "acme-1",
+          token: "tok-live-secret",
+          region: "eu",
+          maxConns: 4,
+        } as unknown as UpstreamConfig),
+      },
+      [customFieldsModule],
+    );
+    // required-credential → the fixed mask, value never
+    expect(view.upstreams[0]?.token).toBe(CONFIGURED_MASK);
+    // verbatim classes → the value verbatim
+    expect(view.upstreams[0]?.region).toBe("eu");
+    expect(view.upstreams[0]?.maxConns).toBe(4);
+    expect(JSON.stringify(view)).not.toContain("tok-live-secret");
+  });
+
+  test("an upstream of an unregistered type serves the shell only — nothing is guessed", () => {
+    const view = redactedViewWithModules(
+      normalized({ type: "ghost-type", id: "ghost", baseUrl: "https://ghost.example/v1", apiKey: "sk-x" }),
+      MODULES,
+    );
+    expect(view.upstreams[0]).toEqual({ type: "ghost-type", id: "ghost" });
   });
 });

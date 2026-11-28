@@ -20,7 +20,7 @@ import { join } from "node:path";
 import type pino from "pino";
 import { MockHttpProxy } from "./testing/mock-http-proxy.ts";
 import { MockRawTarget, MockSocks5Server, startEchoTarget } from "./testing/mock-socks.ts";
-import { isValidProxyUrl } from "../config/schema.ts";
+import { isValidProxyUrl } from "../src/config/schema.ts";
 import {
   PROXY_DIAL_TIMEOUT_MS,
   UpstreamProxyError,

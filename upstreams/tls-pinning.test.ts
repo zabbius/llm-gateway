@@ -19,7 +19,7 @@ import { createServer, type Server } from "node:net";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type pino from "pino";
-import { OpenAICompatibleUpstream } from "./openai-compatible.ts";
+import { OpenAICompatibleUpstream } from "./openai-compatible/index.ts";
 import { MockHttpProxy } from "./testing/mock-http-proxy.ts";
 import {
   assertPinnedCertificate,
@@ -83,7 +83,7 @@ function startHangingTcpEndpoint(): { port: number; stop: () => void } {
 }
 
 // ---------------------------------------------------------------------------
-// shared test helpers (mirroring openai-compatible.test.ts conventions)
+// shared test helpers (mirroring openai-compatible/index.test.ts conventions)
 // ---------------------------------------------------------------------------
 
 function fakeLogger(bindings: Record<string, unknown> = {}): {
@@ -606,7 +606,7 @@ describe("OpenAICompatibleUpstream through an outbound proxy", () => {
     // proxy double; the child reports what it observed.
     const script = `
       import { readFileSync } from "node:fs";
-      import { OpenAICompatibleUpstream } from ${JSON.stringify(join(import.meta.dir, "openai-compatible.ts"))};
+      import { OpenAICompatibleUpstream } from ${JSON.stringify(join(import.meta.dir, "openai-compatible", "index.ts"))};
       import { MockHttpProxy } from ${JSON.stringify(join(import.meta.dir, "testing", "mock-http-proxy.ts"))};
       const fixtures = ${JSON.stringify(FIXTURES)};
       const encoder = new TextEncoder();

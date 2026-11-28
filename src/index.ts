@@ -32,11 +32,12 @@
  * listener stop, aborting in-flight connections.
  */
 import { loadConfigOrExit, resolveConfigPath } from "./config/load.ts";
-import type { NormalizedGatewayConfig } from "./config/schema.ts";
+import type { GatewayUpstreamModule, NormalizedGatewayConfig } from "./config/schema.ts";
 import { redactedConfigView } from "./config/redact.ts";
 import { ConfigStore } from "./config/store.ts";
 import { UpstreamRegistry, type UpstreamFactories } from "./upstreams/registry.ts";
-import { OpenAICompatibleUpstream } from "./upstreams/openai-compatible.ts";
+import type { UpstreamFactory } from "./upstreams/upstream.ts";
+import { openaiCompatibleModule } from "../upstreams/openai-compatible/index.ts";
 import { crossCheckRoutes } from "./gateway/crosscheck.ts";
 import { MetadataStore } from "./gateway/metastore.ts";
 import { createApp } from "./httpapi/app.ts";
@@ -45,20 +46,28 @@ import type { GatewayEnv } from "./gateway/router.ts";
 import type { Hono } from "hono";
 import type pino from "pino";
 
+/** The concrete upstream module type the entry point's bundle carries (ADR-018). */
+export type UpstreamModule = GatewayUpstreamModule<UpstreamFactory>;
+
 /**
- * The `type` → factory map — the ONLY place a concrete upstream class is
- * named (specs/architecture/layers.md invariant 2), packaged as a reusable
- * function: startup (`startGateway`) and the runtime CRUD tests that need
- * the production wiring share this one source. A new upstream module adds
- * its type string to `UPSTREAM_TYPES` (src/config/schema.ts) and exactly
- * one entry here; nothing else in the codebase ever sees a concrete class.
- * The registry retains the map it was created with, so the management
- * boundary's runtime writes construct through the same factories.
+ * The production module bundle (ADR-018) — the ONLY place the shipped
+ * plugin set is named. Each module arrives complete from its own type
+ * folder (`{ type, descriptor, factory }`): the config grammar validates
+ * through `descriptor`, the registry constructs through `factory`, and an
+ * in-tree module is indistinguishable from one mounted from an external
+ * submodule. A new upstream module adds its folder and exactly one entry
+ * here; nothing else in the codebase ever sees a concrete class.
  */
-export function defaultUpstreamFactories(): UpstreamFactories {
-  return {
-    "openai-compatible": (entry, logger) => new OpenAICompatibleUpstream(entry, logger),
-  };
+export const UPSTREAM_MODULES: readonly UpstreamModule[] = [openaiCompatibleModule];
+
+/** The bundle accessor production startup uses (ADR-018). */
+export function defaultUpstreamModules(): readonly UpstreamModule[] {
+  return UPSTREAM_MODULES;
+}
+
+/** The bundle's factories as the registry's `type` → factory map (ADR-018). */
+export function upstreamFactoriesOf(modules: readonly UpstreamModule[]): UpstreamFactories {
+  return Object.fromEntries(modules.map((module) => [module.type, module.factory])) as UpstreamFactories;
 }
 
 /** The listener handle returned by `Bun.serve` (kept as a type inference so
@@ -91,8 +100,16 @@ export interface StartGatewayOptions {
    */
   configPath?: string;
   /**
-   * Overrides the real factory map — tests inject fake upstreams; production
-   * startup never passes this.
+   * Overrides the upstream module bundle (ADR-018) — tests inject a
+   * bundle with their own descriptors; production startup never passes
+   * this. The grammar validates upstream entries against the bundle's
+   * descriptors, the registry constructs through its factories.
+   */
+  modules?: readonly UpstreamModule[];
+  /**
+   * Overrides the factory map the registry constructs instances through —
+   * tests inject fake upstreams while keeping the default bundle's
+   * descriptors; production startup never passes this.
    */
   factories?: UpstreamFactories;
 }
@@ -155,10 +172,12 @@ async function readTlsFileOrExit(
  * when the configured address cannot be bound.
  */
 export async function startGateway(options: StartGatewayOptions = {}): Promise<GatewayHandles> {
-  // [1][2] Load + validate. `loadConfigOrExit` reports every problem (one
-  // error line each, sync stderr) and exits 1 before anything is bound.
+  // [1][2] Load + validate against the injected module bundle (ADR-018).
+  // `loadConfigOrExit` reports every problem (one error line each, sync
+  // stderr) and exits 1 before anything is bound.
+  const modules = options.modules ?? defaultUpstreamModules();
   const configPath = options.configPath ?? resolveConfigPath();
-  const config = loadConfigOrExit({ path: configPath });
+  const config = loadConfigOrExit({ path: configPath, modules });
   const logger = createLogger(config.logLevel);
 
   // Startup log: the config path and the upstream inventory as (id, type)
@@ -172,13 +191,13 @@ export async function startGateway(options: StartGatewayOptions = {}): Promise<G
     `config loaded — ${config.upstreams.length} upstream(s)`,
   );
 
-  // [3][4][6] Construct one upstream per entry through the factory map,
-  // register them, and run the connect() probes — sequentially, in config
-  // order; probe failures warn and do not abort (registry.create resolves
-  // only once every probe finished).
+  // [3][4][6] Construct one upstream per entry through the bundle's factory
+  // map, register them, and run the connect() probes — sequentially, in
+  // config order; probe failures warn and do not abort (registry.create
+  // resolves only once every probe finished).
   const registry = await UpstreamRegistry.create(
     config.upstreams,
-    options.factories ?? defaultUpstreamFactories(),
+    options.factories ?? upstreamFactoriesOf(modules),
     logger,
   );
 
@@ -228,8 +247,8 @@ export async function startGateway(options: StartGatewayOptions = {}): Promise<G
   // configuration store (ADR-013 D1) wires the management CRUD: mutations
   // validate → persist → apply against the same config file this startup
   // loaded, and reads serve the store's redacted view (masks only).
-  const configStore = new ConfigStore(config, configPath);
-  const app = createApp(registry, logger, redactedConfigView(config), {
+  const configStore = new ConfigStore(config, configPath, modules);
+  const app = createApp(registry, logger, redactedConfigView(config, modules), {
     auth: config.auth,
     clients: config.clients,
     models: config.models,

@@ -15,10 +15,18 @@ import { join } from "node:path";
 import type pino from "pino";
 import type { Upstream, UpstreamConfig, ModelEntry, ProxyRequest } from "../upstreams/upstream.ts";
 import { UpstreamRegistry, type UpstreamFactories } from "../upstreams/registry.ts";
-import { OpenAICompatibleUpstream } from "../upstreams/openai-compatible.ts";
+import { OpenAICompatibleUpstream } from "../../upstreams/openai-compatible/index.ts";
 import { createApp, type UiServingOptions } from "./app.ts";
 import { writeOpenApiArtifact } from "./generate-openapi.ts";
-import { redactedConfigView } from "../config/redact.ts";
+import { redactedConfigView as redactedViewWithModules } from "../config/redact.ts";
+import { openaiCompatibleModule } from "../../upstreams/openai-compatible/index.ts";
+
+/** The descriptor bundle threaded through every view the tests build (ADR-018). */
+const MODULES = [openaiCompatibleModule];
+
+function redactedConfigView(config: Parameters<typeof redactedViewWithModules>[0]): ReturnType<typeof redactedViewWithModules> {
+  return redactedViewWithModules(config, MODULES);
+}
 import { MetadataStore } from "../gateway/metastore.ts";
 import { DEFAULT_MAX_REQUEST_BODY_BYTES, type ClientConfig, type ModelConfig } from "../config/schema.ts";
 import { PROCESS_STARTED_AT } from "./handlers/models.ts";

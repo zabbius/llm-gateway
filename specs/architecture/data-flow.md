@@ -28,10 +28,10 @@ process start (bun src/index.ts)
       first outbound call (in practice the [5] probe, ADR-015)
      |
      v
-[4] register upstreams in the registry (upstream id -> instance)  src/upstreams/registry.ts
+[4] register upstreams in the registry (upstream id -> instance)      upstreams/registry.ts
      |
      v
-[5] probe every upstream (connect() -> listModels, 10 s budget)  src/upstreams/registry.ts
+[5] probe every upstream (connect() -> listModels, 10 s budget)      upstreams/registry.ts
      |            failure -> warning logged (with upstream id), startup continues
      v
 [5b] route inventory: cross-check every configured route       src/gateway/crosscheck.ts
@@ -85,7 +85,7 @@ Notes:
 SIGINT / SIGTERM  (production), or GatewayHandles.stop()  (a test, an embedding host)
      |
      v
-[1] registry.dispose()  — every upstream's optional dispose(),   src/upstreams/registry.ts
+[1] registry.dispose()  — every upstream's optional dispose(),   upstreams/registry.ts
     |                     in config order; upstreams without the
     |                     hook are untouched. A socks5:// upstream's
     |                     loopback bridge listener closes here

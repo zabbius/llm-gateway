@@ -4,9 +4,10 @@
  * collections the management boundary mutates at runtime.
  *
  * A mutation validates the incoming entry against the current collections
- * with the same grammar helpers the startup validator uses
- * (`src/config/schema.ts` — patterns, `BALANCE_STRATEGIES`, `isHttpUrl`,
- * `isValidTlsFingerprint`, `isValidProxyUrl`, `isValidModelAlias`), then
+ * with the same grammar the startup validator uses (`src/config/schema.ts`
+ * — patterns, `BALANCE_STRATEGIES`, `isValidModelAlias`, and — for the
+ * descriptor-driven upstream entries (ADR-018) — the engine's
+ * `validateUpstreamWrite` over the injected module bundle), then
  * writes the resulting
  * whole configuration back to the config file before it applies the change
  * in memory: the raw file is read, its three mutable sections are replaced,
@@ -93,30 +94,24 @@ import {
   LIMITS_KEYS,
   MODEL_KEYS,
   MODEL_ROUTE_KEYS,
-  UPSTREAM_ID_PATTERN,
-  UPSTREAM_KEYS,
-  UPSTREAM_TYPES,
   deepFreeze,
-  isHttpUrl,
   isPlainObject,
   isPositiveInteger,
   isValidModelAlias,
-  isValidProxyUrl,
-  isValidTlsFingerprint,
-  normalizeBaseUrl,
-  normalizeProxy,
-  normalizeTlsFingerprint,
+  upstreamModuleIndex,
+  validateUpstreamWrite,
+  wireKind,
   withoutNulls,
 } from "./schema.ts";
 import type {
   BalanceStrategy,
   ClientConfig,
+  GatewayUpstreamModule,
   ModelConfig,
   ModelLimitsConfig,
   ModelRouteConfig,
   NormalizedGatewayConfig,
   UpstreamConfig,
-  UpstreamType,
 } from "./schema.ts";
 
 /** The result of one store operation: problems is a value-free list, one line per problem. */
@@ -145,6 +140,7 @@ export class ConfigStore {
   constructor(
     config: NormalizedGatewayConfig,
     private readonly configPath: string,
+    private readonly modules: readonly GatewayUpstreamModule[],
   ) {
     this.current = config;
   }
@@ -163,7 +159,7 @@ export class ConfigStore {
    * masks only).
    */
   get view(): RedactedGatewayConfig {
-    return redactedConfigView(this.current);
+    return redactedConfigView(this.current, this.modules);
   }
 
   get upstreams(): readonly UpstreamConfig[] {
@@ -196,7 +192,7 @@ export class ConfigStore {
 
   /** Create an upstream entry. All fields are required, including `apiKey`. */
   addUpstream(input: unknown): StoreResult {
-    const checked = validateUpstreamEntry(input, { others: this.current.upstreams });
+    const checked = validateUpstreamWrite(input, { others: this.current.upstreams }, this.modules);
     if (!checked.ok) return checked;
     return this.commit({ upstreams: [...this.current.upstreams, checked.value] });
   }
@@ -213,10 +209,14 @@ export class ConfigStore {
     if (existing === undefined) {
       return failure([`no upstream with id ${quoted(id)}`]);
     }
-    const checked = validateUpstreamEntry(input, {
-      others: this.current.upstreams.filter((entry) => entry !== existing),
-      existing,
-    });
+    const checked = validateUpstreamWrite(
+      input,
+      {
+        others: this.current.upstreams.filter((entry) => entry !== existing),
+        existing,
+      },
+      this.modules,
+    );
     if (!checked.ok) return checked;
     return this.commit({
       upstreams: this.current.upstreams.map((entry) => (entry === existing ? checked.value : entry)),
@@ -408,7 +408,8 @@ export class ConfigStore {
     }
 
     const output: Record<string, unknown> = { ...raw };
-    output.upstreams = next.upstreams.map(upstreamEntryToJson);
+    const moduleByType = upstreamModuleIndex(this.modules);
+    output.upstreams = next.upstreams.map((entry) => upstreamEntryToJson(entry, moduleByType));
     if (next.models === undefined) {
       delete output.models;
     } else {
@@ -458,27 +459,6 @@ export class ConfigStore {
 // ---------------------------------------------------------------------------
 
 /**
- * How one body value reads under the wire grammar (the header's table):
- * `absent` (the key was not sent), `clear` (`null` or the exact empty string
- * — one signal), `blank` (whitespace-only but not `""` — never a value), or
- * `value` (anything else, handed to the key's own grammar). Classified on
- * the RAW body, before the null rule drops `null` keys.
- */
-type WireKind = "absent" | "clear" | "blank" | "value";
-
-function wireKind(raw: unknown): WireKind {
-  if (raw === undefined) return "absent";
-  if (raw === null || raw === "") return "clear";
-  if (typeof raw === "string" && raw.trim() === "") return "blank";
-  return "value";
-}
-
-/** The value-free refusal for a whitespace-only optional value (`tlsFingerprint`, `proxy`). */
-function blankOptionalProblem(entry: "upstream", key: "tlsFingerprint" | "proxy"): string {
-  return `${entry}: ${key} must not be whitespace-only — send null or an empty string to clear, or a real value`;
-}
-
-/**
  * Resolve the required `apiKey` of one entry under the wire grammar. `raw` is
  * the body value before the null rule; `existing` is the stored credential on
  * an update (absent on a create). Returns the credential the entry carries,
@@ -523,192 +503,6 @@ function resolveApiKey(
     };
   }
   return { value: raw };
-}
-
-/**
- * Validate one upstream entry for a create (`existing` absent) or an update
- * (`existing` present). The three wire-grammar keys — `apiKey`,
- * `tlsFingerprint`, `proxy` — are classified on the RAW body and resolved by
- * the header's table: absent keeps the stored value on update; `null` and
- * `""` are one clear signal (a refusal for the required credential, a clear
- * for the two optional fields); a whitespace-only value and the mask literal
- * are refused. Every other key follows the null rule through `withoutNulls`.
- * The id — given or inherited — must not collide with `others`. The returned
- * entry is normalized the same way the startup validator normalizes
- * (`normalizeBaseUrl`, `normalizeTlsFingerprint`, `normalizeProxy`) — an
- * empty pin or proxy never reaches the entry as `""`.
- */
-function validateUpstreamEntry(
-  given: unknown,
-  context: { others: readonly UpstreamConfig[]; existing?: UpstreamConfig },
-): Checked<UpstreamConfig> {
-  const problems: string[] = [];
-  if (!isPlainObject(given)) {
-    return { ok: false, problems: ["upstream entry must be a JSON object"] };
-  }
-
-  for (const key of Object.keys(given)) {
-    if (!UPSTREAM_KEYS.includes(key)) {
-      problems.push(`upstream: unknown key "${key}" (valid keys: ${UPSTREAM_KEYS.join(", ")})`);
-    }
-  }
-
-  // The grammar's null rule, point-applied: a `null` body value is the key
-  // not set — `type`, `id` and `baseUrl` read exactly as if omitted (the
-  // strict-key pass above still saw the raw body). The three wire-grammar
-  // keys are NOT read through it: `apiKey` is classified on the raw body
-  // below (a `null` must not read as "absent from the patch" on an update —
-  // a credential cannot be cleared), and the two optional fields keep their
-  // `null` so their explicit clear never collapses into "absent", which on
-  // update means keep (D7).
-  const input = withoutNulls(given, ["tlsFingerprint", "proxy"]);
-
-  const type = input.type;
-  let validType: UpstreamType | undefined;
-  if (type === undefined) {
-    problems.push(`upstream: missing required key "type" (registered upstream types: ${UPSTREAM_TYPES.join(", ")})`);
-  } else if (!(UPSTREAM_TYPES as readonly unknown[]).includes(type)) {
-    problems.push(
-      `upstream: unknown upstream type ${quoted(type)} (registered upstream types: ${UPSTREAM_TYPES.join(", ")})`,
-    );
-  } else {
-    validType = type as UpstreamType;
-  }
-
-  const id = input.id;
-  let validId: string | undefined;
-  if (id === undefined) {
-    if (context.existing === undefined) {
-      problems.push('upstream: missing required key "id"');
-    } else {
-      validId = context.existing.id;
-    }
-  } else if (typeof id !== "string" || !UPSTREAM_ID_PATTERN.test(id)) {
-    problems.push(
-      `upstream: upstream id ${quoted(id)} must match ^[a-z0-9][a-z0-9-]*$ (lowercase letters, digits, hyphens; never "/")`,
-    );
-  } else if (context.existing !== undefined && id !== context.existing.id) {
-    problems.push(
-      `upstream: id ${quoted(id)} does not match the updated entry's id ${quoted(context.existing.id)} — an upstream id is immutable (delete and re-create to rename)`,
-    );
-  } else if (context.others.some((entry) => entry.id === id)) {
-    problems.push(`upstream: duplicate upstream id ${quoted(id)}`);
-  } else {
-    validId = id;
-  }
-
-  const baseUrl = input.baseUrl;
-  let validBaseUrl: string | undefined;
-  if (baseUrl === undefined) {
-    problems.push('upstream: missing required key "baseUrl"');
-  } else if (typeof baseUrl !== "string" || !isHttpUrl(baseUrl)) {
-    problems.push(
-      `upstream: baseUrl ${typeof baseUrl === "string" ? quoted(baseUrl) : String(baseUrl)} must be an absolute http(s) URL including the API root with "/v1"`,
-    );
-  } else {
-    validBaseUrl = normalizeBaseUrl(baseUrl);
-  }
-
-  // The apiKey value is never echoed into a problem line — it must never
-  // reach a log, an error envelope or the management view
-  // (specs/architecture/security-model.md). Read on the RAW body, before the
-  // null rule, through the wire grammar: absent on update keeps the stored
-  // credential (ADR-013 D7), the clear signal cannot clear a credential, a
-  // whitespace-only value is refused, and the view's own mask literal is
-  // rejected as input.
-  let validApiKey: string | undefined;
-  const apiKey = resolveApiKey(given.apiKey, { entry: "upstream", existing: context.existing?.apiKey });
-  if ("problem" in apiKey) {
-    problems.push(apiKey.problem);
-  } else {
-    validApiKey = apiKey.value;
-  }
-
-  // The pin value is never echoed into a problem line (apiKey-grade output
-  // care, ADR-004). The wire grammar on the RAW body: absent — create → no
-  // pin, update → keep the stored pin (never widen upstream trust by dropping
-  // a pin silently); `null` or the exact empty string — one clear signal (on
-  // create the same as absent); whitespace-only — refused (neither a value
-  // nor a clear); anything else — the startup grammar, which strips every
-  // whitespace character (a pin pasted with line wraps still matches), so a
-  // stored entry never carries `tlsFingerprint: ""`.
-  const tlsFingerprint = input.tlsFingerprint;
-  let validPin: string | undefined;
-  const pinKind = wireKind(given.tlsFingerprint);
-  if (pinKind === "absent") {
-    validPin = context.existing?.tlsFingerprint;
-  } else if (pinKind === "clear") {
-    validPin = undefined; // explicit clear
-  } else if (pinKind === "blank") {
-    problems.push(blankOptionalProblem("upstream", "tlsFingerprint"));
-  } else if (typeof tlsFingerprint !== "string") {
-    problems.push("upstream: tlsFingerprint must be a string — base64 of the SHA-256 SPKI digest (32 bytes)");
-  } else if (tlsFingerprint === CONFIGURED_MASK) {
-    problems.push(
-      `upstream: tlsFingerprint must not be the literal ${quoted(CONFIGURED_MASK)} mask — send the pin value, or omit the field to keep the stored one`,
-    );
-  } else {
-    const pin = normalizeTlsFingerprint(tlsFingerprint);
-    if (pin === undefined) {
-      validPin = undefined; // defensive: a non-blank string always normalizes to a value
-    } else if (!isValidTlsFingerprint(pin)) {
-      problems.push(
-        "upstream: tlsFingerprint must be base64 (standard alphabet) decoding to exactly 32 bytes — compute it with tools/tls-fingerprint.ts",
-      );
-    } else {
-      validPin = pin;
-    }
-  }
-
-  // The proxy value is never echoed into a problem line — a pasted
-  // `user:pass@host` URL carries credentials that must not reach an error
-  // envelope or a log (ADR-015). The wire grammar on the RAW body: absent —
-  // create → direct connection, update → keep the stored proxy (an omitted
-  // field must never silently change the egress topology); `null` or the
-  // exact empty string — one clear signal (on create the same as absent);
-  // whitespace-only — refused; anything else — the startup grammar (trimmed,
-  // then the http:/socks5: URL rules). The mask literal is not a URL, so it
-  // fails that grammar.
-  const proxy = input.proxy;
-  let validProxy: string | undefined;
-  const proxyKind = wireKind(given.proxy);
-  if (proxyKind === "absent") {
-    validProxy = context.existing?.proxy;
-  } else if (proxyKind === "clear") {
-    validProxy = undefined; // explicit clear
-  } else if (proxyKind === "blank") {
-    problems.push(blankOptionalProblem("upstream", "proxy"));
-  } else if (typeof proxy !== "string") {
-    problems.push(
-      "upstream: proxy must be a string — an http: or socks5: URL with an explicit port, or null for a direct connection",
-    );
-  } else {
-    const trimmed = normalizeProxy(proxy);
-    if (trimmed === undefined) {
-      validProxy = undefined; // defensive: a non-blank string always trims to a value
-    } else if (!isValidProxyUrl(trimmed)) {
-      problems.push(
-        "upstream: proxy must be an http: or socks5: URL with a non-empty host, an explicit port in 1-65535, no username/password, and no path, query or fragment",
-      );
-    } else {
-      validProxy = trimmed;
-    }
-  }
-
-  if (problems.length > 0 || validType === undefined || validId === undefined || validBaseUrl === undefined || validApiKey === undefined) {
-    return { ok: false, problems };
-  }
-  return {
-    ok: true,
-    value: {
-      type: validType,
-      id: validId,
-      baseUrl: validBaseUrl,
-      apiKey: validApiKey,
-      ...(validPin !== undefined ? { tlsFingerprint: validPin } : {}),
-      ...(validProxy !== undefined ? { proxy: validProxy } : {}),
-    },
-  };
 }
 
 /**
@@ -1016,18 +810,29 @@ function validateClientEntry(
 }
 
 // ---------------------------------------------------------------------------
-// serialization for the write-back — field by field, never spread
+// serialization for the write-back — descriptor-projected, never spread
 // ---------------------------------------------------------------------------
 
-function upstreamEntryToJson(entry: UpstreamConfig): Record<string, unknown> {
-  return {
-    type: entry.type,
-    id: entry.id,
-    baseUrl: entry.baseUrl,
-    apiKey: entry.apiKey,
-    ...(entry.tlsFingerprint !== undefined ? { tlsFingerprint: entry.tlsFingerprint } : {}),
-    ...(entry.proxy !== undefined ? { proxy: entry.proxy } : {}),
-  };
+/**
+ * The JSON shape of one upstream entry on write-back (ADR-018): the shell,
+ * then each field of the entry's own descriptor in declaration order — the
+ * same projection the engine's normalized entries and the redacted view
+ * follow. A field whose value is absent stays absent (the pin-like empty
+ * normalization guarantees no `null`/`""` rides along). The type always
+ * resolves for a config the grammar validated; a missing descriptor serves
+ * the shell only — nothing is guessed.
+ */
+function upstreamEntryToJson(
+  entry: UpstreamConfig,
+  moduleByType: ReadonlyMap<string, GatewayUpstreamModule>,
+): Record<string, unknown> {
+  const json: Record<string, unknown> = { type: entry.type, id: entry.id };
+  const module = moduleByType.get(entry.type);
+  for (const field of module?.descriptor.fields ?? []) {
+    const value = (entry as Record<string, unknown>)[field.key];
+    if (value !== undefined) json[field.key] = value;
+  }
+  return json;
 }
 
 function modelEntryToJson(entry: ModelConfig): Record<string, unknown> {

@@ -52,10 +52,17 @@ export interface GatewayStatus {
  * material, the grammar forbids userinfo in a proxy URL (ADR-015). The
  * probe fields ride the rows on the boundary's inventory read (ADR-013 D3's
  * re-homed probe outcome); the SPA renders them when present.
+ *
+ * The type is a discriminated union over the config entry's `type`
+ * (ADR-018): one per-type view per implementation, each mirroring that
+ * type's descriptor grammar — a new upstream type widens the union.
  */
-export interface ManagedUpstream {
+export type ManagedUpstream = OpenAICompatibleUpstreamView;
+
+/** The redacted read of one `openai-compatible` upstream (ADR-018). */
+export interface OpenAICompatibleUpstreamView {
   /** Implementation discriminator, mirrors the config entry's `type`. */
-  readonly type: string;
+  readonly type: "openai-compatible";
   readonly id: string;
   /** Verbatim, not secret: every client request already carries it. */
   readonly baseUrl: string;
@@ -112,9 +119,16 @@ export interface UpstreamWriteResponse {
  * explicit `""` clear. A JSON `null` on any other key is the key
  * not set — it reads exactly as if omitted (a `null` required key is
  * reported missing).
+ *
+ * The type is a discriminated union over the config entry's `type`
+ * (ADR-018): one per-type write body per implementation, each mirroring
+ * that type's descriptor grammar — a new upstream type widens the union.
  */
-export interface UpstreamWriteRequest {
-  readonly type: string;
+export type UpstreamWriteRequest = OpenAICompatibleUpstreamWriteRequest;
+
+/** The create/update body of one `openai-compatible` upstream (ADR-018). */
+export interface OpenAICompatibleUpstreamWriteRequest {
+  readonly type: "openai-compatible";
   readonly id: string;
   readonly baseUrl: string;
   /** The credential — a real value, or absent to keep the stored one on
