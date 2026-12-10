@@ -3,7 +3,7 @@
  * method table (`upstreams/methods.ts`, ADR-019) — today `POST
  * /llm/v1/chat/completions`, `/llm/v1/completions`, `/llm/v1/embeddings`,
  * `/llm/v1/moderations`, `/llm/v1/images/generations`, `/llm/v1/audio/speech`,
- * `/llm/v1/responses`, `/llm/v1/reasoning`, `/llm/v1/images/edits`, `/llm/v1/images/variations`,
+ * `/llm/v1/responses`, `/llm/v1/images/edits`, `/llm/v1/images/variations`,
  * `/llm/v1/audio/transcriptions` and `/llm/v1/audio/translations`
  * (specs/domains/routing.md, ADR-008, specs/domains/load-balancing.md): parse
  * the OpenAI request body, resolve its `model` field as a configured alias
@@ -266,7 +266,7 @@ export function handleCompletions(
 /**
  * The shared mount for the surface's other JSON model-scoped methods
  * (ADR-019): `embeddings`, `moderations`, `images/generations`,
- * `audio/speech`, `responses`, `reasoning`. Identical resolution, ACL, failover, affinity
+ * `audio/speech`, `responses`. Identical resolution, ACL, failover, affinity
  * and relay rules as the two completion endpoints — the forwarded upstream
  * `path` is the canonical table's and the client path mirrors it under
  * `/llm/v1` (specs/domains/routing.md endpoint map).

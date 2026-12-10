@@ -1,7 +1,7 @@
 /**
  * The wire-contract description module — the OpenAPI document's single
  * source: zod schemas for every gateway-served JSON shape, the
- * `describeRoute` operation configs for all thirty-four routes, and the
+ * `describeRoute` operation configs for all thirty-three routes, and the
  * document options (title, servers, the two security schemes).
  * Descriptive only: nothing here validates a request or a response
  * (no `validator()` middleware — request handling stays exactly as it
@@ -182,11 +182,6 @@ export const AudioSpeechRequestSchema = z.looseObject({
 export const ResponsesRequestSchema = z.looseObject({
   model: z.string().min(1),
   stream: z.boolean().optional(),
-});
-
-/** The reasoning request body — provider-dependent; only `model` is the gateway's own. */
-export const ReasoningRequestSchema = z.looseObject({
-  model: z.string().min(1),
 });
 
 /* ------------------------------------------------------------------ *
@@ -934,28 +929,6 @@ export const ROUTE_DESCRIPTIONS = {
     },
   },
 
-  /** `POST /llm/v1/reasoning` — the reasoning surface (ADR-019). */
-  createReasoning: {
-    tags: ["LLM"],
-    operationId: "createReasoning",
-    summary: "Reasoning (relayed)",
-    description:
-      "The canonical method table's reasoning surface (ADR-019) — a provider-dependent method: identical resolution, ACL, failover, affinity and relay rules as the chat endpoint (resolves `body.model` as a configured alias (ADR-008), enforces the per-client ACL, relays the balance-selected route's answer byte-for-byte), while the verdict on whether the addressed upstream supports the method at all comes from the upstream — an upstream without it answers its own error body, relayed unchanged. The request shape beyond `model` is provider-native and forwarded verbatim like every non-`model` field; with `stream: true` the SSE event stream is relayed chunk-by-chunk as received — the gateway never injects `stream: false`, never parses SSE, and there is no failover once the stream starts (ADR-019 D5). Gateway-side failures (400/403/404/413/503) are answered before any upstream contact; a relayed upstream failure passes through untouched unless every eligible route failed pre-first-byte (failover, ADR-009 affinity key: `X-Session-Id`).",
-    security: [{ bearerAuth: [] }],
-    parameters: [SESSION_AFFINITY_PARAMETER],
-    requestBody: {
-      required: true,
-      content: { "application/json": { schema: resolver(ReasoningRequestSchema) } },
-    },
-    responses: {
-      "200": {
-        description:
-          "The upstream's answer relayed unchanged — the body and content type exactly as the upstream serves them (`application/json`, or `text/event-stream` when the client asked to stream and the upstream answers in SSE, ADR-019 D5); relayed upstream error bodies pass through untouched.",
-      },
-      ...relayedRouteFailures(),
-    },
-  },
-
   /* ---------------------------------------------------------------- *
    * The canonical method table's multipart surface (ADR-019 D6): the
    * four model-scoped methods whose body is a `multipart/form-data`
@@ -1561,7 +1534,7 @@ export const OPENAPI_DOCUMENT_OPTIONS: Partial<GenerateSpecOptions> = {
       {
         name: "LLM",
         description:
-          "The OpenAI-compatible client surface (`/llm/v1/*`): the alias catalog and the canonical method table's relayed JSON methods (ADR-019) — chat/completions, completions, embeddings, moderations, images/generations, audio/speech, responses, reasoning. Client auth is the per-client Bearer key when a `clients` block is configured (ADR-007).",
+          "The OpenAI-compatible client surface (`/llm/v1/*`): the alias catalog and the canonical method table's relayed JSON methods (ADR-019) — chat/completions, completions, embeddings, moderations, images/generations, audio/speech, responses. Client auth is the per-client Bearer key when a `clients` block is configured (ADR-007).",
       },
       {
         name: "Management",
@@ -1610,7 +1583,6 @@ export const OPENAPI_ROUTES = [
   { key: "createImage", method: "POST", path: "/llm/v1/images/generations" },
   { key: "createSpeech", method: "POST", path: "/llm/v1/audio/speech" },
   { key: "createResponse", method: "POST", path: "/llm/v1/responses" },
-  { key: "createReasoning", method: "POST", path: "/llm/v1/reasoning" },
   { key: "createImageEdit", method: "POST", path: "/llm/v1/images/edits" },
   { key: "createImageVariation", method: "POST", path: "/llm/v1/images/variations" },
   { key: "createAudioTranscription", method: "POST", path: "/llm/v1/audio/transcriptions" },

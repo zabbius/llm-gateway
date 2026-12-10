@@ -69,12 +69,11 @@ export interface OpenAiMethod {
 }
 
 /**
- * The canonical method set — exactly the groups A+B+D of ADR-019, twelve
- * methods (group A's six JSON methods, group B's three image methods, group
- * D's three audio methods). Group C (files, fine-tuning, batches) is
- * deferred; per-upstream capability declaration is deferred (an upstream
- * lacking a method answers its own 4xx, relayed unchanged). Frozen: the
- * surface is configuration-shaped fact, not mutable state.
+ * The canonical method set — exactly the groups A+B+D of ADR-019. Group C
+ * (files, fine-tuning, batches) is deferred; per-upstream capability
+ * declaration is deferred (an upstream lacking a method answers its own 4xx,
+ * relayed unchanged). Frozen: the surface is configuration-shaped fact, not
+ * mutable state.
  */
 export const OPENAI_METHODS: readonly OpenAiMethod[] = Object.freeze(
   (
@@ -85,7 +84,6 @@ export const OPENAI_METHODS: readonly OpenAiMethod[] = Object.freeze(
       { path: "embeddings", httpMethod: "POST", bodyKind: "json", modelScoped: true },
       { path: "moderations", httpMethod: "POST", bodyKind: "json", modelScoped: true },
       { path: "responses", httpMethod: "POST", bodyKind: "json", modelScoped: true },
-      { path: "reasoning", httpMethod: "POST", bodyKind: "json", modelScoped: true },
 
       // Group B — image methods (generation JSON; edits/variations multipart).
       { path: "images/generations", httpMethod: "POST", bodyKind: "json", modelScoped: true },

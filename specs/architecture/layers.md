@@ -15,7 +15,7 @@ Stack on MVP: TypeScript on Bun, Hono as the HTTP framework, JSON configuration.
 | gateway router | `src/gateway/router.ts` | alias-table routing ([ADR-008](../decisions/alias-table-routing.md)): resolves a model alias to the entry's usable routes, balance- and health-selected through the route balancer; a null resolution leaves the 404 decision to the HTTP layer |
 | route balancer | `src/gateway/balancer.ts` | per-alias route selection (round-robin / weighted round-robin) and in-memory per-route health with failover ([load-balancing.md](../domains/load-balancing.md)); wrapped by the routing table, never contacts an upstream itself |
 | upstream registry | `upstreams/registry.ts` | holds upstream instances keyed by upstream id; exact-match lookup; populated at startup, written by the management CRUD's hot-apply, disposed at shutdown |
-| upstreams | `upstreams/*` (`src/upstreams/*` = re-export shims) | speak one provider dialect each; the openai-compatible upstream is a pure pass-through proxy, the submodule-mounted opencode-free upstream lists the opencode.ai free catalog and relays the free-tier chat wire contract (CLI-profile headers, slim-tools body, session pool) through its optional configured proxy (ADR-015) |
+| upstreams | `upstreams/*` (`src/upstreams/*` = re-export shims) | speak one provider dialect each; the openai-compatible upstream is a pure pass-through proxy, the submodule-mounted opencode-free upstream lists the opencode.ai free catalog through its optional configured proxy (ADR-015; its `forward()` relay is still the `501` placeholder) |
 
 Cross-cutting modules importable by every layer:
 

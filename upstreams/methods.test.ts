@@ -8,7 +8,7 @@ import { describe, expect, test } from "bun:test";
 import { OPENAI_HTTP_METHODS, OPENAI_METHODS, findOpenAiMethod } from "./methods.ts";
 
 describe("the canonical OpenAI method table", () => {
-  test("covers exactly the twelve ADR-019 methods (groups A+B+D)", () => {
+  test("covers exactly the eleven ADR-019 methods (groups A+B+D)", () => {
     expect(OPENAI_METHODS.map((method) => method.path).sort()).toEqual(
       [
         "audio/speech",
@@ -22,7 +22,6 @@ describe("the canonical OpenAI method table", () => {
         "images/variations",
         "moderations",
         "responses",
-        "reasoning",
       ].sort(),
     );
   });
@@ -39,7 +38,7 @@ describe("the canonical OpenAI method table", () => {
       (m) => m.path,
     );
     expect(json.sort()).toEqual(
-      ["audio/speech", "chat/completions", "completions", "embeddings", "images/generations", "moderations", "reasoning", "responses"].sort(),
+      ["audio/speech", "chat/completions", "completions", "embeddings", "images/generations", "moderations", "responses"].sort(),
     );
     expect(multipart.sort()).toEqual(
       ["audio/transcriptions", "audio/translations", "images/edits", "images/variations"].sort(),

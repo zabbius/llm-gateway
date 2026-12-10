@@ -553,20 +553,19 @@ describe("POST /llm/v1/chat/completions and /llm/v1/completions", () => {
 
 /**
  * `POST /llm/v1/{embeddings,moderations,images/generations,audio/speech,
- * responses,reasoning}` (ADR-019) — the canonical table's other JSON model-scoped
+ * responses}` (ADR-019) — the canonical table's other JSON model-scoped
  * methods, dispatched through the same shared path as the completion
  * endpoints: alias resolution + the model rewrite per method, the ACL, the
  * gateway-side failure table (404/413/503), pre-first-byte failover, SSE
  * pass-through on /responses, and nothing mounted beyond the table.
  */
-describe("POST /llm/v1/{embeddings,moderations,images/generations,audio/speech,responses,reasoning} (ADR-019)", () => {
+describe("POST /llm/v1/{embeddings,moderations,images/generations,audio/speech,responses} (ADR-019)", () => {
   const methodCases = [
     { clientPath: "/llm/v1/embeddings", upstreamPath: "embeddings", alias: "embed", upstreamModel: "text-embed-3" },
     { clientPath: "/llm/v1/moderations", upstreamPath: "moderations", alias: "guard", upstreamModel: "omni-moderation-latest" },
     { clientPath: "/llm/v1/images/generations", upstreamPath: "images/generations", alias: "image", upstreamModel: "gpt-image-1" },
     { clientPath: "/llm/v1/audio/speech", upstreamPath: "audio/speech", alias: "voice", upstreamModel: "tts-1" },
     { clientPath: "/llm/v1/responses", upstreamPath: "responses", alias: "agent", upstreamModel: "gpt-responses" },
-    { clientPath: "/llm/v1/reasoning", upstreamPath: "reasoning", alias: "reason", upstreamModel: "reasoner-x" },
   ] as const;
 
   test("each method resolves its alias, forwards the table's upstream path and rewrites body.model", async () => {
@@ -1665,7 +1664,7 @@ describe("docs namespace: GET /docs and GET /docs/openapi.json", () => {
   });
 
   /**
-   * The twenty-five operation paths the artifact always describes — the document
+   * The nineteen operation paths the artifact always describes — the document
    * is deployment-independent: the auth actions belong to the interface
    * whether or not a given deployment enables the session gate (`:id`/
    * `:alias`/`:name` render as `{id}`/`{alias}`/`{name}` in the OpenAPI
@@ -1681,7 +1680,6 @@ describe("docs namespace: GET /docs and GET /docs/openapi.json", () => {
     "/llm/v1/images/generations",
     "/llm/v1/audio/speech",
     "/llm/v1/responses",
-    "/llm/v1/reasoning",
     "/llm/v1/images/edits",
     "/llm/v1/images/variations",
     "/llm/v1/audio/transcriptions",
