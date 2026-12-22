@@ -17,6 +17,7 @@ import type { Upstream, UpstreamConfig, ModelEntry, ProxyRequest } from "../upst
 import { UpstreamRegistry, type UpstreamFactories } from "../upstreams/registry.ts";
 import { OpenAICompatibleUpstream } from "../../upstreams/openai-compatible/index.ts";
 import { createApp, type UiServingOptions } from "./app.ts";
+import { type MultipartPart, findPart, multipartBoundary, parseMultipartBody, partText } from "./body.ts";
 import { writeOpenApiArtifact } from "./generate-openapi.ts";
 import { redactedConfigView as redactedViewWithModules } from "../config/redact.ts";
 import { openaiCompatibleModule } from "../../upstreams/openai-compatible/index.ts";
@@ -323,6 +324,114 @@ describe("GET /llm/v1/models", () => {
 });
 
 /* ------------------------------------------------------------------ */
+/* single-entry retrieval                                              */
+/* ------------------------------------------------------------------ */
+
+/**
+ * `GET /llm/v1/models/:alias` — one catalog entry through the mounted app:
+ * the exact list item (byte-for-byte, projection included), the 404/403
+ * pair in the dispatch's order (existence ≠ permission, ADR-008), client
+ * scoping through the real ADR-007 gate, and never an upstream contact.
+ */
+describe("GET /llm/v1/models/:alias", () => {
+  test("the entry equals the list item byte-for-byte — no upstream contact", async () => {
+    const { logger } = fakeLogger();
+    const store = new MetadataStore();
+    store.set("alpha", [
+      {
+        id: "gpt-4o",
+        object: "model",
+        created: 1,
+        owned_by: "openai",
+        limit: { context: 128000, output: 16384 },
+        capabilities: { tools: { supported: true }, reasoning: { supported: true }, temperature: false },
+        modalities: { input: ["text", "image/png"] },
+      },
+    ]);
+    const { app, upstreams } = await gateway([{ id: "alpha", models: [model("gpt-4o")] }], logger, { metadataStore: store }, [
+      aliasTo("fast", "alpha", "gpt-4o"),
+    ]);
+
+    const listRaw = await (await app.request("/llm/v1/models")).text();
+    const response = await app.request("/llm/v1/models/fast");
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toContain("application/json");
+    const entryRaw = await response.text();
+    expect(listRaw).toContain(entryRaw);
+    const list = JSON.parse(listRaw) as { data: Array<{ id: string; limit?: { context: number; output: number } }> };
+    expect(JSON.parse(entryRaw)).toEqual(list.data[0]);
+    expect(list.data[0]?.limit).toEqual({ context: 128000, output: 16384 });
+
+    expect(upstreams.get("alpha")?.received).toHaveLength(0);
+  });
+
+  test("unknown alias → 404 model_not_found, no upstream contact", async () => {
+    const { logger } = fakeLogger();
+    const { app, upstreams } = await gateway([{ id: "alpha", models: [model("gpt-4o")] }], logger, {}, [
+      aliasTo("fast", "alpha", "gpt-4o"),
+    ]);
+
+    const response = await app.request("/llm/v1/models/nope");
+    expect(response.status).toBe(404);
+    expect(response.headers.get("content-type")).toContain("application/json");
+    expect(await response.json()).toEqual({
+      error: {
+        message: "The model 'nope' does not exist",
+        type: "invalid_request_error",
+        param: "model",
+        code: "model_not_found",
+      },
+    });
+    expect(upstreams.get("alpha")?.received).toHaveLength(0);
+  });
+
+  test("client-scoped: allowed alias answers; ACL-denied → 403; unknown stays 404 (existence ≠ permission)", async () => {
+    const { logger } = fakeLogger();
+    const clients: ClientConfig[] = [
+      { name: "ci", apiKey: "sk-client-one", models: ["fast"] },
+    ];
+    const { app, upstreams } = await gateway([{ id: "alpha", models: [model("gpt-4o")] }], logger, { clients }, [
+      aliasTo("fast", "alpha", "gpt-4o"),
+      aliasTo("legacy", "alpha", "davinci"),
+    ]);
+
+    // allowed: the same entry the list serves this client
+    const allowed = await app.request("/llm/v1/models/fast", {
+      headers: { authorization: "Bearer sk-client-one" },
+    });
+    expect(allowed.status).toBe(200);
+    const entryRaw = await allowed.text();
+    const listRaw = await (
+      await app.request("/llm/v1/models", { headers: { authorization: "Bearer sk-client-one" } })
+    ).text();
+    expect(listRaw).toContain(entryRaw);
+
+    // configured but outside clients[].models → 403, param "model", no code
+    const denied = await app.request("/llm/v1/models/legacy", {
+      headers: { authorization: "Bearer sk-client-one" },
+    });
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toEqual({
+      error: {
+        message: "You are not allowed to use the model 'legacy'",
+        type: "invalid_request_error",
+        param: "model",
+      },
+    });
+
+    // not configured at all → 404, not 403 — the 404 decision precedes the ACL
+    const unknown = await app.request("/llm/v1/models/ghost", {
+      headers: { authorization: "Bearer sk-client-one" },
+    });
+    expect(unknown.status).toBe(404);
+    const body = (await unknown.json()) as { error: { code?: string } };
+    expect(body.error.code).toBe("model_not_found");
+
+    expect(upstreams.get("alpha")?.received).toHaveLength(0);
+  });
+});
+
+/* ------------------------------------------------------------------ */
 /* dispatch                                                            */
 /* ------------------------------------------------------------------ */
 
@@ -435,6 +544,508 @@ describe("POST /llm/v1/chat/completions and /llm/v1/completions", () => {
     const first = arrivals[0];
     if (second === undefined || first === undefined) throw new Error("missing chunks");
     expect(second.at - first.at).toBeGreaterThanOrEqual(40);
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* the canonical method table's JSON surface (ADR-019)                 */
+/* ------------------------------------------------------------------ */
+
+/**
+ * `POST /llm/v1/{embeddings,moderations,images/generations,audio/speech,
+ * responses,reasoning}` (ADR-019) — the canonical table's other JSON model-scoped
+ * methods, dispatched through the same shared path as the completion
+ * endpoints: alias resolution + the model rewrite per method, the ACL, the
+ * gateway-side failure table (404/413/503), pre-first-byte failover, SSE
+ * pass-through on /responses, and nothing mounted beyond the table.
+ */
+describe("POST /llm/v1/{embeddings,moderations,images/generations,audio/speech,responses,reasoning} (ADR-019)", () => {
+  const methodCases = [
+    { clientPath: "/llm/v1/embeddings", upstreamPath: "embeddings", alias: "embed", upstreamModel: "text-embed-3" },
+    { clientPath: "/llm/v1/moderations", upstreamPath: "moderations", alias: "guard", upstreamModel: "omni-moderation-latest" },
+    { clientPath: "/llm/v1/images/generations", upstreamPath: "images/generations", alias: "image", upstreamModel: "gpt-image-1" },
+    { clientPath: "/llm/v1/audio/speech", upstreamPath: "audio/speech", alias: "voice", upstreamModel: "tts-1" },
+    { clientPath: "/llm/v1/responses", upstreamPath: "responses", alias: "agent", upstreamModel: "gpt-responses" },
+    { clientPath: "/llm/v1/reasoning", upstreamPath: "reasoning", alias: "reason", upstreamModel: "reasoner-x" },
+  ] as const;
+
+  test("each method resolves its alias, forwards the table's upstream path and rewrites body.model", async () => {
+    const { logger } = fakeLogger();
+    const { app, upstreams } = await gateway(
+      [{ id: "alpha" }],
+      logger,
+      {},
+      methodCases.map((c) => aliasTo(c.alias, "alpha", c.upstreamModel)),
+    );
+
+    for (const [index, c] of methodCases.entries()) {
+      const response = await app.request(c.clientPath, completionRequest(c.alias));
+      expect(response.status).toBe(200);
+      const received = upstreams.get("alpha")?.received[index];
+      if (received === undefined) throw new Error(`upstream was not called for ${c.clientPath}`);
+      expect(received.path).toBe(c.upstreamPath);
+      expect(received.method).toBe("POST");
+      const forwarded = await new Response(received.body).json();
+      expect(forwarded).toEqual({ model: c.upstreamModel, temperature: 0.5, stream: false });
+    }
+  });
+
+  test("the ACL answers 403 on every method — configured alias outside the client's models", async () => {
+    const { logger } = fakeLogger();
+    const clients: ClientConfig[] = [{ name: "ci", apiKey: "sk-client-one", models: ["held"] }];
+    const { app, upstreams } = await gateway(
+      [{ id: "alpha" }],
+      logger,
+      { clients },
+      [
+        aliasTo("held", "alpha", "held-model"),
+        ...methodCases.map((c) => aliasTo(c.alias, "alpha", c.upstreamModel)),
+      ],
+    );
+
+    // every case alias is configured but outside the client's ACL
+    for (const c of methodCases) {
+      const response = await app.request(c.clientPath, completionRequest(c.alias, "Bearer sk-client-one"));
+      expect(response.status).toBe(403);
+      const body = (await response.json()) as { error: { param?: string; code?: string } };
+      expect(body.error.param).toBe("model");
+      expect(body.error.code).toBeUndefined();
+    }
+    expect(upstreams.get("alpha")?.received).toHaveLength(0);
+
+    // the one alias the client may address still forwards — on a method surface
+    const allowed = await app.request("/llm/v1/embeddings", completionRequest("held", "Bearer sk-client-one"));
+    expect(allowed.status).toBe(200);
+    expect(upstreams.get("alpha")?.received).toHaveLength(1);
+    expect(upstreams.get("alpha")?.received[0]?.path).toBe("embeddings");
+    const forwarded = await new Response(upstreams.get("alpha")?.received[0]?.body).json();
+    expect(forwarded).toEqual({ model: "held-model", temperature: 0.5, stream: false });
+  });
+
+  test("an unconfigured alias answers 404 model_not_found on every method — no upstream contact", async () => {
+    const { logger } = fakeLogger();
+    const { app, upstreams } = await gateway([{ id: "alpha" }], logger, {}, [
+      aliasTo("embed", "alpha", "text-embed-3"),
+    ]);
+
+    for (const c of methodCases) {
+      const response = await app.request(c.clientPath, completionRequest("nope"));
+      expect(response.status).toBe(404);
+      const body = (await response.json()) as { error: { code?: string } };
+      expect(body.error.code).toBe("model_not_found");
+    }
+    expect(upstreams.get("alpha")?.received).toHaveLength(0);
+  });
+
+  test("413 request_too_large under the same body cap on every method — no upstream contact", async () => {
+    const { logger } = fakeLogger();
+    const { app, upstreams } = await gateway([{ id: "alpha" }], logger, {}, [
+      aliasTo("embed", "alpha", "text-embed-3"),
+    ]);
+
+    for (const c of methodCases) {
+      const response = await app.request(c.clientPath, {
+        method: "POST",
+        headers: { "content-type": "application/json", "content-length": String(DEFAULT_MAX_REQUEST_BODY_BYTES + 1) },
+        body: JSON.stringify({ model: c.alias }),
+      });
+      expect(response.status).toBe(413);
+      const body = (await response.json()) as { error: { code?: string } };
+      expect(body.error.code).toBe("request_too_large");
+    }
+    expect(upstreams.get("alpha")?.received).toHaveLength(0);
+  });
+
+  test("503 upstream_unavailable when every route of the alias is open — the dispatch's shared table", async () => {
+    const { logger } = fakeLogger();
+    const respond: Responder = () => jsonResponse({ error: { message: "solo is down" } }, 500);
+    const { app, upstreams } = await gateway(
+      [{ id: "solo", respond }],
+      logger,
+      {},
+      [{ alias: "embed", routes: [{ upstream: "solo", model: "text-embed-3" }], balance: { strategy: "round-robin" } }],
+    );
+
+    // The first requests relay the upstream's failure; the third opens the
+    // route, and the next request is the 503 — answered without contact.
+    for (let i = 1; i <= 3; i++) {
+      const relayed = await app.request("/llm/v1/embeddings", completionRequest("embed"));
+      expect(relayed.status).toBe(500);
+      expect(upstreams.get("solo")?.received).toHaveLength(i);
+    }
+    const refused = await app.request("/llm/v1/embeddings", completionRequest("embed"));
+    expect(refused.status).toBe(503);
+    const body = (await refused.json()) as { error: { code?: string } };
+    expect(body.error.code).toBe("upstream_unavailable");
+    expect(upstreams.get("solo")?.received).toHaveLength(3);
+  });
+
+  test("a pre-first-byte failure fails over on a method surface — /llm/v1/responses answers from the healthy route", async () => {
+    const { logger } = fakeLogger();
+    const respond: Responder = () => jsonResponse({ error: { message: "alpha is down" } }, 500);
+    const { app, upstreams } = await gateway(
+      [
+        { id: "alpha", respond },
+        { id: "bravo" },
+      ],
+      logger,
+      {},
+      [
+        {
+          alias: "agent",
+          routes: [
+            { upstream: "alpha", model: "m-alpha" },
+            { upstream: "bravo", model: "m-bravo" },
+          ],
+          balance: { strategy: "round-robin" },
+        },
+      ],
+    );
+
+    const response = await app.request("/llm/v1/responses", completionRequest("agent"));
+    expect(response.status).toBe(200);
+    expect(upstreams.get("alpha")?.received).toHaveLength(1);
+    const bravoReceived = upstreams.get("bravo")?.received[0];
+    if (bravoReceived === undefined) throw new Error("failover route was not called");
+    expect(bravoReceived.path).toBe("responses");
+    const forwarded = await new Response(bravoReceived.body).json();
+    expect(forwarded).toEqual({ model: "m-bravo", temperature: 0.5, stream: false });
+  });
+
+  test("SSE streams pass through unbuffered on /llm/v1/responses", async () => {
+    const { logger } = fakeLogger();
+    const encoder = new TextEncoder();
+    const respond: Responder = () => {
+      const body = new ReadableStream<Uint8Array>({
+        async start(controller) {
+          controller.enqueue(encoder.encode("event: response.created\n\n"));
+          await sleep(60);
+          controller.enqueue(encoder.encode("data: chunk\n\n"));
+          await sleep(60);
+          controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+          controller.close();
+        },
+      });
+      return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
+    };
+    const { app } = await gateway([{ id: "alpha", respond }], logger, {}, [
+      aliasTo("agent", "alpha", "gpt-responses"),
+    ]);
+
+    const response = await app.request("/llm/v1/responses", completionRequest("agent"));
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toContain("text/event-stream");
+
+    const reader = response.body?.getReader();
+    if (reader === undefined) throw new Error("no response body");
+    const decoder = new TextDecoder();
+    const arrivals: string[] = [];
+    const stamps: number[] = [];
+    for (;;) {
+      const next = await reader.read();
+      if (next.done) break;
+      arrivals.push(decoder.decode(next.value));
+      stamps.push(performance.now());
+    }
+    expect(arrivals.join("")).toContain("data: [DONE]");
+    expect(arrivals.length).toBeGreaterThanOrEqual(3);
+    const first = stamps[0];
+    const second = stamps[1];
+    if (first === undefined || second === undefined) throw new Error("missing chunks");
+    expect(second - first).toBeGreaterThanOrEqual(40);
+  });
+
+  test("nothing outside the table routes: the deferred group-C paths answer the envelope 404", async () => {
+    const { logger } = fakeLogger();
+    const { app, upstreams } = await gateway([{ id: "alpha" }], logger, {}, [
+      aliasTo("embed", "alpha", "text-embed-3"),
+    ]);
+
+    for (const deferred of [
+      "/llm/v1/files",
+      "/llm/v1/fine_tuning/jobs",
+    ]) {
+      const response = await app.request(deferred, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ model: "embed" }),
+      });
+      expect(response.status).toBe(404);
+      const body = (await response.json()) as { error: { type: string } };
+      expect(body.error.type).toBe("invalid_request_error");
+    }
+    expect(upstreams.get("alpha")?.received).toHaveLength(0);
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* the canonical method table's multipart surface (ADR-019 D6)         */
+/* ------------------------------------------------------------------ */
+
+/**
+ * `POST /llm/v1/{images/edits,images/variations,audio/transcriptions,
+ * audio/translations}` (ADR-019 D6) — the canonical table's multipart
+ * model-scoped methods, dispatched through the same shared path as the JSON
+ * methods: the form is buffered whole under the cap, the `model` part is
+ * rewritten per failover attempt and the form rebuilt at a fresh gateway
+ * boundary, with every other part preserved byte-for-byte. Gateway-side
+ * failure table (400/403/404/413) all answered before any upstream contact.
+ */
+
+/** A raw form builder — the tests control every byte (always CRLF framing). */
+function buildForm(
+  boundary: string,
+  parts: Array<{ name: string; value: string | Uint8Array; filename?: string; contentType?: string }>,
+): Buffer {
+  const enc = (s: string): Buffer => Buffer.from(s, "utf8");
+  const pieces: Buffer[] = [];
+  for (const part of parts) {
+    pieces.push(
+      enc(`--${boundary}\r\n`),
+      enc(`Content-Disposition: form-data; name="${part.name}"`),
+      ...(part.filename !== undefined ? [enc(`; filename="${part.filename}"`)] : []),
+      enc("\r\n"),
+      ...(part.contentType !== undefined ? [enc(`Content-Type: ${part.contentType}\r\n`)] : []),
+      enc("\r\n"),
+      typeof part.value === "string" ? enc(part.value) : Buffer.from(part.value),
+      enc("\r\n"),
+    );
+  }
+  pieces.push(enc(`--${boundary}--\r\n`));
+  return Buffer.concat(pieces);
+}
+
+describe("POST /llm/v1/{images/edits,images/variations,audio/transcriptions,audio/translations} multipart (ADR-019)", () => {
+  const methodCases = [
+    { clientPath: "/llm/v1/images/edits", upstreamPath: "images/edits", alias: "image-edit", upstreamModel: "gpt-image-1" },
+    { clientPath: "/llm/v1/images/variations", upstreamPath: "images/variations", alias: "image-var", upstreamModel: "dall-e-2" },
+    { clientPath: "/llm/v1/audio/transcriptions", upstreamPath: "audio/transcriptions", alias: "hear", upstreamModel: "whisper-1" },
+    { clientPath: "/llm/v1/audio/translations", upstreamPath: "audio/translations", alias: "ear", upstreamModel: "whisper-large" },
+  ] as const;
+
+  /** The client-side boundary — the upstream must never see it again. */
+  const CLIENT_BOUNDARY = "clientFormBoundary42";
+  /** Binary payload carrying CRLF and `--` sequences a naive parser would choke on. */
+  const FILE_BYTES = Uint8Array.from([0, 1, 2, 13, 10, 45, 45, 255, 254, 65, 200, 7]);
+  /** A non-ASCII prompt part with embedded CRLFs. */
+  const PROMPT = "décris l'image\r\nligne deux";
+
+  /** The form the tests send: model + a binary file part + a textual prompt. */
+  function formRequest(alias: string, authorization?: string): RequestInit {
+    return {
+      method: "POST",
+      headers: {
+        "content-type": `multipart/form-data; boundary=${CLIENT_BOUNDARY}`,
+        accept: "application/json",
+        ...(authorization === undefined ? {} : { authorization }),
+      },
+      body: buildForm(CLIENT_BOUNDARY, [
+        { name: "model", value: alias },
+        { name: "file", value: FILE_BYTES, filename: "clip.wav", contentType: "audio/wav" },
+        { name: "prompt", value: PROMPT },
+      ]),
+    };
+  }
+
+  /** Parse what an upstream actually received — boundary and parts. */
+  async function receivedForm(received: ProxyRequest): Promise<{ boundary: string; parts: MultipartPart[] }> {
+    const bytes = Buffer.from(await new Response(received.body).arrayBuffer());
+    const boundary = multipartBoundary(received.headers["content-type"]);
+    if (boundary === undefined) throw new Error(`upstream content-type carries no boundary: ${received.headers["content-type"]}`);
+    return { boundary, parts: parseMultipartBody(bytes, boundary) };
+  }
+
+  function partNamed(parts: MultipartPart[], name: string): MultipartPart {
+    const part = findPart(parts, name);
+    if (part === undefined) throw new Error(`the relayed form lost its "${name}" part`);
+    return part;
+  }
+
+  test("each method resolves its alias, forwards the table's upstream path, rewrites the model part and rebuilds the boundary", async () => {
+    const { logger } = fakeLogger();
+    const { app, upstreams } = await gateway(
+      [{ id: "alpha" }],
+      logger,
+      {},
+      methodCases.map((c) => aliasTo(c.alias, "alpha", c.upstreamModel)),
+    );
+
+    for (const [index, c] of methodCases.entries()) {
+      const response = await app.request(c.clientPath, formRequest(c.alias));
+      expect(response.status).toBe(200);
+      const received = upstreams.get("alpha")?.received[index];
+      if (received === undefined) throw new Error(`upstream was not called for ${c.clientPath}`);
+      expect(received.path).toBe(c.upstreamPath);
+      expect(received.method).toBe("POST");
+      const { boundary, parts } = await receivedForm(received);
+      // the model part carries the route's provider-native model
+      expect(partText(partNamed(parts, "model"))).toBe(c.upstreamModel);
+      // the file part rides byte-for-byte — binary bytes, CRLFs and all
+      expect(Buffer.from(partNamed(parts, "file").value).equals(Buffer.from(FILE_BYTES))).toBe(true);
+      expect(partNamed(parts, "file").filename).toBe("clip.wav");
+      expect(partNamed(parts, "file").contentType).toBe("audio/wav");
+      // the prompt part rides byte-for-byte, non-ASCII and embedded CRLFs intact
+      expect(partText(partNamed(parts, "prompt"))).toBe(PROMPT);
+      // the rebuilt form carries a fresh gateway boundary, never the client's
+      expect(boundary).not.toBe(CLIENT_BOUNDARY);
+      expect(received.headers["content-type"]).toBe(`multipart/form-data; boundary=${boundary}`);
+    }
+  });
+
+  test("the ACL answers 403 on every method — configured alias outside the client's models, no upstream contact", async () => {
+    const { logger } = fakeLogger();
+    const clients: ClientConfig[] = [{ name: "ci", apiKey: "sk-client-one", models: ["held"] }];
+    const { app, upstreams } = await gateway(
+      [{ id: "alpha" }],
+      logger,
+      { clients },
+      [
+        aliasTo("held", "alpha", "held-model"),
+        ...methodCases.map((c) => aliasTo(c.alias, "alpha", c.upstreamModel)),
+      ],
+    );
+
+    for (const c of methodCases) {
+      const response = await app.request(c.clientPath, formRequest(c.alias, "Bearer sk-client-one"));
+      expect(response.status).toBe(403);
+      const body = (await response.json()) as { error: { param?: string; code?: string } };
+      expect(body.error.param).toBe("model");
+      expect(body.error.code).toBeUndefined();
+    }
+    expect(upstreams.get("alpha")?.received).toHaveLength(0);
+  });
+
+  test("an unconfigured alias answers 404 model_not_found on every method — no upstream contact", async () => {
+    const { logger } = fakeLogger();
+    const { app, upstreams } = await gateway([{ id: "alpha" }], logger, {}, [
+      aliasTo("hear", "alpha", "whisper-1"),
+    ]);
+
+    for (const c of methodCases) {
+      const response = await app.request(c.clientPath, formRequest("nope"));
+      expect(response.status).toBe(404);
+      const body = (await response.json()) as { error: { code?: string } };
+      expect(body.error.code).toBe("model_not_found");
+    }
+    expect(upstreams.get("alpha")?.received).toHaveLength(0);
+  });
+
+  test("413 request_too_large under the same cap on every method — ahead of any parse or upstream contact", async () => {
+    const { logger } = fakeLogger();
+    const { app, upstreams } = await gateway([{ id: "alpha" }], logger, {}, [
+      aliasTo("hear", "alpha", "whisper-1"),
+    ]);
+
+    for (const c of methodCases) {
+      const response = await app.request(c.clientPath, {
+        method: "POST",
+        headers: {
+          "content-type": `multipart/form-data; boundary=${CLIENT_BOUNDARY}`,
+          "content-length": String(DEFAULT_MAX_REQUEST_BODY_BYTES + 1),
+        },
+        body: buildForm(CLIENT_BOUNDARY, [{ name: "model", value: c.alias }]),
+      });
+      expect(response.status).toBe(413);
+      const body = (await response.json()) as { error: { code?: string } };
+      expect(body.error.code).toBe("request_too_large");
+    }
+    expect(upstreams.get("alpha")?.received).toHaveLength(0);
+  });
+
+  test("malformed multipart answers the 400 envelope — no upstream contact", async () => {
+    const { logger } = fakeLogger();
+    const { app, upstreams } = await gateway([{ id: "alpha" }], logger, {}, [
+      aliasTo("hear", "alpha", "whisper-1"),
+    ]);
+    const path = "/llm/v1/audio/transcriptions";
+    const cases: Array<{ name: string; init: RequestInit }> = [
+      {
+        name: "no multipart content-type",
+        init: { method: "POST", headers: { "content-type": "application/json" }, body: buildForm(CLIENT_BOUNDARY, [{ name: "model", value: "hear" }]) },
+      },
+      {
+        name: "multipart content-type without a boundary",
+        init: {
+          method: "POST",
+          headers: { "content-type": "multipart/form-data" },
+          body: buildForm(CLIENT_BOUNDARY, [{ name: "model", value: "hear" }]),
+        },
+      },
+      {
+        name: "truncated form — the closing boundary is missing",
+        init: {
+          method: "POST",
+          headers: { "content-type": `multipart/form-data; boundary=${CLIENT_BOUNDARY}` },
+          body: Buffer.from(`--${CLIENT_BOUNDARY}\r\nContent-Disposition: form-data; name="model"\r\n\r\nhear\r\n`, "utf8"),
+        },
+      },
+      {
+        name: "no model part",
+        init: {
+          method: "POST",
+          headers: { "content-type": `multipart/form-data; boundary=${CLIENT_BOUNDARY}` },
+          body: buildForm(CLIENT_BOUNDARY, [{ name: "prompt", value: "no model here" }]),
+        },
+      },
+      {
+        name: "an empty model part",
+        init: {
+          method: "POST",
+          headers: { "content-type": `multipart/form-data; boundary=${CLIENT_BOUNDARY}` },
+          body: buildForm(CLIENT_BOUNDARY, [{ name: "model", value: "" }]),
+        },
+      },
+    ];
+    for (const { init } of cases) {
+      const response = await app.request(path, init);
+      expect(response.status).toBe(400);
+      const body = (await response.json()) as { error: { type: string; code?: string } };
+      expect(body.error.type).toBe("invalid_request_error");
+      expect(body.error.code).toBeUndefined();
+    }
+    expect(upstreams.get("alpha")?.received).toHaveLength(0);
+  });
+
+  test("failover rebuilds the form per attempt — each route sees its own model and a fresh boundary", async () => {
+    const { logger } = fakeLogger();
+    const respond: Responder = () => jsonResponse({ error: { message: "alpha is down" } }, 500);
+    const { app, upstreams } = await gateway(
+      [
+        { id: "alpha", respond },
+        { id: "bravo" },
+      ],
+      logger,
+      {},
+      [
+        {
+          alias: "hear",
+          routes: [
+            { upstream: "alpha", model: "whisper-alpha" },
+            { upstream: "bravo", model: "whisper-bravo" },
+          ],
+          balance: { strategy: "round-robin" },
+        },
+      ],
+    );
+
+    const response = await app.request("/llm/v1/audio/transcriptions", formRequest("hear"));
+    expect(response.status).toBe(200);
+    const alpha = upstreams.get("alpha")?.received[0];
+    const bravo = upstreams.get("bravo")?.received[0];
+    if (alpha === undefined || bravo === undefined) throw new Error("both failover routes must see the attempt");
+    const alphaForm = await receivedForm(alpha);
+    const bravoForm = await receivedForm(bravo);
+    // each attempt carries its own route's provider-native model
+    expect(partText(partNamed(alphaForm.parts, "model"))).toBe("whisper-alpha");
+    expect(partText(partNamed(bravoForm.parts, "model"))).toBe("whisper-bravo");
+    // the binary part is byte-identical on every attempt
+    expect(Buffer.from(partNamed(alphaForm.parts, "file").value).equals(Buffer.from(FILE_BYTES))).toBe(true);
+    expect(Buffer.from(partNamed(bravoForm.parts, "file").value).equals(Buffer.from(FILE_BYTES))).toBe(true);
+    // and each rebuild chose its own fresh gateway boundary — the client's
+    // boundary never crosses, and no two attempts share one
+    expect(alphaForm.boundary).not.toBe(CLIENT_BOUNDARY);
+    expect(bravoForm.boundary).not.toBe(CLIENT_BOUNDARY);
+    expect(alphaForm.boundary).not.toBe(bravoForm.boundary);
   });
 });
 
@@ -1054,7 +1665,7 @@ describe("docs namespace: GET /docs and GET /docs/openapi.json", () => {
   });
 
   /**
-   * The fourteen operation paths the artifact always describes — the document
+   * The twenty-five operation paths the artifact always describes — the document
    * is deployment-independent: the auth actions belong to the interface
    * whether or not a given deployment enables the session gate (`:id`/
    * `:alias`/`:name` render as `{id}`/`{alias}`/`{name}` in the OpenAPI
@@ -1062,8 +1673,19 @@ describe("docs namespace: GET /docs and GET /docs/openapi.json", () => {
    */
   const DESCRIBED_PATHS = [
     "/llm/v1/models",
+    "/llm/v1/models/{alias}",
     "/llm/v1/chat/completions",
     "/llm/v1/completions",
+    "/llm/v1/embeddings",
+    "/llm/v1/moderations",
+    "/llm/v1/images/generations",
+    "/llm/v1/audio/speech",
+    "/llm/v1/responses",
+    "/llm/v1/reasoning",
+    "/llm/v1/images/edits",
+    "/llm/v1/images/variations",
+    "/llm/v1/audio/transcriptions",
+    "/llm/v1/audio/translations",
     "/api/status",
     "/api/upstreams",
     "/api/upstreams/{id}",
@@ -1105,7 +1727,7 @@ describe("docs namespace: GET /docs and GET /docs/openapi.json", () => {
     };
     expect(document.openapi).toMatch(/^3\./);
     expect(document.info.title).toBe("llm-gateway");
-    // The artifact describes the full interface — all twenty-three operations,
+    // The artifact describes the full interface — all twenty-four operations,
     // independent of this deployment's auth block: a static document is
     // deployment-independent, and the auth actions' own descriptions state
     // the auth.enabled condition.

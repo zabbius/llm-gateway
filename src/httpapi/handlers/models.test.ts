@@ -15,7 +15,7 @@ import { UpstreamRegistry } from "../../upstreams/registry.ts";
 import { type GatewayEnv, type RoutingTable, createRoutingTable } from "../../gateway/router.ts";
 import { MetadataStore } from "../../gateway/metastore.ts";
 import type { ModelConfig, ModelRouteConfig } from "../../config/schema.ts";
-import { handleModels, PROCESS_STARTED_AT } from "./models.ts";
+import { handleModelEntry, handleModels, PROCESS_STARTED_AT } from "./models.ts";
 
 /** Minimal capturing stand-in for the injected pino logger. */
 function fakeLogger(): pino.Logger {
@@ -254,6 +254,148 @@ describe("handleModels — alias metadata projection", () => {
     expect(store.set("up", [aggregatorEntry("m1", 32768, 8192)])).toBe(true);
     const after = await catalog(app);
     expect(after.data[0]?.limit).toEqual({ context: 32768, output: 8192 });
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* single-entry retrieval — GET /llm/v1/models/:alias                  */
+/* ------------------------------------------------------------------ */
+
+/**
+ * A routing table knowing a fixed alias → routes map: `aliases()` for the
+ * list handler, `routes()` — the existence lookup — for the single-entry
+ * handler (the null case is the 404 decision).
+ */
+function tableWithAliases(map: Record<string, ModelRouteConfig[]>): RoutingTable {
+  const aliases = Object.keys(map);
+  return {
+    aliases: () => aliases,
+    routes: (alias: string) => map[alias] ?? null,
+  } as unknown as RoutingTable;
+}
+
+/** Mount both catalog routes on one app; `client` (when set) stands in for the ADR-007 gate's context value. */
+function catalogApp(
+  map: Record<string, ModelRouteConfig[]>,
+  models: ModelConfig[],
+  store: MetadataStore | undefined,
+  client?: { name: string; allowedModels: string[] },
+): Hono<GatewayEnv> {
+  const app = new Hono<GatewayEnv>();
+  if (client !== undefined) {
+    app.use("*", async (c, next) => {
+      c.set("client", { name: client.name, allowedModels: client.allowedModels });
+      await next();
+    });
+  }
+  const source = store === undefined ? undefined : { models, store };
+  app.get("/llm/v1/models", handleModels(tableWithAliases(map), fakeLogger(), source));
+  app.get("/llm/v1/models/:alias", handleModelEntry(tableWithAliases(map), fakeLogger(), source));
+  return app;
+}
+
+describe("handleModelEntry — single alias retrieval", () => {
+  test("the entry equals the list item byte-for-byte, metadata projection included", async () => {
+    const store = new MetadataStore();
+    store.set("up", [aggregatorEntry("m1", 8192, 2048, { attachment: true, reasoning: false, temperature: true, toolCall: true })]);
+    const models = [modelsEntry("fast", "up", "m1")];
+    const app = catalogApp({ fast: models[0]!.routes }, models, store);
+
+    const listRaw = await (await app.request("/llm/v1/models")).text();
+    const entryResponse = await app.request("/llm/v1/models/fast");
+    expect(entryResponse.status).toBe(200);
+    expect(entryResponse.headers.get("content-type")).toContain("application/json");
+    const entryRaw = await entryResponse.text();
+
+    // byte-for-byte: the served entry appears verbatim inside the list body
+    expect(listRaw).toContain(entryRaw);
+    // and parses to exactly the matching list item
+    const list = JSON.parse(listRaw) as { data: CatalogEntry[] };
+    expect(JSON.parse(entryRaw)).toEqual(list.data[0]);
+    expect(list.data[0]?.limit).toEqual({ context: 8192, output: 2048 });
+  });
+
+  test("no metadata anywhere: the bare four-key OpenAI entry, byte-for-byte equal to the list item", async () => {
+    const models = [modelsEntry("fast", "up", "m1")];
+    const app = catalogApp({ fast: models[0]!.routes }, models, undefined);
+
+    const listRaw = await (await app.request("/llm/v1/models")).text();
+    const entryRaw = await (await app.request("/llm/v1/models/fast")).text();
+    expect(entryRaw).toBe(
+      `{"id":"fast","object":"model","created":${PROCESS_STARTED_AT},"owned_by":"llm-gateway"}`,
+    );
+    expect(listRaw).toContain(entryRaw);
+  });
+
+  test("projection presence rules mirror the list: known context adds limit only; the strict-AND gate stays shut", async () => {
+    const store = new MetadataStore();
+    store.set("up", [aggregatorEntry("m1", 8192, 0)]); // limit only — no four-flag declaration
+    const models = [modelsEntry("fast", "up", "m1")];
+    const app = catalogApp({ fast: models[0]!.routes }, models, store);
+
+    const parsed = JSON.parse(await (await app.request("/llm/v1/models/fast")).text()) as CatalogEntry;
+    expect(parsed.limit).toEqual({ context: 8192, output: 0 });
+    expect(parsed.capabilities).toBeUndefined();
+    expect(parsed.modalities).toBeUndefined();
+    expect(Object.keys(parsed)).toEqual(["id", "object", "created", "owned_by", "limit"]);
+  });
+
+  test("unknown alias → 404 model_not_found envelope", async () => {
+    const models = [modelsEntry("fast", "up", "m1")];
+    const app = catalogApp({ fast: models[0]!.routes }, models, undefined);
+
+    const response = await app.request("/llm/v1/models/nope");
+    expect(response.status).toBe(404);
+    expect(response.headers.get("content-type")).toContain("application/json");
+    expect(await response.json()).toEqual({
+      error: {
+        message: "The model 'nope' does not exist",
+        type: "invalid_request_error",
+        param: "model",
+        code: "model_not_found",
+      },
+    });
+  });
+
+  test("ACL-denied alias → 403; an unknown alias under the same client stays 404 — existence ≠ permission", async () => {
+    const models = [modelsEntry("fast", "up", "m1")];
+    const app = catalogApp({ fast: models[0]!.routes }, models, undefined, {
+      name: "one",
+      allowedModels: ["other"],
+    });
+
+    // configured but outside clients[].models → 403, param "model", no code
+    const denied = await app.request("/llm/v1/models/fast");
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toEqual({
+      error: {
+        message: "You are not allowed to use the model 'fast'",
+        type: "invalid_request_error",
+        param: "model",
+      },
+    });
+
+    // not configured at all → 404 even for a client that may use nothing:
+    // the 404 decision precedes the ACL (the dispatch's order, ADR-008)
+    const unknown = await app.request("/llm/v1/models/ghost");
+    expect(unknown.status).toBe(404);
+    const body = (await unknown.json()) as { error: { code?: string } };
+    expect(body.error.code).toBe("model_not_found");
+  });
+
+  test("client scoping: an alias in the client's ACL answers 200 like the ungated surface does", async () => {
+    const models = [modelsEntry("fast", "up", "m1"), modelsEntry("slow", "up", "m2")];
+    const app = catalogApp(
+      { fast: models[0]!.routes, slow: models[1]!.routes },
+      models,
+      undefined,
+      { name: "one", allowedModels: ["fast"] },
+    );
+
+    const response = await app.request("/llm/v1/models/fast");
+    expect(response.status).toBe(200);
+    const parsed = JSON.parse(await response.text()) as CatalogEntry;
+    expect(parsed).toEqual({ id: "fast", object: "model", created: PROCESS_STARTED_AT, owned_by: "llm-gateway" });
   });
 });
 

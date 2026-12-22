@@ -10,6 +10,14 @@
  * routing table: no upstream is contacted, so the endpoint cannot degrade —
  * it either lists config or the config was empty.
  *
+ * `GET /llm/v1/models/:alias` (`handleModelEntry` below) is the single-entry
+ * retrieval of exactly that catalog: one alias resolves to the same entry the
+ * list serves — byte-for-byte, metadata projection included. Existence and
+ * permission are separate answers (ADR-008, the dispatch's order): an alias
+ * the table does not know is `404 model_not_found`; a configured alias the
+ * authenticated client may not address is `403` (`modelForbiddenResponse`) —
+ * both before any upstream contact, like every catalog answer here.
+ *
  * Alias metadata (specs/domains/routing.md "Alias metadata"): when a
  * metadata store is wired in, the handler folds its *current* slice into the
  * entries on every request — `buildAliasMetadata` over the config `models`
@@ -32,10 +40,11 @@
 import type pino from "pino";
 import type { Handler } from "hono";
 import type { ModelEntry, ModelList } from "../../types.ts";
-import { type GatewayEnv, type RoutingTable } from "../../gateway/router.ts";
+import { type GatewayEnv, type RoutingTable, clientMayUse } from "../../gateway/router.ts";
 import { buildAliasMetadata, type AliasMetadata } from "../../gateway/aliasmeta.ts";
 import type { MetadataStore } from "../../gateway/metastore.ts";
 import type { ModelConfig } from "../../config/schema.ts";
+import { modelForbiddenResponse, modelNotFoundResponse } from "../errors.ts";
 
 /** The process start epoch (seconds) — `created` on every listed entry (P1). */
 export const PROCESS_STARTED_AT = Math.floor(Date.now() / 1000);
@@ -71,29 +80,9 @@ export function handleModels(
     const client = c.get("client");
     const aliases = client === undefined ? table.aliases() : table.aliases().filter((alias) => client.allowedModels.includes(alias));
 
-    // The alias metadata is rebuilt from the store's current slice on every
-    // request — a successful discovery strengthens it, a failed one leaves it
-    // untouched (retain-last-good). Pure fold: no upstream contact. The
-    // models block may be a provider (runtime CRUD deployments resolve it
-    // per request) or the startup snapshot (plain array deployments).
-    const aliasMeta =
-      metadata === undefined
-        ? undefined
-        : buildAliasMetadata(
-            typeof metadata.models === "function" ? metadata.models() : metadata.models,
-            metadata.store,
-          );
+    const aliasMeta = currentAliasMetadata(metadata);
 
-    const data: ModelEntry[] = aliases.map((alias) => {
-      const entry: ModelEntry = {
-        id: alias,
-        object: "model",
-        created: PROCESS_STARTED_AT,
-        owned_by: OWNED_BY,
-      };
-      applyAliasMetadata(entry, aliasMeta?.get(alias));
-      return entry;
-    });
+    const data: ModelEntry[] = aliases.map((alias) => catalogEntry(alias, aliasMeta?.get(alias)));
 
     log.debug(
       { count: data.length, client: client?.name },
@@ -106,6 +95,82 @@ export function handleModels(
       headers: { "content-type": "application/json" },
     });
   };
+}
+
+/**
+ * `GET /llm/v1/models/:alias` — single-entry retrieval from the same catalog
+ * (specs/contracts/client-gateway.md, Model id scheme): the answer is the
+ * exact list item for the alias — `catalogEntry`, metadata projection
+ * included — serialized on its own, byte-for-byte. Two gateway-side answers
+ * precede it, in the dispatch's order (ADR-008):
+ *
+ *   - `table.routes(alias) === null` → `404 model_not_found` — the alias is
+ *     not configured (or, defensively, none of its routes' upstreams exist;
+ *     the config loader rejects broken cross-references at startup, so the
+ *     lookup never diverges from the list);
+ *   - `clientMayUse(client, alias) === false` → `403` — the alias is
+ *     configured but outside the authenticated client's `clients[].models`:
+ *     existence and permission are different answers, so an unknown alias
+ *     never masquerades as a forbidden one.
+ *
+ * Entirely in-memory — the routing table plus the metadata store's current
+ * slice — so an unknown or forbidden alias costs no upstream contact either.
+ */
+export function handleModelEntry(
+  table: RoutingTable,
+  logger: pino.Logger,
+  metadata?: ModelsMetadataSource,
+): Handler<GatewayEnv> {
+  const log = logger.child({ component: "router" });
+
+  return async (c) => {
+    // `?? ""`: Hono's conservative typing — a matched route always carries the
+    // segment, and an empty alias fails the exact table lookup into the 404 path.
+    const alias = c.req.param("alias") ?? "";
+
+    if (table.routes(alias) === null) {
+      return modelNotFoundResponse(alias);
+    }
+    if (!clientMayUse(c.get("client"), alias)) {
+      return modelForbiddenResponse(alias);
+    }
+
+    const entry = catalogEntry(alias, currentAliasMetadata(metadata)?.get(alias));
+    log.debug({ alias, client: c.get("client")?.name }, "alias catalog entry served");
+    return new Response(JSON.stringify(entry), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  };
+}
+
+/**
+ * The alias metadata rebuilt from the store's current slice — shared by the
+ * list and single-entry handlers so both project identically. Pure fold: no
+ * upstream contact. The models block may be a provider (runtime CRUD
+ * deployments resolve it per request, ADR-013) or the startup snapshot
+ * (plain array deployments). Undefined (no store wired) → the handlers
+ * behave exactly as before metadata existed.
+ */
+function currentAliasMetadata(metadata?: ModelsMetadataSource): ReadonlyMap<string, AliasMetadata> | undefined {
+  return metadata === undefined
+    ? undefined
+    : buildAliasMetadata(
+        typeof metadata.models === "function" ? metadata.models() : metadata.models,
+        metadata.store,
+      );
+}
+
+/** One catalog entry: the four base OpenAI keys plus the metadata projection. */
+function catalogEntry(alias: string, meta: AliasMetadata | undefined): ModelEntry {
+  const entry: ModelEntry = {
+    id: alias,
+    object: "model",
+    created: PROCESS_STARTED_AT,
+    owned_by: OWNED_BY,
+  };
+  applyAliasMetadata(entry, meta);
+  return entry;
 }
 
 /**

@@ -108,7 +108,11 @@ export function StatusSection(): ReactNode {
                   </td>
                   <td>{upstream.reason ?? "—"}</td>
                   <td>
-                    <code>{upstream.baseUrl}</code>
+                    {/* The redacted view read per type descriptor (ADR-018):
+                        `baseUrl` is the openai-compatible grammar's field —
+                        a type whose descriptor declares none (the stub)
+                        renders the dash, not a fabricated value. */}
+                    <code>{String((upstream as unknown as Record<string, unknown>).baseUrl ?? "—")}</code>
                   </td>
                 </tr>
               ))}

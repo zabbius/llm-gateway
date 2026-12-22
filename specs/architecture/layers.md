@@ -15,14 +15,14 @@ Stack on MVP: TypeScript on Bun, Hono as the HTTP framework, JSON configuration.
 | gateway router | `src/gateway/router.ts` | alias-table routing ([ADR-008](../decisions/alias-table-routing.md)): resolves a model alias to the entry's usable routes, balance- and health-selected through the route balancer; a null resolution leaves the 404 decision to the HTTP layer |
 | route balancer | `src/gateway/balancer.ts` | per-alias route selection (round-robin / weighted round-robin) and in-memory per-route health with failover ([load-balancing.md](../domains/load-balancing.md)); wrapped by the routing table, never contacts an upstream itself |
 | upstream registry | `upstreams/registry.ts` | holds upstream instances keyed by upstream id; exact-match lookup; populated at startup, written by the management CRUD's hot-apply, disposed at shutdown |
-| upstreams | `upstreams/*` (`src/upstreams/*` = re-export shims) | speak one provider dialect each; the openai-compatible upstream is a pure pass-through proxy |
+| upstreams | `upstreams/*` (`src/upstreams/*` = re-export shims) | speak one provider dialect each; the openai-compatible upstream is a pure pass-through proxy, the submodule-mounted opencode-free upstream lists the opencode.ai free catalog and relays the free-tier chat wire contract (CLI-profile headers, slim-tools body, session pool) through its optional configured proxy (ADR-015) |
 
 Cross-cutting modules importable by every layer:
 
 - shared protocol types: `src/types.ts`
 - leveled logging (trace/debug/info/warning/error/none, stderr): `src/logging/logger.ts`
 
-The upstreams domain lives at the repo root: `upstreams/` holds the shared modules (`upstream.ts`, `registry.ts`, `proxy.ts`, `tls-pinning.ts`, `socks-bridge.ts`) with their tests, the mock doubles (`upstreams/testing/`), and the TLS fixtures (`upstreams/fixtures/`). The rest of `src` reaches the shared modules through the `src/upstreams/` shim layer — one 1:1 re-export per module (`export * from "../../upstreams/<module>.ts"`; `testing/` mirrors the same way). Typed upstream modules live in per-type subfolders of the same home (MVP: `upstreams/openai-compatible/` — `index.ts` the implementation plus the `{ type, descriptor, factory }` module constant, `config.ts` the type's config grammar, `ui.ts` the management-UI descriptor, ADR-018) and are imported by bundle path directly (`../upstreams/openai-compatible/index.ts`); the src-side shims stay the stable address an external submodule mounts against (mount → shim → register). A type folder imports its grammar helpers (validators, normalizers, the mask literal, the value quoter) from `src/config/schema.ts` — the one downward edge ADR-018 allows the domain home, so the grammar lives with the implementation that reads it and cannot drift from the engine.
+The upstreams domain lives at the repo root: `upstreams/` holds the shared modules (`upstream.ts`, `registry.ts`, `proxy.ts`, `tls-pinning.ts`, `socks-bridge.ts`) with their tests, the mock doubles (`upstreams/testing/`), and the TLS fixtures (`upstreams/fixtures/`). The rest of `src` reaches the shared modules through the `src/upstreams/` shim layer — one 1:1 re-export per module (`export * from "../../upstreams/<module>.ts"`; `testing/` mirrors the same way). Typed upstream modules live in per-type subfolders of the same home (MVP: `upstreams/openai-compatible/` — `index.ts` the implementation plus the `{ type, descriptor, factory }` module constant, `config.ts` the type's config grammar, `ui.ts` the management-UI descriptor, ADR-018) and are imported by bundle path directly (`../upstreams/openai-compatible/index.ts`); the src-side shims stay the stable address an external submodule mounts against (mount → shim → register). The `opencode-free` folder is that path in action — a git submodule under `upstreams/opencode-free/` (`ssh://ssh.sourcecraft.dev/zabbius/llm-gateway-opencode-free.git`), integrated through one bundle entry in the entry point. A type folder imports its grammar helpers (validators, normalizers, the mask literal, the value quoter) from `src/config/schema.ts` — the one downward edge ADR-018 allows the domain home, so the grammar lives with the implementation that reads it and cannot drift from the engine.
 
 ## Dependency Diagram
 
@@ -67,7 +67,7 @@ The upstreams domain lives at the repo root: `upstreams/` holds the shared modul
 | upstreams: upstreams/*                                             |
 | (src/upstreams/* = 1:1 re-export shims into src)                   |
 | one provider dialect per upstream                                  |
-| MVP: openai-compatible/ (index + config + ui bundle, ADR-018)      |
+| shipped: openai-compatible/ + submodule opencode-free/ (ADR-018)   |
 +--------------------------------------------------------------------+
 ```
 

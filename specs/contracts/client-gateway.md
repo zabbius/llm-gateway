@@ -9,10 +9,21 @@ External clients depend only on the gateway's OpenAI-compatible HTTP surface, mo
 | Interface | Package | Consumed By | Purpose |
 | --------- | ------- | ----------- | ------- |
 | `GET /llm/v1/models` (HTTP) | `src/httpapi/handlers/models.ts` | OpenAI-protocol clients | The gateway's alias catalog ([ADR-008](../decisions/alias-table-routing.md)): one entry per configured alias the caller may address, `owned_by` "llm-gateway" — no upstream is contacted; entries may carry the alias's aggregated metadata (`limit` / `capabilities` / `modalities`, [routing.md](../domains/routing.md)) |
+| `GET /llm/v1/models/:alias` (HTTP) | `src/httpapi/handlers/models.ts` | OpenAI-protocol clients | Single-entry retrieval from that catalog: the exact list item for the alias — byte-for-byte, projection rules identical — with an unknown alias answered `404` `model_not_found` and an ACL-denied alias `403` (existence ≠ permission), both before any upstream contact |
 | `POST /llm/v1/chat/completions` (HTTP) | `src/httpapi/handlers/completions.ts` | OpenAI-protocol clients | Chat completions; JSON body, or SSE stream when `"stream": true` |
 | `POST /llm/v1/completions` (HTTP) | `src/httpapi/handlers/completions.ts` | OpenAI-protocol clients | Legacy completions; same body/stream rules as chat completions |
+| `POST /llm/v1/embeddings` (HTTP) | `src/httpapi/handlers/completions.ts` | OpenAI-protocol clients | Embeddings (ADR-019); the same shared dispatch as the completions with the table's `embeddings` upstream path; JSON body relayed |
+| `POST /llm/v1/moderations` (HTTP) | `src/httpapi/handlers/completions.ts` | OpenAI-protocol clients | Moderations (ADR-019); `model` required on the gateway even where the upstream API defaults it — the alias must be resolvable |
+| `POST /llm/v1/images/generations` (HTTP) | `src/httpapi/handlers/completions.ts` | OpenAI-protocol clients | Image generation (ADR-019, JSON method); the multipart `images/edits` / `images/variations` below share the same dispatch with a rewritten form |
+| `POST /llm/v1/images/edits` (HTTP) | `src/httpapi/handlers/completions.ts` | OpenAI-protocol clients | Image edits (ADR-019 D6): `multipart/form-data` buffered whole under the cap, the `model` part resolved and rewritten per attempt, every other part relayed byte-for-byte at a fresh gateway boundary |
+| `POST /llm/v1/images/variations` (HTTP) | `src/httpapi/handlers/completions.ts` | OpenAI-protocol clients | Image variations (ADR-019 D6): same multipart rules as `images/edits` |
+| `POST /llm/v1/audio/speech` (HTTP) | `src/httpapi/handlers/completions.ts` | OpenAI-protocol clients | Speech (ADR-019, JSON method): the upstream's audio bytes relayed unchanged |
+| `POST /llm/v1/audio/transcriptions` (HTTP) | `src/httpapi/handlers/completions.ts` | OpenAI-protocol clients | Transcriptions (ADR-019 D6): `multipart/form-data` buffered whole under the cap, the `model` part resolved and rewritten per attempt, the audio bytes and every other part relayed byte-for-byte at a fresh gateway boundary |
+| `POST /llm/v1/audio/translations` (HTTP) | `src/httpapi/handlers/completions.ts` | OpenAI-protocol clients | Translations (ADR-019 D6): same multipart rules as `audio/transcriptions` |
+| `POST /llm/v1/responses` (HTTP) | `src/httpapi/handlers/completions.ts` | OpenAI-protocol clients | Responses (ADR-019); JSON body, or SSE stream when `"stream": true` — relayed exactly as the upstream emits it |
+| `POST /llm/v1/reasoning` (HTTP) | `src/httpapi/handlers/completions.ts` | OpenAI-protocol clients | Reasoning (ADR-019, JSON method); same body/stream rules as responses — JSON body, or SSE stream when `"stream": true`, relayed exactly as the upstream emits it; provider-dependent, so an upstream lacking the method answers its own verdict (a translating upstream's `501` `not_implemented` envelope, relayed) |
 | OpenAI error envelope (JSON schema) | `src/httpapi/errors.ts` | OpenAI-protocol clients | Single error shape for every gateway-generated failure (unknown or forbidden model, upstream unreachable, missing/invalid client API key) |
-| `handleModels` / `handleChatCompletions` / `handleCompletions` (route handlers) | `src/httpapi/handlers/` | HTTP router (internal) | Parse and validate the OpenAI request, resolve `model` against the routing table, enforce the per-client alias ACL, map errors per Error Propagation |
+| `handleModels` / `handleModelEntry` / `handleChatCompletions` / `handleCompletions` / `handleModelScopedJsonMethod` / `handleModelScopedMultipartMethod` (route handlers) | `src/httpapi/handlers/` | HTTP router (internal) | Parse and validate the OpenAI request, resolve `model` against the routing table, enforce the per-client alias ACL, map errors per Error Propagation; every model-scoped method of the canonical table (ADR-019) dispatches through one shared path — the forwarded upstream `path` and the body kind come from the canonical table (`upstreams/methods.ts`), JSON bodies re-serialize per attempt, multipart forms rewrite the `model` part and rebuild per attempt (`src/httpapi/body.ts`) |
 
 ### Authentication (Bearer API key)
 
@@ -45,23 +56,24 @@ The model id on this boundary is a configured **alias** — a `models[].alias` v
 ```
 
 - The alias-metadata projection rules: `limit` (`{ context, output }`) appears only when the alias's aggregated context window is known — `context` is positive, `output` is `0` when the output limit is not declared (the wire contract's "0 == undeclared"); `capabilities` (`tools.supported`, `reasoning.supported`, `temperature`) appears together with `modalities` (`input`: `["text"]`, plus `"image/png"` when image input is declared) and only when every route of the alias made the full four-flag capability declaration — the strict AND, so an all-false block is authoritative when every route declared false. An alias with no known metadata serializes exactly the four base keys — unknown never serializes as a fabricated `0` or `false`. The projection is folded from in-memory state (the entry-point-seeded metadata store's current slice) on every request: no upstream is contacted, a successful discovery is visible on the next request, and a failed one changes nothing (retain-last-good).
+- `GET /llm/v1/models/:alias` retrieves one entry of that catalog: the alias resolves against the routing table (exact match) and the answer is the same entry the list serves for it — byte-for-byte, projection rules identical. Two gateway answers precede it, in the dispatch's order: an alias the table does not know is `404` `model_not_found`; a configured alias outside the authenticated client's `clients[].models` is `403` (`param: "model"`, no code) — existence and permission are different answers ([ADR-008](../decisions/alias-table-routing.md)), so an unknown alias never masquerades as a forbidden one. Like the list, the entry is served entirely from the routing table's current build plus the metadata fold — no upstream contact for any outcome, including the failures.
 
 ### Session affinity (X-Session-Id)
 
-A completion request may carry a session-affinity key ([ADR-009](../decisions/session-affinity.md)): the `X-Session-Id` request header when present and non-empty, else the OpenAI `user` body field when a non-empty string, else no key — keyless requests are served by the pure balancer choice. A keyed request is served, best-effort, by the route that served its earlier requests: every success re-binds the key, a pre-first-byte failure on the bound route releases it (the session migrates with failover and re-binds wherever it lands), and an unhealthy bound route is skipped for the request without dropping the binding. Bindings live in memory only, bounded (`AFFINITY_MAX_ENTRIES`, `src/gateway/balancer.ts`), and die on restart; a routing-table rebuild — a runtime models mutation hot-applied without a restart ([ADR-013](../decisions/runtime-management-crud.md) D9) — drops them together with the old build's route health, and keys re-bind wherever the next requests land — affinity is a routing optimization, never a guarantee: this contract adds only the recognized request header, with no response changes and no endpoint changes. The `X-Session-Id` header still crosses into the upstream layer best-effort (it is not in the drop list); the openai-compatible upstream's outbound whitelist relays only `Content-Type`/`Accept` to the provider, so it never reaches the provider.
+A dispatching request — any model-scoped method of the canonical table ([ADR-019](../decisions/full-openai-method-surface.md)) — may carry a session-affinity key ([ADR-009](../decisions/session-affinity.md)): the `X-Session-Id` request header when present and non-empty, else the OpenAI `user` body field (the JSON member, or the multipart form part of the same name) when a non-empty string, else no key — keyless requests are served by the pure balancer choice. A keyed request is served, best-effort, by the route that served its earlier requests: every success re-binds the key, a pre-first-byte failure on the bound route releases it (the session migrates with failover and re-binds wherever it lands), and an unhealthy bound route is skipped for the request without dropping the binding. Bindings live in memory only, bounded (`AFFINITY_MAX_ENTRIES`, `src/gateway/balancer.ts`), and die on restart; a routing-table rebuild — a runtime models mutation hot-applied without a restart ([ADR-013](../decisions/runtime-management-crud.md) D9) — drops them together with the old build's route health, and keys re-bind wherever the next requests land — affinity is a routing optimization, never a guarantee: this contract adds only the recognized request header, with no response changes and no endpoint changes. The `X-Session-Id` header still crosses into the upstream layer best-effort (it is not in the drop list); the openai-compatible upstream's outbound whitelist relays only `Content-Type`/`Accept` to the provider, so it never reaches the provider.
 
 ## Initialization
 
-At startup the gateway process reads the JSON config, constructs the upstreams and the upstream registry (see [gateway-upstream.md](gateway-upstream.md#initialization)), then binds the HTTP listener and routes `GET /llm/v1/models`, `POST /llm/v1/chat/completions`, and `POST /llm/v1/completions` to the handlers above — the `/api/*` management routes mount on the same app before static serving ([gateway-management.md](gateway-management.md)). Until the listener is bound, the endpoints do not exist (connection refused). Config errors (unknown upstream `type`, duplicate `id`) abort startup — a degraded gateway never listens (see [security-model.md](../architecture/security-model.md)).
+At startup the gateway process reads the JSON config, constructs the upstreams and the upstream registry (see [gateway-upstream.md](gateway-upstream.md#initialization)), then binds the HTTP listener and routes `GET /llm/v1/models`, `GET /llm/v1/models/:alias`, and the canonical method table's JSON surface ([ADR-019](../decisions/full-openai-method-surface.md)): `POST /llm/v1/chat/completions`, `POST /llm/v1/completions`, `POST /llm/v1/embeddings`, `POST /llm/v1/moderations`, `POST /llm/v1/images/generations`, `POST /llm/v1/audio/speech`, `POST /llm/v1/responses`, and `POST /llm/v1/reasoning` to the handlers above — the `/api/*` management routes mount on the same app before static serving ([gateway-management.md](gateway-management.md)). Until the listener is bound, the endpoints do not exist (connection refused). Config errors (unknown upstream `type`, duplicate `id`) abort startup — a degraded gateway never listens (see [security-model.md](../architecture/security-model.md)).
 
 ## Data Flow Across Boundary
 
-Direction: client → gateway (request), gateway → client (response or stream). Three flows:
+Direction: client → gateway (request), gateway → client (response or stream). Three flows; the first two are one shared dispatch behind every model-scoped method of the canonical method table ([ADR-019](../decisions/full-openai-method-surface.md)) — the JSON methods completions, embeddings, moderations, images/generations, audio/speech, responses, reasoning and the multipart methods images/edits, images/variations, audio/transcriptions, audio/translations — the flows differ per method only in the client path, the forwarded upstream path and the body kind (`upstreams/methods.ts`), never in the resolution, ACL, failover or relay rules:
 
-Non-streaming completion:
+Non-streaming completion (any of the table's JSON methods):
 
 ```
-client ── POST /llm/v1/chat/completions {"model": "gpt-4o-fast", ...} ──▶ gateway
+client ── POST /llm/v1/<method> {"model": "gpt-4o-fast", ...} ──▶ gateway
 gateway   resolve alias → balance-selected route (upstream, upstreamModel);
           enforce the per-client alias ACL
 gateway   body.model := route's provider-native model
@@ -70,13 +82,30 @@ gateway ◀─ upstream response ── upstream ◀─ provider
 client ◀─ 200, upstream body byte-for-byte ── gateway
 ```
 
-Streaming completion (`"stream": true`):
+Streaming completion (`"stream": true` — chat/completions, completions, responses, reasoning):
 
 ```
 client ── POST ... {"stream": true} ──▶ gateway
 gateway ── forward ──▶ upstream ──▶ provider
 client ◀─ 200, Content-Type: text/event-stream ── gateway
 client ◀─ SSE bytes forwarded verbatim, incl. `data: [DONE]` ── gateway
+```
+
+Multipart form (ADR-019 D6 — images/edits, images/variations, audio/transcriptions, audio/translations):
+
+```
+client ── POST /llm/v1/<method> multipart/form-data {"model" part, file parts, ...} ──▶ gateway
+gateway   buffer whole under the cap (413 before any upstream contact), parse
+          the form at its declared boundary, resolve the `model` part's alias;
+          enforce the per-client alias ACL
+gateway   per attempt: the `model` part := the route's provider-native model,
+          the form rebuilt at a fresh gateway boundary (the relayed
+          `Content-Type` rewritten to match) — every other part's bytes
+          preserved exactly as received; binary payloads never parsed,
+          transformed, retained beyond the buffered request, or logged
+gateway ── forward ──▶ upstream ──▶ provider      (see gateway-upstream.md)
+gateway ◀─ upstream response ── upstream ◀─ provider
+client ◀─ 200, upstream body byte-for-byte ── gateway
 ```
 
 Model listing:
@@ -90,14 +119,26 @@ gateway   the gateway's alias catalog, filtered to the caller's aliases
 client ◀─ 200, { object: "list", data: [...entries...] } ── gateway
 ```
 
+Single-entry retrieval:
+
+```
+client ── GET /llm/v1/models/:alias ──▶ gateway
+gateway   exact alias resolution against the routing table (404
+          model_not_found when unknown) → ACL check (403 when the
+          authenticated client may not address it) → the catalog entry
+          for the alias — the exact list item, projection included;
+          every outcome served from memory, no upstream contact
+client ◀─ 200, { id, object: "model", created, owned_by, ... } ── gateway
+```
+
 Rules that hold for every flow:
 
 - Response bodies are forwarded unchanged. The MVP does not rewrite the response `model` field back into the alias — re-aliasing response payloads is a deliberate non-goal and a contract change if introduced.
-- Streaming is a pure pass-through: the gateway does not parse or re-serialize SSE events, flushes every upstream chunk immediately (no whole-stream buffering), and aborts the upstream request when the client disconnects. See [openai-compatible.md](../domains/upstreams/openai-compatible.md).
+- Streaming is a pure pass-through: the gateway does not parse or re-serialize SSE events, never injects `stream: false` into a non-streaming body, and never converts between stream and non-stream — which of the surface's methods stream is the OpenAI protocol's own fact (ADR-019 D5); every upstream chunk is flushed immediately (no whole-stream buffering), and the upstream request is aborted when the client disconnects. See [openai-compatible.md](../domains/upstreams/openai-compatible.md).
 - Only `Content-Type` and `Accept` carry a contract across this boundary and are the only client headers the openai-compatible upstream relays to the provider; the other client headers (minus the drop list — the client `Authorization` and the hop-by-hop headers `Connection`, `Transfer-Encoding`, …) are handed to the upstream layer best-effort and dropped by its whitelist. The `X-Session-Id` header is additionally read at the edge for session affinity ([ADR-009](../decisions/session-affinity.md), Session affinity below) and handed on the same best-effort terms. The client's `Authorization` header is not part of this boundary — it is dropped at the edge (next bullet).
 - Authorization policy: when the `clients` block is configured, the client authenticates with `Authorization: Bearer <apiKey>` at the gateway edge ([ADR-007](../decisions/gateway-auth.md), Authentication above); the gate consumes that header, and it is never forwarded upstream. Without a `clients` block the header is simply dropped at the edge as before. In both modes the upstream authenticates with `Authorization: Bearer <apiKey>` taken from its own upstream config (see [gateway-upstream.md](gateway-upstream.md)) — client-supplied credentials never travel upstream.
-- `GET /llm/v1/models` is answered entirely from the routing table's current build plus the in-memory alias-metadata fold (`buildAliasMetadata` over the metadata store's current slice, against the store's current `models` block): no upstream is contacted, so the endpoint cannot degrade — it lists config or the config was empty. With a clients block the list is scoped to the authenticated client's aliases ([ADR-008](../decisions/alias-table-routing.md)), and a runtime models mutation ([ADR-013](../decisions/runtime-management-crud.md)) is visible here on the next request without a restart.
-- Request bodies are read under a hard size cap: the dispatch buffers the JSON to read `model`, so a body beyond the cap (`server.maxRequestBodyBytes` — default 4 MiB, `src/config/schema.ts`; enforced by `readJsonBody`, `src/httpapi/body.ts`) is answered 413 before any upstream contact and never reaches an upstream.
+- `GET /llm/v1/models` — and its single-entry retrieval `GET /llm/v1/models/:alias` — is answered entirely from the routing table's current build plus the in-memory alias-metadata fold (`buildAliasMetadata` over the metadata store's current slice, against the store's current `models` block): no upstream is contacted, so the endpoints cannot degrade — they list config or the config was empty, and an unknown or ACL-denied alias costs no upstream contact either. With a clients block the list is scoped to the authenticated client's aliases ([ADR-008](../decisions/alias-table-routing.md)), and a runtime models mutation ([ADR-013](../decisions/runtime-management-crud.md)) is visible here on the next request without a restart.
+- Request bodies are read under a hard size cap: the dispatch buffers the body to read `model` — JSON via `readJsonBody`, multipart forms whole via `readMultipartBody` (both `src/httpapi/body.ts`) — so a body beyond the cap (`server.maxRequestBodyBytes` — default 4 MiB, `src/config/schema.ts`) is answered 413 before any upstream contact and never reaches an upstream. A multipart form that the boundary grammar cannot explain, or one without a usable `model` part, is answered 400 before any upstream contact; its file payloads are never decoded or logged, and the affinity fallback reads a `user` form part exactly like the JSON field (ADR-009).
 
 ## Error Propagation
 
@@ -120,7 +161,7 @@ Every gateway-generated error is returned as an OpenAI-compatible error envelope
 | `/llm/v1/*` with a configured `clients` block: Bearer key matches no configured client | 401 | `authentication_error` | `invalid_api_key` | gateway ([ADR-007](../decisions/gateway-auth.md)) |
 | `model` is a configured alias the authenticated client is not allowed to address | 403 | `invalid_request_error` | none (`param: "model"`) | gateway ([ADR-008](../decisions/alias-table-routing.md)) |
 | `model` is not a configured alias | 404 | `invalid_request_error` | `model_not_found` | gateway ([ADR-008](../decisions/alias-table-routing.md)) |
-| Malformed JSON body / body without `model` | 400 | `invalid_request_error` | provider-style message, no `code` | gateway |
+| Malformed JSON body / malformed multipart form / body without `model` | 400 | `invalid_request_error` | provider-style message, no `code` | gateway |
 | Request body over the gateway's configured size cap (`server.maxRequestBodyBytes` — default 4 MiB, validated in `src/config/schema.ts`, enforced in `src/httpapi/body.ts`) | 413 | `invalid_request_error` | `request_too_large` | gateway |
 | Management-surface CRUD delete whose target live configuration still references — an upstream named by a `models[].routes[]` entry, a model named by a client's alias ACL ([ADR-013](../decisions/runtime-management-crud.md) D6, no cascades) | 409 | `invalid_request_error` | `resource_in_use` | gateway ([gateway-management.md](gateway-management.md)) |
 | Known upstream, upstream returned 4xx/5xx | upstream status | upstream value (proxied) | upstream value (proxied) | provider |
@@ -144,7 +185,7 @@ Rules:
 Derived from the actual coupling of this boundary:
 
 1. **Model id scheme (aliases, [ADR-008](../decisions/alias-table-routing.md))** is coupled to the `models` config block, the per-client ACL (`clients[].models`), `GET /llm/v1/models`' catalog, model lookup in the router, and every doc/config example. Changing the alias grammar, the resolution semantics, or the ACL rule requires updating this contract, [gateway-upstream.md](gateway-upstream.md) (the model-rewrite rule), [routing.md](../domains/routing.md), and README/config examples. The scheme is effectively irreversible once clients persist aliases — changing it passes the ADR bar (see META.md Update Protocol) and rewrites [ADR-008](../decisions/alias-table-routing.md) in place first.
-2. **Endpoint set and paths (`/llm/v1/models`, `/llm/v1/chat/completions`, `/llm/v1/completions`)** — OpenAI clients hardcode protocol paths relative to a fixed baseURL, here `<host>/llm/v1`. The namespace split (LLM `/llm/v1/*`, management `/api/*`, SPA `/ui/*`) is fixed by [ADR-005](../decisions/gateway-surface-namespace.md), decided pre-release and cut in place: path edits are direct edits to the affected contracts (no aliases, no supersede chains), with the namespace decision itself recorded in the ADR. Adding, removing, or renaming endpoints — or moving the mount point post-release — passes the ADR bar and updates [data-flow.md](../architecture/data-flow.md) and this contract.
+2. **Endpoint set and paths (`/llm/v1/models`, `/llm/v1/models/:alias`, and the canonical method table's adopted surface — the JSON methods `chat/completions`, `completions`, `embeddings`, `moderations`, `images/generations`, `audio/speech`, `responses`, `reasoning` and the multipart methods `images/edits`, `images/variations`, `audio/transcriptions`, `audio/translations` — [ADR-019](../decisions/full-openai-method-surface.md))** — OpenAI clients hardcode protocol paths relative to a fixed baseURL, here `<host>/llm/v1`. The namespace split (LLM `/llm/v1/*`, management `/api/*`, SPA `/ui/*`) is fixed by [ADR-005](../decisions/gateway-surface-namespace.md), decided pre-release and cut in place: path edits are direct edits to the affected contracts (no aliases, no supersede chains), with the namespace decision itself recorded in the ADR. Adding, removing, or renaming endpoints — or moving the mount point post-release — passes the ADR bar and updates [data-flow.md](../architecture/data-flow.md) and this contract.
 3. **Error envelope fields (`error.message` / `error.type` / `error.param` / `error.code`) and the status mapping table** — clients parse them; any change breaks every client and must update `src/httpapi/errors.ts` and this contract together.
 4. **Authorization contract** (clients configured → Bearer required at the edge; the client `Authorization` never forwarded; upstream auth is the upstream's config `apiKey` — [ADR-007](../decisions/gateway-auth.md)) — changing the gate (scheme rules, 401 codes, the gating condition) or changing which credentials reach upstreams changes the security posture: update [security-model.md](../architecture/security-model.md) and [gateway-upstream.md](gateway-upstream.md) in the same change. The per-client alias ACL is enforced ([ADR-008](../decisions/alias-table-routing.md): 403 semantics, catalog scoping); relaxing or re-scoping it (e.g. requiring keys unconditionally, changing the 403 rule) is client-visible and passes the ADR bar first.
 5. **Streaming pass-through rule** (no parsing, no buffering, verbatim bytes, disconnect aborts upstream) — replacing it with parsed/re-serialized streaming changes latency and backpressure behavior; update [openai-compatible.md](../domains/upstreams/openai-compatible.md) and this contract together.

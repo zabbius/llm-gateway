@@ -14,10 +14,11 @@
  */
 
 import { openaiCompatibleUi } from "./openai-compatible.ts";
+import { opencodeFreeUi } from "./opencode-free.ts";
 import type { UpstreamUiColumn, UpstreamUiDescriptor } from "./openai-compatible.ts";
 
 /** The upstream implementation types the config grammar accepts today, in editor-select order. */
-export const UPSTREAM_TYPES = ["openai-compatible"] as const;
+export const UPSTREAM_TYPES = ["openai-compatible", "opencode-free"] as const;
 
 /** The registered type names as a union — the `type` discriminator's domain. */
 export type UpstreamType = (typeof UPSTREAM_TYPES)[number];
@@ -31,6 +32,7 @@ export interface UpstreamUiModule {
 /** The registry itself — kept in the same order as `UPSTREAM_TYPES`. */
 const UI_MODULES: readonly UpstreamUiModule[] = [
   { type: "openai-compatible", ui: openaiCompatibleUi },
+  { type: "opencode-free", ui: opencodeFreeUi },
 ];
 
 /** The registered descriptor of a config `type` value, or null for an unregistered one. */

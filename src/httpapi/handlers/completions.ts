@@ -1,19 +1,28 @@
 /**
- * Dispatch handlers for `POST /llm/v1/chat/completions` and `POST
- * /llm/v1/completions` (specs/domains/routing.md, ADR-008,
- * specs/domains/load-balancing.md): parse the OpenAI request, resolve
- * `body.model` as a configured alias against the routing table, enforce the
- * per-client alias ACL, then forward through the balance- and health-selected
- * route, rewriting `body.model` to the selected route's provider-native model
- * — the single body transformation routing makes (D3, unchanged principle) —
- * and relay the upstream's response unchanged (status, headers, body,
- * including SSE streams).
+ * Dispatch handlers for the model-scoped methods of the canonical OpenAI
+ * method table (`upstreams/methods.ts`, ADR-019) — today `POST
+ * /llm/v1/chat/completions`, `/llm/v1/completions`, `/llm/v1/embeddings`,
+ * `/llm/v1/moderations`, `/llm/v1/images/generations`, `/llm/v1/audio/speech`,
+ * `/llm/v1/responses`, `/llm/v1/reasoning`, `/llm/v1/images/edits`, `/llm/v1/images/variations`,
+ * `/llm/v1/audio/transcriptions` and `/llm/v1/audio/translations`
+ * (specs/domains/routing.md, ADR-008, specs/domains/load-balancing.md): parse
+ * the OpenAI request body, resolve its `model` field as a configured alias
+ * against the routing table, enforce the per-client alias ACL, then forward
+ * through the balance- and health-selected route, rewriting `model` to the
+ * selected route's provider-native model — the single body transformation
+ * routing makes (D3, unchanged principle) — and relay the upstream's response
+ * unchanged (status, headers, body, including SSE streams). Every method
+ * differs from every other only in the forwarded upstream `path` and the body
+ * kind, both from the canonical table itself: a JSON body is re-serialized
+ * with the rewritten `model`; a multipart form is buffered whole, its `model`
+ * part rewritten per attempt and the form rebuilt at a fresh gateway boundary
+ * with every other part preserved byte-for-byte (D6, `src/httpapi/body.ts`).
  *
  * Gateway-side failures are answered before any upstream contact:
- * unparseable JSON or a missing/empty `model` → 400 `invalid_request_error`
- * (no code); a body over the size cap → 413 `request_too_large`
- * (src/httpapi/body.ts); an alias that is not configured → 404
- * `model_not_found`; a configured alias the authenticated client is not
+ * an unparseable or wrong-kind body or a missing/empty `model` → 400
+ * `invalid_request_error` (no code); a body over the size cap → 413
+ * `request_too_large` (src/httpapi/body.ts); an alias that is not configured
+ * → 404 `model_not_found`; a configured alias the authenticated client is not
  * allowed to address → 403 (`modelForbiddenResponse`); an alias whose every
  * route is currently unhealthy → 503 (`serviceUnavailableResponse`,
  * specs/domains/load-balancing.md). Whether the upstream knows the route's
@@ -29,11 +38,11 @@
  * mapped by the app's error middleware (502 envelope).
  *
  * Session affinity (ADR-009): every attempt of a request carries the same
- * affinity key — `X-Session-Id` header, else the `user` body field — so a
- * keyed request lands on its bound route whenever that route is eligible; a
- * pre-first-byte failure there releases the binding and the request migrates
- * with failover, re-binding wherever it lands. Keyless requests are served by
- * the pure strategy choice.
+ * affinity key — `X-Session-Id` header, else the `user` body field or
+ * multipart form part — so a keyed request lands on its bound route whenever
+ * that route is eligible; a pre-first-byte failure there releases the binding
+ * and the request migrates with failover, re-binding wherever it lands.
+ * Keyless requests are served by the pure strategy choice.
  *
  * Header policy at this boundary (specs/contracts/client-gateway.md): the
  * client's `Authorization` is dropped at the edge and hop-by-hop headers are
@@ -44,6 +53,7 @@
 import type pino from "pino";
 import type { Context, Handler } from "hono";
 import type { ProxyRequest } from "../../upstreams/upstream.ts";
+import { findOpenAiMethod } from "../../../upstreams/methods.ts";
 import type { CompletionRequestBody } from "../../types.ts";
 import { type GatewayEnv, type RoutingTable, clientMayUse } from "../../gateway/router.ts";
 import { isPreFirstByteFailure } from "../../gateway/balancer.ts";
@@ -54,11 +64,45 @@ import {
   payloadTooLargeResponse,
   serviceUnavailableResponse,
 } from "../errors.ts";
-import { BodyLimitError, readJsonBody } from "../body.ts";
+import {
+  BodyLimitError,
+  type MultipartPart,
+  buildMultipartBody,
+  findPart,
+  newMultipartBoundary,
+  partText,
+  readJsonBody,
+  readMultipartBody,
+  setPartValue,
+} from "../body.ts";
 
-/** Upstream paths relative to baseUrl (specs/domains/routing.md endpoint map). */
-const CHAT_COMPLETIONS_PATH = "chat/completions";
-const COMPLETIONS_PATH = "completions";
+/**
+ * The canonical-table lookup behind every dispatch mount (ADR-019): the
+ * forwarded upstream `path` is the table's shared path, and only a
+ * model-scoped POST entry of the requested body kind dispatches here — the
+ * wrong-kind method and the deferred group-C paths route nowhere in this
+ * module. Anything else is a programming error at mount time, not a runtime
+ * answer.
+ */
+function tableMethod(upstreamPath: string, bodyKind: "json" | "multipart"): string {
+  const method = findOpenAiMethod(upstreamPath, "POST");
+  if (method === undefined || method.bodyKind !== bodyKind || !method.modelScoped) {
+    throw new Error(
+      `"${upstreamPath}" is not a model-scoped ${bodyKind} method of the canonical table (upstreams/methods.ts, ADR-019)`,
+    );
+  }
+  return method.path;
+}
+
+/** The JSON mount's table lookup — kept as the dispatch's named guard. */
+function jsonMethod(upstreamPath: string): string {
+  return tableMethod(upstreamPath, "json");
+}
+
+/** The multipart mount's table lookup (ADR-019 D6 methods). */
+function multipartMethod(upstreamPath: string): string {
+  return tableMethod(upstreamPath, "multipart");
+}
 
 /**
  * Client headers never handed to an upstream: the client credential (dropped
@@ -94,19 +138,113 @@ function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** A non-empty string, else undefined — the affinity key grammar for `user`. */
+function affinityUser(user: unknown): string | undefined {
+  return typeof user === "string" && user.length > 0 ? user : undefined;
+}
+
 /**
  * The session-affinity key (ADR-009): the `X-Session-Id` request header when
- * present and non-empty, else the OpenAI `user` body field when a non-empty
+ * present and non-empty, else the given `user` fallback (the OpenAI `user`
+ * JSON field, or the multipart form part of the same name) when a non-empty
  * string, else undefined — no key, no binding, and selection is the pure
  * balancer choice. Extracted once before the failover loop: every attempt of
  * one request carries the same key.
  */
-export function affinityKeyFor(headers: Headers, body: CompletionRequestBody): string | undefined {
+function affinityKeyFor(headers: Headers, user: unknown): string | undefined {
   const session = headers.get("x-session-id");
   if (session !== null && session.length > 0) return session;
-  const user = body.user;
-  if (typeof user === "string" && user.length > 0) return user;
-  return undefined;
+  return affinityUser(user);
+}
+
+/**
+ * One parsed, validated request body plus everything the shared dispatch
+ * loop needs from it: the alias to resolve, the ADR-009 affinity key, and
+ * the per-attempt upstream build — the rewritten body bytes plus the relay
+ * headers for that attempt (the JSON re-serialization, or the multipart
+ * rebuild with its rewritten boundary; ADR-019 D6). Built once per request;
+ * `attempt` runs once per failover attempt.
+ */
+interface RequestBodyPlan {
+  /** The client's alias — routing resolution and the per-client ACL read it. */
+  readonly alias: string;
+  /** The affinity key (ADR-009): X-Session-Id, else the body's user, else none. */
+  readonly affinityKey: string | undefined;
+  /** Build one attempt's body bytes and relay headers for the selected route. */
+  readonly attempt: (upstreamModel: string) => { body: Uint8Array; headers: Record<string, string> };
+}
+
+/**
+ * The JSON body plan: parse under the cap, validate the OpenAI object shape
+ * and its `model`, then re-serialize per attempt with the rewritten model —
+ * the only transformation routing makes (D3). Every other field is forwarded
+ * as received.
+ */
+async function jsonPlan(raw: Request, maxBodyBytes: number): Promise<RequestBodyPlan | Response> {
+  let parsed: unknown;
+  try {
+    parsed = await readJsonBody(raw, maxBodyBytes);
+  } catch (error) {
+    if (error instanceof BodyLimitError) return payloadTooLargeResponse();
+    return badRequestResponse("We could not parse the JSON body of your request.");
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return badRequestResponse("The request body must be a JSON object.");
+  }
+  const body = parsed as CompletionRequestBody;
+  if (typeof body.model !== "string" || body.model.length === 0) {
+    return badRequestResponse("you must provide a model parameter");
+  }
+  const headers = relayedRequestHeaders(raw.headers);
+  return {
+    alias: body.model,
+    affinityKey: affinityKeyFor(raw.headers, body.user),
+    attempt: (upstreamModel) => {
+      body.model = upstreamModel;
+      return { body: Buffer.from(JSON.stringify(body), "utf8"), headers };
+    },
+  };
+}
+
+/**
+ * The multipart body plan (ADR-019 D6): buffer the form under the cap, parse
+ * it at its declared boundary, and require a non-empty `model` form part —
+ * all before any upstream contact. Per attempt the `model` part is rewritten
+ * and the form is rebuilt at a fresh gateway boundary with every other part's
+ * bytes preserved verbatim; the relayed `Content-Type` is rewritten to the
+ * rebuilt boundary. The binary payloads are never decoded, transformed or
+ * logged.
+ */
+async function multipartPlan(raw: Request, maxBodyBytes: number): Promise<RequestBodyPlan | Response> {
+  let parts: MultipartPart[];
+  try {
+    parts = await readMultipartBody(raw, maxBodyBytes);
+  } catch (error) {
+    if (error instanceof BodyLimitError) return payloadTooLargeResponse();
+    return badRequestResponse("We could not parse the multipart body of your request.");
+  }
+  const modelPart = findPart(parts, "model");
+  if (modelPart === undefined) {
+    return badRequestResponse("you must provide a model parameter");
+  }
+  const alias = partText(modelPart);
+  if (alias.length === 0) {
+    return badRequestResponse("you must provide a model parameter");
+  }
+  const userPart = findPart(parts, "user");
+  const baseHeaders = relayedRequestHeaders(raw.headers);
+  return {
+    alias,
+    affinityKey: affinityKeyFor(raw.headers, userPart === undefined ? undefined : partText(userPart)),
+    attempt: (upstreamModel) => {
+      setPartValue(modelPart, Buffer.from(upstreamModel, "utf8"));
+      const boundary = newMultipartBoundary();
+      return {
+        body: buildMultipartBody(parts, boundary),
+        headers: { ...baseHeaders, "content-type": `multipart/form-data; boundary=${boundary}` },
+      };
+    },
+  };
 }
 
 export function handleChatCompletions(
@@ -114,7 +252,7 @@ export function handleChatCompletions(
   logger: pino.Logger,
   maxBodyBytes: number,
 ): Handler<GatewayEnv> {
-  return dispatch(table, logger, CHAT_COMPLETIONS_PATH, maxBodyBytes);
+  return dispatch(table, logger, jsonMethod("chat/completions"), maxBodyBytes, jsonPlan);
 }
 
 export function handleCompletions(
@@ -122,40 +260,63 @@ export function handleCompletions(
   logger: pino.Logger,
   maxBodyBytes: number,
 ): Handler<GatewayEnv> {
-  return dispatch(table, logger, COMPLETIONS_PATH, maxBodyBytes);
+  return dispatch(table, logger, jsonMethod("completions"), maxBodyBytes, jsonPlan);
 }
 
 /**
- * The shared resolution path — both endpoints differ only in the forwarded
- * upstream `path` (specs/domains/routing.md invariants); both read their
- * body under the same configured cap (`server.maxRequestBodyBytes`).
+ * The shared mount for the surface's other JSON model-scoped methods
+ * (ADR-019): `embeddings`, `moderations`, `images/generations`,
+ * `audio/speech`, `responses`, `reasoning`. Identical resolution, ACL, failover, affinity
+ * and relay rules as the two completion endpoints — the forwarded upstream
+ * `path` is the canonical table's and the client path mirrors it under
+ * `/llm/v1` (specs/domains/routing.md endpoint map).
+ */
+export function handleModelScopedJsonMethod(
+  upstreamPath: string,
+  table: RoutingTable,
+  logger: pino.Logger,
+  maxBodyBytes: number,
+): Handler<GatewayEnv> {
+  return dispatch(table, logger, jsonMethod(upstreamPath), maxBodyBytes, jsonPlan);
+}
+
+/**
+ * The shared mount for the surface's multipart model-scoped methods
+ * (ADR-019 D6): `images/edits`, `images/variations`, `audio/transcriptions`,
+ * `audio/translations`. Identical resolution, ACL, failover, affinity and
+ * relay rules as the JSON endpoints — the body is a multipart form read under
+ * the same configured cap, its `model` part rewritten per attempt and the
+ * form rebuilt with every other part preserved byte-for-byte.
+ */
+export function handleModelScopedMultipartMethod(
+  upstreamPath: string,
+  table: RoutingTable,
+  logger: pino.Logger,
+  maxBodyBytes: number,
+): Handler<GatewayEnv> {
+  return dispatch(table, logger, multipartMethod(upstreamPath), maxBodyBytes, multipartPlan);
+}
+
+/**
+ * The shared resolution path — every model-scoped method of the canonical
+ * table differs only in the forwarded upstream `path` and the body plan
+ * (specs/domains/routing.md invariants); both body kinds read under the same
+ * configured cap (`server.maxRequestBodyBytes`) and share one failover loop.
  */
 function dispatch(
   table: RoutingTable,
   parentLogger: pino.Logger,
   upstreamPath: string,
   maxBodyBytes: number,
+  readPlan: (raw: Request, maxBodyBytes: number) => Promise<RequestBodyPlan | Response>,
 ): Handler<GatewayEnv> {
   const log = parentLogger.child({ component: "router" });
 
   return async (c: Context<GatewayEnv>) => {
-    let parsed: unknown;
-    try {
-      parsed = await readJsonBody(c.req.raw, maxBodyBytes);
-    } catch (error) {
-      if (error instanceof BodyLimitError) return payloadTooLargeResponse();
-      return badRequestResponse("We could not parse the JSON body of your request.");
-    }
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-      return badRequestResponse("The request body must be a JSON object.");
-    }
+    const plan = await readPlan(c.req.raw, maxBodyBytes);
+    if (plan instanceof Response) return plan;
 
-    const body = parsed as CompletionRequestBody;
-    if (typeof body.model !== "string" || body.model.length === 0) {
-      return badRequestResponse("you must provide a model parameter");
-    }
-
-    const alias = body.model;
+    const alias = plan.alias;
     if (table.routes(alias) === null) {
       // Never any upstream contact for an unconfigured alias
       // (specs/domains/routing.md invariants).
@@ -175,8 +336,7 @@ function dispatch(
     // something that is not a pre-first-byte failure. `tried` carries the
     // route ids this request already failed on; the body stream is rebuilt
     // per attempt (a consumed ReadableStream cannot be forwarded twice).
-    const headers = relayedRequestHeaders(c.req.raw.headers);
-    const affinityKey = affinityKeyFor(c.req.raw.headers, body); // ADR-009: X-Session-Id, else user, else none
+    const affinityKey = plan.affinityKey; // ADR-009: X-Session-Id, else user, else none
     const tried = new Set<string>();
     let lastFailure: Response | undefined;
 
@@ -212,13 +372,15 @@ function dispatch(
         "alias resolved — forwarding",
       );
 
-      // The only transformation: body.model becomes the selected route's
-      // provider-native model (D3); every other field is forwarded as received.
-      body.model = selection.upstreamModel;
+      // The only transformation: the body's model becomes the selected
+      // route's provider-native model (D3); everything else is forwarded
+      // as received — re-serialized JSON, or the multipart form rebuilt at
+      // a fresh boundary with its other parts byte-for-byte (ADR-019 D6).
+      const { body, headers } = plan.attempt(selection.upstreamModel);
       const request: ProxyRequest = {
         path: upstreamPath,
         method: "POST",
-        body: new Response(JSON.stringify(body)).body ?? undefined,
+        body: new Response(body).body ?? undefined,
         headers,
       };
 

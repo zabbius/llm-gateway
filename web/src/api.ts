@@ -57,7 +57,7 @@ export interface GatewayStatus {
  * (ADR-018): one per-type view per implementation, each mirroring that
  * type's descriptor grammar — a new upstream type widens the union.
  */
-export type ManagedUpstream = OpenAICompatibleUpstreamView;
+export type ManagedUpstream = OpenAICompatibleUpstreamView | OpenCodeFreeUpstreamView;
 
 /** The redacted read of one `openai-compatible` upstream (ADR-018). */
 export interface OpenAICompatibleUpstreamView {
@@ -71,6 +71,26 @@ export interface OpenAICompatibleUpstreamView {
   /** Verbatim, not secret — a pin is publicly derivable from the
    * upstream's own certificate (ADR-017); null when absent. */
   readonly tlsFingerprint: string | null;
+  /** The outbound proxy URL verbatim — `http://host:port` or
+   * `socks5://host:port`; null when the upstream connects directly
+   * (ADR-015). Not masked: the grammar admits no credentials in it. */
+  readonly proxy: string | null;
+  /** The upstream's probe outcome ("ok" | "failed") when the row carries it. */
+  readonly probe?: "ok" | "failed";
+  /** Why the probe failed; present only when `probe` is "failed". */
+  readonly reason?: string;
+}
+
+/**
+ * The redacted read of one `opencode-free` upstream (ADR-018): the
+ * submodule-mounted type's grammar — the engine shell plus the type's one
+ * per-type field, the optional outbound `proxy` (ADR-015) — plus the
+ * probe-outcome rider.
+ */
+export interface OpenCodeFreeUpstreamView {
+  /** Implementation discriminator, mirrors the config entry's `type`. */
+  readonly type: "opencode-free";
+  readonly id: string;
   /** The outbound proxy URL verbatim — `http://host:port` or
    * `socks5://host:port`; null when the upstream connects directly
    * (ADR-015). Not masked: the grammar admits no credentials in it. */
@@ -124,7 +144,22 @@ export interface UpstreamWriteResponse {
  * (ADR-018): one per-type write body per implementation, each mirroring
  * that type's descriptor grammar — a new upstream type widens the union.
  */
-export type UpstreamWriteRequest = OpenAICompatibleUpstreamWriteRequest;
+export type UpstreamWriteRequest = OpenAICompatibleUpstreamWriteRequest | OpenCodeFreeUpstreamWriteRequest;
+
+/**
+ * The create/update body of one `opencode-free` upstream (ADR-018): the
+ * engine shell — `type`, `id` required — plus the type's one per-type key,
+ * the optional `proxy` (ADR-015), with the pin-like wire grammar: absent
+ * keeps the stored value on update, `null` or `""` clears it to a direct
+ * connection; any other key is rejected by the store's strict-key pass.
+ */
+export interface OpenCodeFreeUpstreamWriteRequest {
+  readonly type: "opencode-free";
+  readonly id: string;
+  /** Absent keeps the stored proxy (a direct connection on create); `null`
+   * or `""` clears it to a direct connection (ADR-015). */
+  readonly proxy?: string | null;
+}
 
 /** The create/update body of one `openai-compatible` upstream (ADR-018). */
 export interface OpenAICompatibleUpstreamWriteRequest {

@@ -34,10 +34,12 @@ interface Upstream {
 }
 
 interface ProxyRequest {
-  path: string;                                  // appended to baseUrl (which includes /v1);
-                                                 // the router passes only the fixed paths —
-                                                 // MVP: "chat/completions", "completions"
-  method: "GET" | "POST";
+  path: string;                                  // appended to baseUrl (which includes /v1) — one of the
+                                                 // shared paths of the canonical method table
+                                                 // (upstreams/methods.ts, ADR-019); the provider-native
+                                                 // model id travels inside the body, never in the path
+  method: "GET" | "POST" | "PUT" | "DELETE";     // the full OpenAI verb union (ADR-019); the surface
+                                                 // the gateway generates today is POST-only
   body?: ReadableStream<Uint8Array>;             // client body relayed as received;
                                                  // `model` already rewritten to the selected route's model
   headers: Record<string, string>;               // the client headers minus the drop list, handed over best-effort —
@@ -46,7 +48,7 @@ interface ProxyRequest {
 }
 ```
 
-The gateway generates exactly three upstream paths on this boundary — the provider-native model id travels inside the body, never in the URL path.
+The gateway generates exactly the paths of the canonical OpenAI method table (`upstreams/methods.ts`, [ADR-019](../decisions/full-openai-method-surface.md)) on this boundary — the adopted surface mounted today: `chat/completions` and `completions` (the dispatch; the full groups A+B+D set is the table's declared contract) plus `models` (the probe and the ADR-010 listing leg) — and the provider-native model id travels inside the body, never in the URL path.
 
 ## Initialization
 
@@ -113,7 +115,7 @@ Rules:
 - The request body crosses this boundary semantically unchanged except for the single `model` field, which the router has already rewritten to the selected route's provider-native model (see [client-gateway.md](client-gateway.md)): the dispatch handler buffers the client JSON to read `model` and then re-serializes it — no fields are added, removed, or renamed, and unknown client fields pass through untouched; the byte layout is normalized by the re-serialization (whitespace between tokens, number and unicode formatting).
 - Authorization policy: the upstream builds `Authorization: Bearer <apiKey>` from its own config on every upstream call; the client's `Authorization` header never travels upstream — with a configured `clients` block it is first validated by the client Bearer gate at the gateway edge ([ADR-007](../decisions/gateway-auth.md), [client-gateway.md](client-gateway.md)), and dropped in every mode afterwards. The configured `apiKey` never leaves this boundary in any other form.
 - Proxy policy ([ADR-015](../decisions/per-upstream-outbound-proxy.md)): when the entry has a `proxy`, every outbound call — the three provider paths, both probe legs — goes through it, on the pinned and the unpinned path alike; the proxy URL is the entry's and never carries credentials, and no `Proxy-Authorization` is ever sent. With `null`/absent the line is direct and nothing else about the request changes.
-- Only the three fixed paths above are callable upstream — client URLs are never proxied as-is.
+- Only the canonical method table's paths (`upstreams/methods.ts`, [ADR-019](../decisions/full-openai-method-surface.md) — mounted today: `chat/completions`, `completions`; plus `models`, the probe/listing leg) are callable upstream — client URLs are never proxied as-is.
 - Hop-by-hop headers are never forwarded in either direction.
 - Streaming upstream → client is a verbatim byte pass-through: the upstream does not parse SSE events; a client disconnect propagates as an upstream abort (see [openai-compatible.md](../domains/upstreams/openai-compatible.md)).
 

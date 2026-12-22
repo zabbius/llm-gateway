@@ -7,8 +7,10 @@ Defines the interface every provider upstream implements and the `connect → se
 ## Key Files
 
 - `upstreams/upstream.ts` — the `Upstream` interface and its request/response types, plus `UpstreamStatus` (the retained startup-probe outcome); instantiates the config domain's generic module contract as `GatewayUpstreamModule<UpstreamFactory>` (ADR-018)
+- `upstreams/methods.ts` — the canonical OpenAI method table (ADR-019): the declared client surface — per method its shared path, verb, body kind and model scoping — that the client routes, the dispatch and this contract consume; nothing outside the table is routed
 - `upstreams/registry.ts` — drives the lifecycle: constructs upstreams (factory dispatch on `type` through the entry-point-injected factory map), calls `connect()` at startup, retains each probe outcome (`status()` — the frozen snapshot the metadata seed and the route inventory consume at startup; no HTTP read serves it — ADR-013 D3), disposes the retired instance of a runtime `replace`/`remove`, and calls `dispose()` on every instance in config order at shutdown
 - `upstreams/openai-compatible/` — the shipped module bundle (ADR-018): `index.ts` (the implementation + `openaiCompatibleModule`), `config.ts` (the type's config grammar as an `UpstreamTypeDescriptor`), `ui.ts` (`openaiCompatibleUi`, the management-UI descriptor)
+- `upstreams/opencode-free/` — the `opencode-free` bundle, mounted as a git submodule (ADR-018 D6): `index.ts` — the implementation (`OpenCodeFreeUpstream` + `opencodeFreeModule`; `connect()`/`listModels()`/`discover()` fetch and filter the opencode.ai free-models catalog into unprefixed provider-native entries — the probe retains the frozen snapshot `status()` serves, failures reject with the log-safe reason; `forward()` relays the free-tier chat wire contract for `chat/completions` (`relay.ts`: the 11-header CLI profile over the in-memory session pool (the mint keyed per provider — the upstream id goes into the tail entropy, so the same conversation on different upstreams carries different `ses_…` ids), the slim-tools body with the two-line `<env>` block (neutral `Working directory:` + `Platform:` — the live-proven minimum), rolling-chain attribution, the 429 exhaustion short-circuit) — every other path synthesizes the `501` `not_implemented` envelope), `relay.ts` + `slim-tools.json` — the wire contract (mint, headers, pool, body adaptation, SSE aggregation) and its slim tool asset, `config.ts` — the grammar carrying the type's one field (the optional ADR-015 outbound `proxy`; the endpoints and the budgets stay fixed type constants), `ui.ts` — the UI descriptor (the proxy form field, no per-type columns)
 
 ## Behavior
 
@@ -35,7 +37,12 @@ interface Upstream {
   /** Serves one request in the upstream's own dialect. The dialect
       translation lives entirely inside the upstream — the shipped
       openai-compatible module passes the OpenAI-protocol request through
-      unchanged (status, headers, streamed body), so SSE flows untouched. */
+      unchanged (status, headers, streamed body), so SSE flows untouched.
+      The gateway never injects stream:false and never parses SSE (ADR-019):
+      whether a client's stream request is answered with an event stream or
+      a non-streaming body is the upstream's dialect affair, and an upstream
+      whose provider dialect differs performs any stream<->non-stream
+      conversion internally, inside forward(). */
   forward(request: ProxyRequest): Promise<Response>;
 
   /** The startup snapshot this upstream retained from connect() (optional —
@@ -59,9 +66,17 @@ interface Upstream {
 }
 
 interface ProxyRequest {
-  /** Upstream path relative to baseUrl: "chat/completions", "completions", "models". */
+  /** Upstream path relative to baseUrl — one of the shared paths of the
+      canonical method table (upstreams/methods.ts, ADR-019); the model
+      travels inside the body, never in this path. */
   path: string;
-  method: "GET" | "POST";
+  method: "GET" | "POST" | "PUT" | "DELETE";
+  // ↑ the full OpenAI verb union (ADR-019); the surface the gateway
+  //   generates today is POST-only. The client body arrives as received —
+  //   for a table method with bodyKind "multipart" the dispatch has already
+  //   buffered it under the request-body cap and rebuilt it with the model
+  //   part rewritten (per failover attempt), but what crosses this boundary
+  //   is relayed as received, streamed, never buffered again.
   /** Client body relayed as received — streamed, never buffered whole. */
   body?: ReadableStream<Uint8Array>;
   /** Relay headers (Content-Type, Accept, …); the upstream attaches its own credentials. */
@@ -85,6 +100,10 @@ interface UpstreamStatus {
   models?: ModelEntry[];
 }
 ```
+
+### The canonical OpenAI method table (ADR-019)
+
+`upstreams/methods.ts` declares the gateway's whole OpenAI client surface — one frozen table entry per method: the `path` shared by the client route (under `/llm/v1`) and the upstream leg (appended to `baseUrl`), the HTTP verb, the `bodyKind` (`"json" | "multipart"`), and `modelScoped` (whether the dispatch resolves and rewrites a `model` field). The adopted set is groups A+B+D of [ADR-019](../../decisions/full-openai-method-surface.md): chat/completions, completions, embeddings, moderations, responses, reasoning (JSON); images/generations (JSON), images/edits, images/variations (multipart); audio/speech (JSON), audio/transcriptions, audio/translations (multipart). Group C — files, fine-tuning, batches — is deferred and absent; nothing outside the table is routed, so such paths answer the envelope 404. Every adopted method crosses the full pipeline — client Bearer gate, alias/ACL resolution, balancing/failover with session affinity, the model rewrite, `forward()`. Per-upstream capability declaration is deferred: an upstream that does not implement a table method answers its own 4xx, relayed unchanged. `GET /llm/v1/models/{alias}` is served from the alias catalog only — it is never an upstream call (ADR-019 D7).
 
 ### The module bundle (ADR-018)
 
@@ -154,6 +173,8 @@ Beside the config grammar a type folder carries `ui.ts` — the type's **UI desc
 - Every upstream reports the `id` and `type` of its own config entry.
 - `connect()` runs exactly once per upstream and completes before any `forward()` or `listModels()` call reaches it.
 - `forward()` serves one request in the upstream's own dialect, entirely inside the upstream — whether the dialect is produced by translation or by pass-through is the module's own affair (the shipped openai-compatible module passes through); the client body arrives at the module boundary as received, and the module never fabricates a success response.
+- The gateway's OpenAI method set is exactly the canonical method table (`upstreams/methods.ts`, [ADR-019](../../decisions/full-openai-method-surface.md)) — every routed method crosses the full pipeline (client gate, alias/ACL, balancing, model rewrite, `forward()`), and nothing outside the table is routed.
+- The gateway never injects `stream: false` and never parses SSE; whether a client's stream request is answered with an event stream or a non-streaming body is the upstream's dialect affair, and any stream↔non-stream conversion happens inside that upstream's `forward()` (ADR-019) — SSE that has started is never followed by a JSON error.
 - `listModels()` exposes only models of its own upstream, with provider-native unprefixed ids.
 - `discover()` (when implemented) resolves with freshly fetched entries and never writes the startup snapshot; its rejections carry a log-safe reason.
 - The registry retains every startup-probe outcome in config order (`status()` → `UpstreamStatus`: `id`, `type`, `probe`, `reason?`, plus `models` — the upstream's frozen startup catalog — when the probe succeeded and the upstream retained its probe result) and never changes it after startup; every retained outcome and catalog is frozen at assembly, and the retained data carries no credential or config material.
@@ -164,5 +185,6 @@ Beside the config grammar a type folder carries `ui.ts` — the type's **UI desc
 
 - [Upstreams](./README.md) — domain overview: registry, factory
 - [OpenAI-compatible upstream](./openai-compatible.md) — header policy, SSE pass-through, timeouts
+- [ADR-019](../../decisions/full-openai-method-surface.md) — the canonical method table, the verb union, the SSE-conversion and multipart-rewrite decisions
 - [Routing](../routing.md) — how requests select an upstream and reach `forward()`
 - [Configuration](../configuration.md) — the config entries upstreams are built from

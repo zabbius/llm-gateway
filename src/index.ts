@@ -38,6 +38,7 @@ import { ConfigStore } from "./config/store.ts";
 import { UpstreamRegistry, type UpstreamFactories } from "./upstreams/registry.ts";
 import type { UpstreamFactory } from "./upstreams/upstream.ts";
 import { openaiCompatibleModule } from "../upstreams/openai-compatible/index.ts";
+import { opencodeFreeModule } from "../upstreams/opencode-free/index.ts";
 import { crossCheckRoutes } from "./gateway/crosscheck.ts";
 import { MetadataStore } from "./gateway/metastore.ts";
 import { createApp } from "./httpapi/app.ts";
@@ -58,7 +59,7 @@ export type UpstreamModule = GatewayUpstreamModule<UpstreamFactory>;
  * submodule. A new upstream module adds its folder and exactly one entry
  * here; nothing else in the codebase ever sees a concrete class.
  */
-export const UPSTREAM_MODULES: readonly UpstreamModule[] = [openaiCompatibleModule];
+export const UPSTREAM_MODULES: readonly UpstreamModule[] = [openaiCompatibleModule, opencodeFreeModule];
 
 /** The bundle accessor production startup uses (ADR-018). */
 export function defaultUpstreamModules(): readonly UpstreamModule[] {

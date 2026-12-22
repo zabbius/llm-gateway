@@ -104,7 +104,7 @@ Notes:
 - Dispose runs before the listener stops: an owned resource never outlives the gateway, and a `socks5://` proxy's bridge listener is gone by the time the listener closes. The same release happens on a runtime `replace`/`remove` ([ADR-013](../decisions/runtime-management-crud.md)): replacing or removing a SOCKS-proxied upstream ends its in-flight proxied streams — the replacement is already registered and receives the new requests.
 - `dispose()` is idempotent and never throws, so a repeated stop (the `finally` of a test, a second signal) stays harmless.
 
-## Request Lifecycle: Chat Completion
+## Request Lifecycle: Chat Completion (one shared dispatch behind every canonical-table model-scoped method, ADR-019)
 
 ```
 client
@@ -128,8 +128,17 @@ client
    |          neither block configured -> the stage is a no-op placeholder
    v
 [2] ROUTE     the Hono app matches the endpoint                  src/httpapi/app.ts
-   |          LLM surface: GET /llm/v1/models | POST /llm/v1/chat/completions
-   |                      | POST /llm/v1/completions
+   |          LLM surface: GET /llm/v1/models | GET /llm/v1/models/:alias
+   |                      | POST /llm/v1/{chat/completions,completions,
+   |                        embeddings,moderations,images/generations,
+   |                        audio/speech,responses,reasoning}
+   |                                        (ADR-019 JSON surface)
+   |                      | POST /llm/v1/{images/edits,images/variations,
+   |                        audio/transcriptions,audio/translations}
+   |                                                    (ADR-019 D6 multipart)
+   |          the LLM method set is the adopted part of the canonical
+   |          method table (upstreams/methods.ts, ADR-019 D2/D3 --
+   |          group C deferred, answered by the envelope 404)
    |          management: GET /api/status | GET /api/upstreams[/:id]
    |                      | POST /api/upstreams | PUT/DELETE /api/upstreams/:id
    |                      | GET /api/upstreams/:id/models[?discover=1]
@@ -154,10 +163,13 @@ client
    |          impossible)
    v
 [4] PROXY     the dispatch builds the upstream request:
-   |            baseUrl + path; body.model := the route's
+   |            baseUrl + the method table's upstream path;
+   |            body.model := the route's
    |            provider-native model (the only body transformation),
    |            method relayed, body relayed semantically as received
-   |            (re-serialized after the one model rewrite),
+   |            (JSON re-serialized after the one model rewrite; a
+   |            multipart form's model part rewritten and the form
+   |            rebuilt at a fresh gateway boundary per attempt, D6),
    |            client Authorization dropped at the edge (never forwarded),
    |            hop-by-hop headers never forwarded,
    |            upstream attaches its own provider credentials;
@@ -280,7 +292,7 @@ The ADR-010 listing carries the on-demand discovery in its `discover=1` query pa
 - Startup order is fixed: config → upstreams → registry → app → listen; the listener never accepts traffic before the registry is populated.
 - Shutdown order is fixed too: `registry.dispose()` — every upstream's optional `dispose()`, in config order — runs before `server.stop(true)` closes the listener; a runtime `replace`/`remove` disposes the instance it retires ([ADR-013](../decisions/runtime-management-crud.md)), ending a SOCKS-proxied upstream's in-flight proxied streams while the replacement already receives new requests.
 - Every proxied chat request resolves its upstream through the alias table; no path leads from an HTTP handler to an upstream without an alias resolution ([ADR-008](../decisions/alias-table-routing.md)).
-- The alias is resolved once per request by the routing table (exact lookup, balance-selected route); rewriting `body.model` to the selected route's model is the router's single body transformation — the dispatch re-serializes the parsed JSON after it (byte layout normalized, [gateway-upstream.md](../contracts/gateway-upstream.md)) — and upstreams relay the bytes they receive untouched.
+- The alias is resolved once per request by the routing table (exact lookup, balance-selected route); rewriting `body.model` to the selected route's model is the router's single body transformation — the dispatch re-serializes the parsed JSON after it (byte layout normalized, [gateway-upstream.md](../contracts/gateway-upstream.md)), or, for the ADR-019 D6 multipart methods, rewrites the `model` form part and rebuilds the buffered form at a fresh gateway boundary with every other part's bytes preserved — and upstreams relay the bytes they receive untouched.
 - A chat-completion attempt touches exactly one upstream; a pre-first-byte failure advances the request to the entry's next eligible route ([load-balancing.md](../domains/load-balancing.md)), and once a response streams the answer is final — no failover past the first byte.
 - Streaming responses are forwarded incrementally; the gateway never buffers a full SSE stream before answering the client.
 - The auth stage precedes routing and upstream invocation; when auth is enabled it gates `/api/*` with the session check ([ADR-007](../decisions/gateway-auth.md)), when auth is off it stays a no-op placeholder — no code path skips it.

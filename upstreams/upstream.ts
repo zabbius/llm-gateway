@@ -14,6 +14,7 @@ import type pino from "pino";
 
 export type { UpstreamConfig, UpstreamType } from "../src/config/schema.ts";
 import type { UpstreamConfig, UpstreamType } from "../src/config/schema.ts";
+import type { OpenAiHttpMethod } from "./methods.ts";
 
 /**
  * One upstream model entry, as an upstream reports it — ids are UNPREFIXED
@@ -39,9 +40,20 @@ export interface ModelEntry {
  * (the client's `Authorization` never reaches an upstream's outbound request).
  */
 export interface ProxyRequest {
-  /** Upstream path relative to baseUrl: "chat/completions", "completions", "models". */
+  /**
+   * Upstream path relative to baseUrl — one of the canonical method table's
+   * shared paths (`upstreams/methods.ts`, ADR-019): "chat/completions",
+   * "completions", "embeddings", … The provider-native model travels inside
+   * the body, never in this path.
+   */
   path: string;
-  method: "GET" | "POST";
+  /**
+   * The full OpenAI client-surface verb union (ADR-019). The surface the
+   * gateway generates today is POST-only; the union is the whole OpenAI verb
+   * space so a deferred non-POST method extends the method table, not this
+   * contract again.
+   */
+  method: OpenAiHttpMethod;
   /** Client body relayed as received — streamed, never buffered whole. */
   body?: ReadableStream<Uint8Array>;
   /** Relay headers (Content-Type, Accept, …); the upstream attaches its own credentials. */

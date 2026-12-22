@@ -8,10 +8,11 @@
  *   shape the schema accepts.
  * - subprocess smoke (the real process, real factory map, mock upstreams):
  *   the new client flow end to end — client Bearer key → alias → balanced
- *   mock upstreams on GET /llm/v1/models (per-key catalog) and POST
- *   /llm/v1/chat/completions, the management surface behind the cookie gate,
- *   startup lines on stderr, stdout stays empty, key material never appears,
- *   SIGTERM shuts down cleanly.
+ *   mock upstreams on GET /llm/v1/models (per-key catalog) and the canonical
+ *   method table's JSON dispatch (POST /llm/v1/chat/completions,
+ *   POST /llm/v1/embeddings — ADR-019), the management surface behind the
+ *   cookie gate, startup lines on stderr, stdout stays empty, key material
+ *   never appears, SIGTERM shuts down cleanly.
  * - invalid config: every problem on stderr, exit code 1, no port bound.
  * - TLS: https e2e with a throwaway self-signed cert (skipped when openssl is
  *   absent); tls enabled but a PEM file missing → clear stderr line, exit 1,
@@ -26,7 +27,7 @@ import type pino from "pino";
 import type { Upstream, UpstreamConfig, UpstreamStatus, ModelEntry, ProxyRequest } from "./upstreams/upstream.ts";
 import type { UpstreamFactories } from "./upstreams/registry.ts";
 import { MockRawTarget, MockSocks5Server, httpResponse, pairTo } from "./upstreams/testing/mock-socks.ts";
-import { parseListen, startGateway, type GatewayHandles } from "./index.ts";
+import { parseListen, startGateway, UPSTREAM_MODULES, type GatewayHandles } from "./index.ts";
 
 /** A guaranteed-free loopback port (bind an ephemeral server, close it). */
 function freePort(): number {
@@ -159,6 +160,12 @@ function bearerClient(): Record<string, string> {
 function entry(id: string, baseUrl = "https://upstream.example/v1"): UpstreamConfig {
   return { type: "openai-compatible", id, baseUrl, apiKey: `sk-${id}-secret` };
 }
+
+describe("the production module bundle (ADR-018)", () => {
+  test("carries exactly the shipped upstream types, one module each", () => {
+    expect(UPSTREAM_MODULES.map((module) => module.type)).toEqual(["openai-compatible", "opencode-free"]);
+  });
+});
 
 describe("parseListen", () => {
   test("splits loopback, hostname, and bracketed IPv6 forms", () => {
@@ -551,8 +558,12 @@ describe("startGateway (subprocess, real process)", () => {
         const authorization = request.headers.get("authorization") ?? undefined;
         let model: unknown = undefined;
         if (request.method === "POST") {
-          const body = (await request.json()) as { model?: unknown };
-          model = body.model;
+          if ((request.headers.get("content-type") ?? "").startsWith("multipart/form-data")) {
+            model = (await request.formData()).get("model");
+          } else {
+            const body = (await request.json()) as { model?: unknown };
+            model = body.model;
+          }
         }
         seen.push({ path: url.pathname, authorization, model });
         if (request.method === "GET" && url.pathname === "/v1/models") {
@@ -569,6 +580,16 @@ describe("startGateway (subprocess, real process)", () => {
             model: "test-model",
             choices: [{ index: 0, message: { role: "assistant", content: "pong" }, finish_reason: "stop" }],
           });
+        }
+        if (request.method === "POST" && url.pathname === "/v1/embeddings") {
+          return Response.json({
+            object: "list",
+            data: [{ object: "embedding", index: 0, embedding: [0.1, 0.2, 0.3] }],
+            model: "test-model",
+          });
+        }
+        if (request.method === "POST" && url.pathname === "/v1/audio/transcriptions") {
+          return Response.json({ text: "transcribed: pong" });
         }
         return Response.json({ error: { message: "not found" } }, { status: 404 });
       },
@@ -765,6 +786,42 @@ describe("startGateway (subprocess, real process)", () => {
       });
       expect(unknown.status).toBe(404);
       expect(((await unknown.json()) as { error: { code: string } }).error.code).toBe("model_not_found");
+
+      // The canonical method surface end to end (ADR-019): POST
+      // /llm/v1/embeddings rides the same dispatch — alias resolution, the
+      // model rewrite, the relay — differing only in the forwarded path.
+      const embeddings = await fetch(`${base}/llm/v1/embeddings`, {
+        method: "POST",
+        headers: bearer(CLIENT_KEY),
+        body: JSON.stringify({ model: "smoke-alias", input: "hello" }),
+      });
+      expect(embeddings.status).toBe(200);
+      const embedded = (await embeddings.json()) as { data: Array<{ embedding: number[] }> };
+      expect(embedded.data[0]?.embedding).toEqual([0.1, 0.2, 0.3]);
+      const embeddingsSeen = [...upstreamA.seen, ...upstreamB.seen].filter((s) => s.path === "/v1/embeddings");
+      expect(embeddingsSeen).toHaveLength(1);
+      expect(embeddingsSeen[0]?.model).toBe("test-model");
+
+      // The multipart surface end to end (ADR-019 D6): POST
+      // /llm/v1/audio/transcriptions rides the same dispatch as a
+      // multipart/form-data form — the `model` part resolved as the alias and
+      // rewritten to the route's provider-native model, the file part
+      // forwarded untouched.
+      const form = new FormData();
+      form.set("model", "smoke-alias");
+      form.set("file", new Blob([new Uint8Array([1, 2, 3, 4])], { type: "audio/wav" }), "clip.wav");
+      const transcription = await fetch(`${base}/llm/v1/audio/transcriptions`, {
+        method: "POST",
+        // the credential only — the multipart boundary content-type is the
+        // client agent's own fact and must not be overridden here
+        headers: { authorization: `Bearer ${CLIENT_KEY}` },
+        body: form,
+      });
+      expect(transcription.status).toBe(200);
+      expect(((await transcription.json()) as { text: string }).text).toBe("transcribed: pong");
+      const transcriptionSeen = [...upstreamA.seen, ...upstreamB.seen].filter((s) => s.path === "/v1/audio/transcriptions");
+      expect(transcriptionSeen).toHaveLength(1);
+      expect(transcriptionSeen[0]?.model).toBe("test-model");
 
       // The management surface stays behind the cookie gate (ADR-007) — the
       // flow unchanged — and the two credential classes stay separate: the
