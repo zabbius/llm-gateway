@@ -35,6 +35,16 @@
  * a keyed request migrates with failover and re-binds wherever it lands.
  * Without a key, selection is the pure strategy choice.
  *
+ * Derived-key prefixes extend the same map: a caller may pass fallback keys
+ * (`affinityPrefixes` — e.g. conversation-derived ids minted before a stable
+ * session key existed). A keyed `select` probes the canonical composite
+ * first, then each prefix composite in order; a prefix hit is an affinity
+ * win that pre-binds the canonical key to the hit route, so the session
+ * converges on one map entry per dialog — a success re-binds the canonical
+ * and drops the consumed prefix composites, while a pre-first-byte failure
+ * keeps the existing release-if-matches semantics (the pre-bind is freed by
+ * the same branch, the prefixes survive for the retry).
+ *
  * Dependencies point downward only (specs/architecture/layers.md): config
  * vocabulary type-only, upstreams exclusively through the interface and the
  * registry; a concrete upstream class never appears here.
@@ -109,16 +119,29 @@ export interface RouteBalancer {
    * half-open probe in flight). The pointer advances to the picked slot —
    * an affinity pick is an actual selection like any other. Null → nothing
    * eligible; the pointer stays untouched and the dispatch answers `503`.
+   *
+   * With `affinityPrefixes` (derived fallback keys, probed in order): when
+   * no canonical binding serves, each prefix composite is probed the same
+   * way — the first eligible prefix hit is an affinity win that pre-binds
+   * `affinityKey` to the hit route before the strategy scan is reached.
    */
-  select(alias: string, tried?: ReadonlySet<string>, affinityKey?: string): RouteSelection | null;
+  select(
+    alias: string,
+    tried?: ReadonlySet<string>,
+    affinityKey?: string,
+    affinityPrefixes?: readonly string[],
+  ): RouteSelection | null;
   /**
    * Record one attempt's outcome — the only state-mutating call. With
    * `affinityKey`: a success binds the key to the selection's route (re-bound
    * on every success, LRU-refreshed); a pre-first-byte failure releases the
    * binding when it names the failed route, so the key migrates with
-   * failover and re-binds wherever the request lands.
+   * failover and re-binds wherever the request lands. A success also drops
+   * the consumed `affinityPrefixes` composites of the alias — the canonical
+   * binding carries the session from here on (a failure never clears
+   * prefixes: the retry must not lose the affinity).
    */
-  report(selection: RouteSelection, ok: boolean, affinityKey?: string): void;
+  report(selection: RouteSelection, ok: boolean, affinityKey?: string, affinityPrefixes?: readonly string[]): void;
 }
 
 /**
@@ -248,6 +271,38 @@ export function createRouteBalancer(
     return true;
   }
 
+  /**
+   * Serve the route bound under `composite` when it is eligible — not tried
+   * in this request, healthy per the state machine, live in the registry. A
+   * served hit refreshes the composite's LRU recency, advances the rotation
+   * pointer, and may occupy the half-open probe slot. Null → unbound or the
+   * bound route is ineligible; the binding itself is not dropped here —
+   * only report() releases bindings.
+   */
+  function affinityPick(
+    schedule: Schedule,
+    at: number,
+    tried: ReadonlySet<string>,
+    composite: string,
+  ): RouteSelection | null {
+    const boundRouteId = affinity.get(composite);
+    if (boundRouteId === undefined) return null;
+    const index = schedule.slots.findIndex((slot) => slot.routeId === boundRouteId);
+    if (index < 0) return null;
+    const slot = schedule.slots[index] as ScheduleSlot;
+    const state = health.get(slot.routeId);
+    const upstream = registry.find(slot.route.upstream);
+    if (tried.has(slot.routeId) || !eligible(state, at) || upstream === undefined) return null;
+    affinity.delete(composite);
+    affinity.set(composite, boundRouteId); // a served hit refreshes LRU recency
+    schedule.next = (index + 1) % schedule.slots.length;
+    if (state !== undefined && state.openUntil > 0 && state.openUntil <= at) {
+      // Cooldown expired: this affinity pick is the half-open single probe.
+      state.probeInFlight = true;
+    }
+    return { routeId: slot.routeId, upstream, upstreamModel: slot.route.model };
+  }
+
   return {
     routesOf(alias: string): readonly ModelRouteConfig[] | null {
       const schedule = schedules.get(alias);
@@ -263,35 +318,37 @@ export function createRouteBalancer(
       return routes;
     },
 
-    select(alias: string, tried: ReadonlySet<string> = new Set<string>(), affinityKey?: string): RouteSelection | null {
+    select(
+      alias: string,
+      tried: ReadonlySet<string> = new Set<string>(),
+      affinityKey?: string,
+      affinityPrefixes?: readonly string[],
+    ): RouteSelection | null {
       const schedule = schedules.get(alias);
       if (schedule === undefined) return null;
       const at = now();
       const count = schedule.slots.length;
 
       // Session affinity (ADR-009): a live binding naming an eligible slot
-      // wins before the strategy scan. An ineligible bound route (tried here,
-      // open, half-open-occupied) falls through to the scan without dropping
-      // the binding — only a failure of the bound route itself releases it.
+      // wins before the strategy scan — the canonical composite first, then
+      // each derived-key prefix in order. An ineligible bound route (tried
+      // here, open, half-open-occupied) falls through without dropping the
+      // binding — only a failure of the bound route itself releases it.
       if (keyIsUsable(affinityKey) && affinityLimit > 0) {
-        const composite = `${alias}\n${affinityKey}`;
-        const boundRouteId = affinity.get(composite);
-        if (boundRouteId !== undefined) {
-          const index = schedule.slots.findIndex((slot) => slot.routeId === boundRouteId);
-          if (index >= 0) {
-            const slot = schedule.slots[index] as ScheduleSlot;
-            const state = health.get(slot.routeId);
-            const upstream = registry.find(slot.route.upstream);
-            if (!tried.has(slot.routeId) && eligible(state, at) && upstream !== undefined) {
-              affinity.delete(composite);
-              affinity.set(composite, boundRouteId); // a served hit refreshes LRU recency
-              schedule.next = (index + 1) % count;
-              if (state !== undefined && state.openUntil > 0 && state.openUntil <= at) {
-                // Cooldown expired: this affinity pick is the half-open single probe.
-                state.probeInFlight = true;
-              }
-              return { routeId: slot.routeId, upstream, upstreamModel: slot.route.model };
-            }
+        const canonical = affinityPick(schedule, at, tried, `${alias}\n${affinityKey}`);
+        if (canonical !== null) return canonical;
+        // Derived-key prefixes: the first eligible prefix composite hit is
+        // an affinity win for the whole session — the canonical key is
+        // pre-bound to the hit route so this request's report() sees a live
+        // binding either way (a failure releases it through the same
+        // release-if-matches branch; a success re-binds and consumes the
+        // prefixes).
+        for (const prefix of affinityPrefixes ?? []) {
+          if (!keyIsUsable(prefix)) continue;
+          const viaPrefix = affinityPick(schedule, at, tried, `${alias}\n${prefix}`);
+          if (viaPrefix !== null) {
+            bindAffinity(alias, affinityKey, viaPrefix.routeId);
+            return viaPrefix;
           }
         }
       }
@@ -314,7 +371,12 @@ export function createRouteBalancer(
       return null;
     },
 
-    report(selection: RouteSelection, ok: boolean, affinityKey?: string): void {
+    report(
+      selection: RouteSelection,
+      ok: boolean,
+      affinityKey?: string,
+      affinityPrefixes?: readonly string[],
+    ): void {
       // Session affinity bookkeeping (ADR-009): the alias comes from the
       // balancer's own route facts (never parsed out of the routeId — aliases
       // may contain any non-whitespace character). Bind on success; on
@@ -325,6 +387,12 @@ export function createRouteBalancer(
         const composite = `${boundAlias}\n${affinityKey}`;
         if (ok) {
           bindAffinity(boundAlias, affinityKey, selection.routeId);
+          // Consumed prefixes: the canonical binding now carries the
+          // session — the alias's prefix composites consulted for this
+          // request are dropped, keeping ~one map entry per live dialog.
+          for (const prefix of affinityPrefixes ?? []) {
+            if (keyIsUsable(prefix)) affinity.delete(`${boundAlias}\n${prefix}`);
+          }
         } else if (affinity.get(composite) === selection.routeId) {
           affinity.delete(composite);
         }

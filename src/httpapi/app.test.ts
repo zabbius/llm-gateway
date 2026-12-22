@@ -553,19 +553,20 @@ describe("POST /llm/v1/chat/completions and /llm/v1/completions", () => {
 
 /**
  * `POST /llm/v1/{embeddings,moderations,images/generations,audio/speech,
- * responses}` (ADR-019) — the canonical table's other JSON model-scoped
+ * responses,reasoning}` (ADR-019) — the canonical table's other JSON model-scoped
  * methods, dispatched through the same shared path as the completion
  * endpoints: alias resolution + the model rewrite per method, the ACL, the
  * gateway-side failure table (404/413/503), pre-first-byte failover, SSE
  * pass-through on /responses, and nothing mounted beyond the table.
  */
-describe("POST /llm/v1/{embeddings,moderations,images/generations,audio/speech,responses} (ADR-019)", () => {
+describe("POST /llm/v1/{embeddings,moderations,images/generations,audio/speech,responses,reasoning} (ADR-019)", () => {
   const methodCases = [
     { clientPath: "/llm/v1/embeddings", upstreamPath: "embeddings", alias: "embed", upstreamModel: "text-embed-3" },
     { clientPath: "/llm/v1/moderations", upstreamPath: "moderations", alias: "guard", upstreamModel: "omni-moderation-latest" },
     { clientPath: "/llm/v1/images/generations", upstreamPath: "images/generations", alias: "image", upstreamModel: "gpt-image-1" },
     { clientPath: "/llm/v1/audio/speech", upstreamPath: "audio/speech", alias: "voice", upstreamModel: "tts-1" },
     { clientPath: "/llm/v1/responses", upstreamPath: "responses", alias: "agent", upstreamModel: "gpt-responses" },
+    { clientPath: "/llm/v1/reasoning", upstreamPath: "reasoning", alias: "reason", upstreamModel: "reasoner-x" },
   ] as const;
 
   test("each method resolves its alias, forwards the table's upstream path and rewrites body.model", async () => {
@@ -1532,6 +1533,150 @@ describe("session affinity (ADR-009)", () => {
     expect(upstreams.get("alpha")?.received).toHaveLength(1);
     expect(upstreams.get("bravo")?.received).toHaveLength(1);
   });
+
+  /**
+   * The conversation-derived key (ADR-009 + src/gateway/conversation-key.ts):
+   * a chat request without `X-Session-Id` and without `user` derives its
+   * affinity key from the `messages` history — the rolling-chain key of the
+   * full input, probed against the minus-2/-3/-4 continuation candidates a
+   * grown conversation's predecessor turn stored its binding under. Plain
+   * dialog turns grow by +2 messages (assistant reply + next user message),
+   * so the minus-2 candidate carries them.
+   */
+  test("a two-turn chat dialog sticks to one route on the derived key alone — no header, no user", async () => {
+    const { logger } = fakeLogger();
+    const { app, upstreams } = await gateway([{ id: "alpha" }, { id: "bravo" }], logger, {}, [dualAlias()]);
+    const post = (messages: unknown[]) =>
+      app.request("/llm/v1/chat/completions", {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json" },
+        body: JSON.stringify({ model: "dual", messages }),
+      });
+    const turn1 = [{ role: "user", content: "hi" }];
+    const turn2 = [...turn1, { role: "assistant", content: "hello" }, { role: "user", content: "again" }];
+    const turn3 = [
+      ...turn2,
+      { role: "assistant", content: "sure" },
+      { role: "user", content: "more" },
+    ];
+
+    expect((await post(turn1)).status).toBe(200);
+    expect(upstreams.get("alpha")?.received).toHaveLength(1); // unbound rotation: alpha
+    expect((await post(turn2)).status).toBe(200);
+    expect(upstreams.get("alpha")?.received).toHaveLength(2); // minus-2 candidate finds turn 1's binding
+    expect((await post(turn3)).status).toBe(200);
+    expect(upstreams.get("alpha")?.received).toHaveLength(3); // turn 3's minus-2 finds turn 2's binding
+    expect(upstreams.get("bravo")?.received).toHaveLength(0); // plain RR would have rotated every request
+  });
+
+  test("a pre-first-byte failure migrates the derived session — the next dialog turn lands on the new route", async () => {
+    const { logger } = fakeLogger();
+    const respond: Responder = () => jsonResponse({ error: { message: "alpha is down" } }, 500);
+    const { app, upstreams } = await gateway(
+      [{ id: "alpha", respond }, { id: "bravo" }],
+      logger,
+      {},
+      [dualAlias()],
+    );
+    const post = (messages: unknown[]) =>
+      app.request("/llm/v1/chat/completions", {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json" },
+        body: JSON.stringify({ model: "dual", messages }),
+      });
+
+    const first = await post([{ role: "user", content: "hi" }]);
+    expect(first.status).toBe(200); // alpha failed pre-first-byte → failover answered from bravo
+    expect(upstreams.get("alpha")?.received).toHaveLength(1);
+    expect(upstreams.get("bravo")?.received).toHaveLength(1);
+
+    // The next turn derives turn 1's key — re-bound to bravo by the
+    // failover landing — and sticks there: the session moved for good.
+    const second = await post([
+      { role: "user", content: "hi" },
+      { role: "assistant", content: "hello" },
+      { role: "user", content: "again" },
+    ]);
+    expect(second.status).toBe(200);
+    expect(upstreams.get("alpha")?.received).toHaveLength(1);
+    expect(upstreams.get("bravo")?.received).toHaveLength(2);
+  });
+
+  test("an explicit user field or X-Session-Id outranks the derived conversation key", async () => {
+    const { logger } = fakeLogger();
+    const { app, upstreams } = await gateway([{ id: "alpha" }, { id: "bravo" }], logger, {}, [dualAlias()]);
+    const post = (body: object, headers: Record<string, string> = {}) =>
+      app.request("/llm/v1/chat/completions", {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json", ...headers },
+        body: JSON.stringify(body),
+      });
+    const turn1 = [{ role: "user", content: "hi" }];
+    const turn2 = [...turn1, { role: "assistant", content: "hello" }, { role: "user", content: "again" }];
+    const turn3 = [
+      ...turn2,
+      { role: "assistant", content: "sure" },
+      { role: "user", content: "more" },
+    ];
+
+    await post({ model: "dual", messages: turn1 }); // derived key → rotation → alpha, binds it
+    expect(upstreams.get("alpha")?.received).toHaveLength(1);
+
+    // The same dialog WITH a user field: the explicit key suppresses the
+    // derivation — its minus-2 candidate would have hit alpha — so the
+    // unbound user session follows the rotation to bravo.
+    await post({ model: "dual", user: "u-1", messages: turn2 });
+    expect(upstreams.get("bravo")?.received).toHaveLength(1);
+    expect(upstreams.get("alpha")?.received).toHaveLength(1);
+
+    // Without any explicit key the derivation is alive again: alpha.
+    await post({ model: "dual", messages: turn2 });
+    expect(upstreams.get("alpha")?.received).toHaveLength(2);
+
+    await post({ model: "dual", messages: turn2 }, { "x-session-id": "sess-H" }); // header session → rotation → bravo
+    // Even when the derivation would point at alpha (turn 2's key is bound
+    // there), the header session stays on its own bound route.
+    await post({ model: "dual", messages: turn3 }, { "x-session-id": "sess-H" });
+    expect(upstreams.get("bravo")?.received).toHaveLength(3);
+    expect(upstreams.get("alpha")?.received).toHaveLength(2);
+  });
+
+  test("a broken `messages` body derives nothing — clean rotation, no 4xx", async () => {
+    const { logger } = fakeLogger();
+    const { app, upstreams } = await gateway([{ id: "alpha" }, { id: "bravo" }], logger, {}, [dualAlias()]);
+    const post = (messages: unknown) =>
+      app.request("/llm/v1/chat/completions", {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json" },
+        body: JSON.stringify({ model: "dual", messages }),
+      });
+
+    expect((await post("not-an-array")).status).toBe(200);
+    expect((await post([])).status).toBe(200); // empty conversation — nothing to derive
+    expect((await post("not-an-array")).status).toBe(200); // still keyless: pure rotation
+    expect(upstreams.get("alpha")?.received).toHaveLength(2);
+    expect(upstreams.get("bravo")?.received).toHaveLength(1); // no affinity: the requests alternated
+  });
+
+  test("an identical repeated turn does not migrate the derived session", async () => {
+    const { logger } = fakeLogger();
+    const { app, upstreams } = await gateway([{ id: "alpha" }, { id: "bravo" }], logger, {}, [dualAlias()]);
+    const post = (messages: unknown[]) =>
+      app.request("/llm/v1/chat/completions", {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json" },
+        body: JSON.stringify({ model: "dual", messages }),
+      });
+    const turn1 = [{ role: "user", content: "hi" }];
+    const turn2 = [...turn1, { role: "assistant", content: "hello" }, { role: "user", content: "again" }];
+
+    await post(turn1); // rotation → alpha, binds the derived key
+    await post(turn1); // identical repeat: the canonical key is bound → alpha again
+    await post(turn2); // continuation: the minus-2 candidate finds alpha
+    await post(turn2); // identical repeat: the canonical key is bound → alpha again
+    expect(upstreams.get("alpha")?.received).toHaveLength(4);
+    expect(upstreams.get("bravo")?.received).toHaveLength(0); // plain RR would have served two of these
+  });
 });
 
 /* ------------------------------------------------------------------ */
@@ -1664,7 +1809,7 @@ describe("docs namespace: GET /docs and GET /docs/openapi.json", () => {
   });
 
   /**
-   * The nineteen operation paths the artifact always describes — the document
+   * The twenty-five operation paths the artifact always describes — the document
    * is deployment-independent: the auth actions belong to the interface
    * whether or not a given deployment enables the session gate (`:id`/
    * `:alias`/`:name` render as `{id}`/`{alias}`/`{name}` in the OpenAPI
@@ -1680,6 +1825,7 @@ describe("docs namespace: GET /docs and GET /docs/openapi.json", () => {
     "/llm/v1/images/generations",
     "/llm/v1/audio/speech",
     "/llm/v1/responses",
+    "/llm/v1/reasoning",
     "/llm/v1/images/edits",
     "/llm/v1/images/variations",
     "/llm/v1/audio/transcriptions",

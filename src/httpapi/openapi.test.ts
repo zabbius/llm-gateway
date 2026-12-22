@@ -233,7 +233,7 @@ describe("the documenting surface: GET /docs and GET /docs/openapi.json", () => 
     const table = OPENAPI_ROUTES.map((row) => `${row.method} ${openApiPath(row.path)}`).sort();
     // View 3 — the server: what createApp actually mounts (the session gate
     // is on in this fixture, and the runtime store is wired, so the full
-    // thirty-three-operation interface mounts;
+    // thirty-four-operation interface mounts;
     // app.test.ts covers the gate-off deployment variant).
     const mounted = mountedOperations(app);
     // Not more and not less in any view: a mount without a table row, a row

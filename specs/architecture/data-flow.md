@@ -131,7 +131,8 @@ client
    |          LLM surface: GET /llm/v1/models | GET /llm/v1/models/:alias
    |                      | POST /llm/v1/{chat/completions,completions,
    |                        embeddings,moderations,images/generations,
-   |                        audio/speech,responses}   (ADR-019 JSON surface)
+   |                        audio/speech,responses,reasoning}
+   |                                        (ADR-019 JSON surface)
    |                      | POST /llm/v1/{images/edits,images/variations,
    |                        audio/transcriptions,audio/translations}
    |                                                    (ADR-019 D6 multipart)

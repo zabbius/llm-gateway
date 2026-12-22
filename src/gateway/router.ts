@@ -72,14 +72,26 @@ export interface RoutingTable {
   /**
    * Balance- and health-aware route selection (specs/domains/load-balancing.md):
    * with `affinityKey` (session affinity, ADR-009) the bound route wins when
-   * eligible; otherwise the next route the alias may be served by, skipping
-   * `tried` route ids (this request already failed there) and
-   * health-excluded routes. Null → nothing eligible — the dispatch answers
-   * `503`.
+   * eligible; with `affinityPrefixes` each derived-key composite is probed
+   * the same way when no canonical binding serves — the first eligible hit
+   * pre-binds `affinityKey` and wins; otherwise the next route the alias may
+   * be served by, skipping `tried` route ids (this request already failed
+   * there) and health-excluded routes. Null → nothing eligible — the
+   * dispatch answers `503`.
    */
-  select(alias: string, tried?: ReadonlySet<string>, affinityKey?: string): RouteSelection | null;
-  /** Record one attempt's outcome against the selected route's health (and, with a key, the affinity map). */
-  report(selection: RouteSelection, ok: boolean, affinityKey?: string): void;
+  select(
+    alias: string,
+    tried?: ReadonlySet<string>,
+    affinityKey?: string,
+    affinityPrefixes?: readonly string[],
+  ): RouteSelection | null;
+  /**
+   * Record one attempt's outcome against the selected route's health (and,
+   * with a key, the affinity map): a success binds the key and drops the
+   * consumed `affinityPrefixes` composites of the alias; a failure keeps
+   * the existing release-if-matches semantics and never clears prefixes.
+   */
+  report(selection: RouteSelection, ok: boolean, affinityKey?: string, affinityPrefixes?: readonly string[]): void;
 }
 
 /**
@@ -102,9 +114,11 @@ export function createRoutingTable(
 
     routes: (alias: string) => balancer.routesOf(alias),
 
-    select: (alias: string, tried?: ReadonlySet<string>, affinityKey?: string) => balancer.select(alias, tried, affinityKey),
+    select: (alias: string, tried?: ReadonlySet<string>, affinityKey?: string, affinityPrefixes?: readonly string[]) =>
+      balancer.select(alias, tried, affinityKey, affinityPrefixes),
 
-    report: (selection: RouteSelection, ok: boolean, affinityKey?: string) => balancer.report(selection, ok, affinityKey),
+    report: (selection: RouteSelection, ok: boolean, affinityKey?: string, affinityPrefixes?: readonly string[]) =>
+      balancer.report(selection, ok, affinityKey, affinityPrefixes),
   };
 }
 
@@ -158,10 +172,10 @@ export function createRebuildableRoutingTable(
     table: {
       aliases: () => current.aliases(),
       routes: (alias: string) => current.routes(alias),
-      select: (alias: string, tried?: ReadonlySet<string>, affinityKey?: string) =>
-        current.select(alias, tried, affinityKey),
-      report: (selection: RouteSelection, ok: boolean, affinityKey?: string) =>
-        current.report(selection, ok, affinityKey),
+      select: (alias: string, tried?: ReadonlySet<string>, affinityKey?: string, affinityPrefixes?: readonly string[]) =>
+        current.select(alias, tried, affinityKey, affinityPrefixes),
+      report: (selection: RouteSelection, ok: boolean, affinityKey?: string, affinityPrefixes?: readonly string[]) =>
+        current.report(selection, ok, affinityKey, affinityPrefixes),
     },
     get models() {
       return currentModels;

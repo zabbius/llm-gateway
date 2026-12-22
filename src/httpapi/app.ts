@@ -23,7 +23,8 @@
  *                           method table's remaining surface (ADR-019):
  *                           the JSON methods POST /llm/v1/embeddings,
  *                           /llm/v1/moderations, /llm/v1/images/generations,
- *                           /llm/v1/audio/speech, /llm/v1/responses and the
+ *                           /llm/v1/audio/speech, /llm/v1/responses,
+ *                           /llm/v1/reasoning and the
  *                           multipart methods POST /llm/v1/images/edits,
  *                           /llm/v1/images/variations,
  *                           /llm/v1/audio/transcriptions,
@@ -376,7 +377,7 @@ export function createApp(
     "/llm/v1/completions",
     handleCompletions(routing, logger, configuration.server.maxRequestBodyBytes),
   );
-  // The canonical method table's other JSON surface (ADR-019): five more
+  // The canonical method table's other JSON surface (ADR-019): six more
   // POST methods through the same model-scoped dispatch — alias resolution,
   // per-client ACL, balancing/failover, session affinity and the model
   // rewrite are shared; the forwarded upstream path is the table's shared
@@ -401,6 +402,10 @@ export function createApp(
   app.post(
     "/llm/v1/responses",
     handleModelScopedJsonMethod("responses", routing, logger, configuration.server.maxRequestBodyBytes),
+  );
+  app.post(
+    "/llm/v1/reasoning",
+    handleModelScopedJsonMethod("reasoning", routing, logger, configuration.server.maxRequestBodyBytes),
   );
   // The canonical method table's multipart surface (ADR-019 D6): four more
   // POST methods through the same shared dispatch — the body is a

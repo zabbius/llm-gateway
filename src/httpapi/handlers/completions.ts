@@ -3,7 +3,7 @@
  * method table (`upstreams/methods.ts`, ADR-019) — today `POST
  * /llm/v1/chat/completions`, `/llm/v1/completions`, `/llm/v1/embeddings`,
  * `/llm/v1/moderations`, `/llm/v1/images/generations`, `/llm/v1/audio/speech`,
- * `/llm/v1/responses`, `/llm/v1/images/edits`, `/llm/v1/images/variations`,
+ * `/llm/v1/responses`, `/llm/v1/reasoning`, `/llm/v1/images/edits`, `/llm/v1/images/variations`,
  * `/llm/v1/audio/transcriptions` and `/llm/v1/audio/translations`
  * (specs/domains/routing.md, ADR-008, specs/domains/load-balancing.md): parse
  * the OpenAI request body, resolve its `model` field as a configured alias
@@ -42,7 +42,13 @@
  * multipart form part — so a keyed request lands on its bound route whenever
  * that route is eligible; a pre-first-byte failure there releases the binding
  * and the request migrates with failover, re-binding wherever it lands.
- * Keyless requests are served by the pure strategy choice.
+ * Keyless requests are served by the pure strategy choice. On the JSON
+ * methods a request without an explicit key is not keyless for long: when
+ * neither header nor `user` is present, the key is derived from the chat
+ * history — the rolling-chain conversation key of the `messages` array
+ * (src/gateway/conversation-key.ts) plus its continuation prefixes, so a
+ * grown conversation finds the binding its predecessor turn stored. The
+ * multipart methods keep the explicit-only key.
  *
  * Header policy at this boundary (specs/contracts/client-gateway.md): the
  * client's `Authorization` is dropped at the edge and hop-by-hop headers are
@@ -57,6 +63,7 @@ import { findOpenAiMethod } from "../../../upstreams/methods.ts";
 import type { CompletionRequestBody } from "../../types.ts";
 import { type GatewayEnv, type RoutingTable, clientMayUse } from "../../gateway/router.ts";
 import { isPreFirstByteFailure } from "../../gateway/balancer.ts";
+import { conversationAffinity } from "../../gateway/conversation-key.ts";
 import {
   badRequestResponse,
   modelForbiddenResponse,
@@ -168,8 +175,19 @@ function affinityKeyFor(headers: Headers, user: unknown): string | undefined {
 interface RequestBodyPlan {
   /** The client's alias — routing resolution and the per-client ACL read it. */
   readonly alias: string;
-  /** The affinity key (ADR-009): X-Session-Id, else the body's user, else none. */
+  /**
+   * The affinity key (ADR-009): X-Session-Id, else the body's user, else —
+   * JSON bodies with a chat history — the conversation-derived rolling-chain
+   * key of `messages`.
+   */
   readonly affinityKey: string | undefined;
+  /**
+   * The derived key's continuation candidates: carried only when the key
+   * itself was derived (an explicit header/user key never consults them) and
+   * handed to the routing table, which probes them when no canonical binding
+   * serves — how a grown conversation finds its predecessor turn's binding.
+   */
+  readonly affinityPrefixes?: readonly string[];
   /** Build one attempt's body bytes and relay headers for the selected route. */
   readonly attempt: (upstreamModel: string) => { body: Uint8Array; headers: Record<string, string> };
 }
@@ -196,9 +214,17 @@ async function jsonPlan(raw: Request, maxBodyBytes: number): Promise<RequestBody
     return badRequestResponse("you must provide a model parameter");
   }
   const headers = relayedRequestHeaders(raw.headers);
+  // Session affinity (ADR-009): the explicit key — X-Session-Id, else the
+  // body's user — always wins. Only a request without one derives the key
+  // from its chat history (read-only over the parsed body: a body without a
+  // usable `messages` array derives nothing and stays keyless), and only the
+  // derived key carries its continuation prefixes for the table to probe.
+  const explicit = affinityKeyFor(raw.headers, body.user);
+  const derived = explicit === undefined ? conversationAffinity(body.messages) : undefined;
   return {
     alias: body.model,
-    affinityKey: affinityKeyFor(raw.headers, body.user),
+    affinityKey: explicit ?? derived?.canonical,
+    affinityPrefixes: derived?.prefixes,
     attempt: (upstreamModel) => {
       body.model = upstreamModel;
       return { body: Buffer.from(JSON.stringify(body), "utf8"), headers };
@@ -266,7 +292,7 @@ export function handleCompletions(
 /**
  * The shared mount for the surface's other JSON model-scoped methods
  * (ADR-019): `embeddings`, `moderations`, `images/generations`,
- * `audio/speech`, `responses`. Identical resolution, ACL, failover, affinity
+ * `audio/speech`, `responses`, `reasoning`. Identical resolution, ACL, failover, affinity
  * and relay rules as the two completion endpoints — the forwarded upstream
  * `path` is the canonical table's and the client path mirrors it under
  * `/llm/v1` (specs/domains/routing.md endpoint map).
@@ -336,12 +362,13 @@ function dispatch(
     // something that is not a pre-first-byte failure. `tried` carries the
     // route ids this request already failed on; the body stream is rebuilt
     // per attempt (a consumed ReadableStream cannot be forwarded twice).
-    const affinityKey = plan.affinityKey; // ADR-009: X-Session-Id, else user, else none
+    const affinityKey = plan.affinityKey; // ADR-009: X-Session-Id, else user, else the derived conversation key
+    const affinityPrefixes = plan.affinityPrefixes; // derived keys only: continuation candidates for the table
     const tried = new Set<string>();
     let lastFailure: Response | undefined;
 
     for (;;) {
-      const selection = table.select(alias, tried, affinityKey);
+      const selection = table.select(alias, tried, affinityKey, affinityPrefixes);
       if (selection === null) {
         if (lastFailure !== undefined) {
           // Every eligible route failed within this request: the last
@@ -393,7 +420,7 @@ function dispatch(
         // error middleware map it (the single error-mapping place).
         response = await selection.upstream.forward(request);
       } catch (error) {
-        table.report(selection, false, affinityKey);
+        table.report(selection, false, affinityKey, affinityPrefixes);
         log.warn(
           { alias, upstreamId: selection.upstream.id, reason: describe(error) },
           "upstream forward rejected — route marked failed",
@@ -407,7 +434,7 @@ function dispatch(
         // as the relay candidate for failover exhaustion; the failure it
         // supersedes is discarded (its body cancelled — the client would
         // never have seen it).
-        table.report(selection, false, affinityKey);
+        table.report(selection, false, affinityKey, affinityPrefixes);
         tried.add(selection.routeId);
         if (lastFailure !== undefined) void lastFailure.body?.cancel();
         lastFailure = response;
@@ -426,7 +453,7 @@ function dispatch(
 
       // A servable answer — relay unchanged; once this crosses to the client
       // (or streams) there is no failover (specs/domains/load-balancing.md).
-      table.report(selection, true, affinityKey);
+      table.report(selection, true, affinityKey, affinityPrefixes);
       if (lastFailure !== undefined) void lastFailure.body?.cancel();
       return response;
     }

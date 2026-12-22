@@ -743,12 +743,16 @@ describe("startGateway (subprocess, real process)", () => {
       ]);
 
       // POST /llm/v1/chat/completions — dispatch resolves the alias and the
-      // round-robin schedule rotates the alias's two routes.
+      // round-robin schedule rotates the alias's two routes. Four DISTINCT
+      // conversations: each derives its own affinity key from its messages
+      // (ADR-009), every key is unbound, and unbound keys follow the
+      // rotation — an identical repeated dialog would stick to one route
+      // (src/httpapi/app.test.ts).
       for (let i = 0; i < 4; i++) {
         const chatResponse = await fetch(`${base}/llm/v1/chat/completions`, {
           method: "POST",
           headers: bearer(CLIENT_KEY),
-          body: JSON.stringify({ model: "smoke-alias", messages: [{ role: "user", content: "ping" }] }),
+          body: JSON.stringify({ model: "smoke-alias", messages: [{ role: "user", content: `ping-${i}` }] }),
         });
         expect(chatResponse.status).toBe(200);
         const chat = (await chatResponse.json()) as { choices: Array<{ message: { content: string } }> };

@@ -2,11 +2,12 @@
 
 ## Purpose
 
-Selects, for every completion request, which of the alias entry's routes serves it (round-robin or weighted round-robin) and tracks per-route health in memory: a pre-first-byte failure counts against the route, enough consecutive failures open it for a cooldown, cooldown expiry yields a single half-open probe, and an alias whose every route is open answers `503 upstream_unavailable` before any upstream contact. Dispatch order is one upstream per attempt: a failing route is marked and the next eligible route takes the request. Requests carrying a session-affinity key (`X-Session-Id` header, else the `user` field — [ADR-009](../decisions/session-affinity.md)) stick to one route while it stays eligible.
+Selects, for every completion request, which of the alias entry's routes serves it (round-robin or weighted round-robin) and tracks per-route health in memory: a pre-first-byte failure counts against the route, enough consecutive failures open it for a cooldown, cooldown expiry yields a single half-open probe, and an alias whose every route is open answers `503 upstream_unavailable` before any upstream contact. Dispatch order is one upstream per attempt: a failing route is marked and the next eligible route takes the request. Requests carrying a session-affinity key (`X-Session-Id` header, else the `user` field, else the derived conversation key of the JSON methods' `messages` — [ADR-009](../decisions/session-affinity.md)) stick to one route while it stays eligible.
 
 ## Key Files
 
 - `src/gateway/balancer.ts` — the balancer: strategy schedules, selection, per-route health, the session-affinity map, and the failure classifier (`isPreFirstByteFailure`)
+- `src/gateway/conversation-key.ts` — the derived conversation key (ADR-009): the rolling-chain over `messages` — the canonical `conv:` key plus the continuation prefixes the balancer probes
 - `src/gateway/router.ts` — the routing-table facade (`routes`/`select`/`report`) the HTTP layer consumes
 - `src/httpapi/handlers/completions.ts` — the dispatch failover loop: attempt → classify → mark → advance
 - `src/httpapi/errors.ts` — `serviceUnavailableResponse`, the `503 upstream_unavailable` envelope
@@ -24,9 +25,11 @@ interface RouteSelection {
 /** The selection + health surface (wrapped by the routing table). */
 interface RouteBalancer {
   routesOf(alias): ModelRouteConfig[] | null;               // usable routes, config order; null → 404
-  select(alias, tried?, affinityKey?): RouteSelection | null; // affinity pick first; null → nothing eligible → 503
-  report(selection, ok, affinityKey?): void;                // the only state-mutating call (health + affinity)
+  select(alias, tried?, affinityKey?, affinityPrefixes?): RouteSelection | null; // affinity pick first; null → nothing eligible → 503
+  report(selection, ok, affinityKey?, affinityPrefixes?): void; // the only state-mutating call (health + affinity)
 }
+// `affinityKey` is the session-affinity key (ADR-009); `affinityPrefixes` are the
+// derived continuation candidates probed after it (JSON methods, derived key only).
 
 /** Failure classification: a route failed before its first byte… */
 declare function isPreFirstByteFailure(response: Response): boolean;  // status >= 500 || status === 429
@@ -39,18 +42,20 @@ const AFFINITY_MAX_ENTRIES = 10_000; // session→route bindings held at most (L
 
 ## Flow
 
-The dispatch loop (alias already resolved, ACL passed, affinity key = `X-Session-Id` header, else `user`, else none):
+The dispatch loop (alias already resolved, ACL passed, affinity key = `X-Session-Id` header, else `user`, else the derived conversation key on the JSON methods, else none):
 
 ```
 request
    |
    v
-loop: select(alias, tried, affinityKey)
-   |    affinity binding (alias, key) → routeId — ADR-009:
-   |      bound route eligible (untried, healthy)? -> pick it (pointer advances past it;
-   |        cooldown expired -> the pick is the half-open probe); ineligible -> keep the
-   |        binding, fall through
-   |    no key, no binding: scan the strategy schedule from the rotation pointer:
+loop: select(alias, tried, affinityKey, affinityPrefixes)
+   |    affinity probes (alias, key) → routeId — ADR-009, in order:
+   |      the canonical composite eligible (untried, healthy)? -> pick it (pointer
+   |        advances past it; cooldown expired -> the pick is the half-open probe);
+   |        ineligible -> keep the binding, fall through
+   |      then each derived prefix composite in order -> the first eligible hit is an
+   |        affinity win that pre-binds the canonical key to the hit route
+   |    no eligible hit: scan the strategy schedule from the rotation pointer:
    |      skip slots already tried in this request
    |      skip routes open for cooldown or holding a half-open probe
    |    first eligible slot -> selection; rotation pointer := picked slot + 1
@@ -63,10 +68,10 @@ forward (fresh request body per attempt — a consumed stream never crosses twic
    |
    v
 isPreFirstByteFailure(response)?
-   |-- yes: report(route, false, affinityKey) — a binding naming this route is released;
-   |        tried += routeId; loop (next route)
-   `-- no:  report(route, true, affinityKey) — re-binds affinityKey → routeId; relay the
-            response unchanged — final
+   |-- yes: report(route, false, affinityKey, affinityPrefixes) — a binding naming this
+   |        route is released (any key source); tried += routeId; loop (next route)
+   `-- no:  report(route, true, affinityKey, affinityPrefixes) — re-binds affinityKey →
+            routeId and drops the consumed prefixes; relay the response unchanged — final
 ```
 
 Per-route health state machine (`routeId = alias|upstream|model`):
@@ -93,9 +98,10 @@ Per-route health state machine (`routeId = alias|upstream|model`):
 - Once a servable response is handed back (including a `200` SSE stream), the answer is final — no failover after the first streamed byte.
 - An alias whose every route is open answers `503 upstream_unavailable` without any upstream contact; failover exhausted within one request relays the last upstream failure response byte-for-byte — upstream bodies pass through untouched.
 - The thresholds are module constants (`ROUTE_FAILURE_THRESHOLD`, `ROUTE_COOLDOWN_MS`, `AFFINITY_MAX_ENTRIES`); the config grammar carries no health or affinity keys.
-- Session affinity ([ADR-009](../decisions/session-affinity.md)): the key is the `X-Session-Id` header when present and non-empty, else the `user` body field when a non-empty string, else none; bindings are keyed per (alias, key), live in a memory-only LRU map of at most `AFFINITY_MAX_ENTRIES` entries across all aliases, and die on restart. A routing-table rebuild ([ADR-013](../decisions/runtime-management-crud.md) D9) drops them together with the old build's health state, and keys re-bind wherever the next requests land.
-- Every success re-binds the key to the route that served it; a pre-first-byte failure releases the binding only when it names the failed route — a keyed request whose bound route is unhealthy takes the schedule's pick without losing the binding, and a keyed request migrates with failover, re-binding wherever it lands.
-- A keyless request, and any select with no eligible binding, is the pure strategy choice — affinity never reorders or reserves the schedule; an affinity pick is an actual selection and advances the rotation pointer like any other.
+- Session affinity ([ADR-009](../decisions/session-affinity.md)): the key resolves in fixed priority — the `X-Session-Id` header when present and non-empty, else the `user` body field when a non-empty string, else the derived conversation key on the JSON methods (the rolling-chain canonical key of `messages` from `src/gateway/conversation-key.ts`, carried with its minus-2/-3/-4 continuation prefixes; the derivation is skipped whenever an explicit key is present), else none. Bindings are keyed per (alias, key), live in a memory-only LRU map of at most `AFFINITY_MAX_ENTRIES` entries across all aliases, and die on restart; a routing-table rebuild ([ADR-013](../decisions/runtime-management-crud.md) D9) drops them together with the old build's health state, and keys re-bind wherever the next requests land.
+- The affinity probes run in a fixed order — the canonical composite first, then each continuation-prefix composite — and the first eligible hit serves the request as an affinity win; a prefix hit pre-binds the canonical key to the hit route before the strategy scan is reached.
+- The binding lifecycle treats every key source alike: every success re-binds the key to the route that served it and drops the alias's prefix composites consulted for that request (a session holds one canonical entry); a pre-first-byte failure releases a binding only when it names the failed route, so a keyed request migrates with failover and re-binds wherever it lands — the session continues on the new upstream; a schedule-scanned attempt keeps a stale-but-unfailed binding.
+- An affinity pick is an actual selection that advances the rotation pointer like any other pick (a cooldown-expired bound route occupies the half-open probe); a request with no usable key or no eligible binding follows the pure strategy scan, so affinity and keyless traffic share one schedule.
 - The balancer holds no credentials and no config beyond the validated `models` slice and registry-resolved upstream instances.
 
 ## Configuration
@@ -108,14 +114,15 @@ Route weights and the strategy come from the `models` block's `balance` strategy
 - Configurable thresholds: promote the constants into the `balance` block — a config-schema change that also updates `config.example.json` and [configuration.md](./configuration.md) in the same change.
 - Exposing health (breaker states, failure counts) on the management surface reads the balancer's state map — a [gateway-management.md](../contracts/gateway-management.md) change; today no HTTP surface serves balancer state (the status probe is the fixed `{ status, authenticated }` pair, and the ADR-013 CRUD answers carry one-shot probe reports, not breaker state).
 - Strategies with other inputs (least-connections, P2C) replace the schedule scan in `select`; `report` stays the single outcome channel.
-- Configurable affinity: other key sources (cookie, additional headers) or a config-promoted map bound are client-surface changes ([client-gateway.md](../contracts/client-gateway.md)) plus an `affinity` extraction change in the dispatch handler — an ADR first ([ADR-009](../decisions/session-affinity.md) fixed the MVP key priority).
+- Configurable affinity: other key sources (cookie, additional headers) or a config-promoted key priority are client-surface changes ([client-gateway.md](../contracts/client-gateway.md)) plus an `affinity` extraction change in the dispatch handler — an ADR first ([ADR-009](../decisions/session-affinity.md) fixed the MVP key priority).
+- A changed derivation (canonicalization, candidate window) is a same-change swap in `src/gateway/conversation-key.ts` under a new `CONVERSATION_KEY_TAG`: the derived keys re-namespace, in-memory bindings re-bind conservatively, and the balancer and the dispatch stay untouched.
 
 ## Related Specs
 
 - [Routing](./routing.md) — the alias table this balancer backs (existence, ACL, catalog)
 - [Data flow](../architecture/data-flow.md) — where selection and failover sit in the request lifecycle
 - [Upstream contract](./upstreams/upstream-contract.md) — what `forward()` answers (the classification's input)
-- [Client <-> Gateway contract](../contracts/client-gateway.md) — the `503 upstream_unavailable` envelope, the relay rules, and the `X-Session-Id` header
-- [ADR-009](../decisions/session-affinity.md) — the session-affinity decision: key priority, binding lifecycle, bounded map
+- [Client <-> Gateway contract](../contracts/client-gateway.md) — the `503 upstream_unavailable` envelope, the relay rules, and the session-affinity keys
+- [ADR-009](../decisions/session-affinity.md) — the session-affinity decision: key priority (explicit + derived conversation key), binding lifecycle, bounded map
 - [ADR-013](../decisions/runtime-management-crud.md) — the runtime CRUD whose models mutations rebuild the table: the health/affinity reset is D9's consequence
 - [Configuration](./configuration.md) — the `balance` block and route weight grammar

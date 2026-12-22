@@ -1,7 +1,7 @@
 /**
  * The wire-contract description module — the OpenAPI document's single
  * source: zod schemas for every gateway-served JSON shape, the
- * `describeRoute` operation configs for all thirty-three routes, and the
+ * `describeRoute` operation configs for all thirty-four routes, and the
  * document options (title, servers, the two security schemes).
  * Descriptive only: nothing here validates a request or a response
  * (no `validator()` middleware — request handling stays exactly as it
@@ -126,7 +126,9 @@ export const ModelListSchema = z.object({
  * field (`messages`, `prompt`, `temperature`, …) is forwarded upstream
  * verbatim — the upstream's verdict on it, not the gateway's. `stream`
  * switches the relayed answer to SSE; `user` is the session-affinity
- * fallback key (ADR-009) after the `X-Session-Id` header.
+ * fallback key (ADR-009) after the `X-Session-Id` header, and a request
+ * with neither derives its conversation key from the `messages` history
+ * (ADR-009, `src/gateway/conversation-key.ts`).
  * ------------------------------------------------------------------ */
 
 /** The chat-completions request body as the gateway surface sees it. */
@@ -153,7 +155,9 @@ export const CompletionsRequestSchema = z.looseObject({
  * where the upstream API would default it — the alias must be resolvable),
  * `stream` where the method streams SSE, `user` where the OpenAI method
  * defines it (also the ADR-009 affinity fallback after the `X-Session-Id`
- * header — read by the dispatch on any body that carries it).
+ * header — read by the dispatch on any body that carries it; a body with a
+ * `messages` array and no explicit key additionally derives its conversation
+ * key, ADR-009).
  * ------------------------------------------------------------------ */
 
 /** The embeddings request body. */
@@ -182,6 +186,11 @@ export const AudioSpeechRequestSchema = z.looseObject({
 export const ResponsesRequestSchema = z.looseObject({
   model: z.string().min(1),
   stream: z.boolean().optional(),
+});
+
+/** The reasoning request body — provider-dependent; only `model` is the gateway's own. */
+export const ReasoningRequestSchema = z.looseObject({
+  model: z.string().min(1),
 });
 
 /* ------------------------------------------------------------------ *
@@ -597,8 +606,10 @@ export const LogoutResponseSchema = z.object({ authenticated: z.literal(false) }
 /**
  * The session-affinity key (ADR-009) on the completion routes: present and
  * non-empty → the affinity key for the request (the `user` body field is
- * the fallback). Forwarded upstream best-effort; bindings are in-memory
- * and die on restart — a routing optimization, never a guarantee.
+ * the fallback; a JSON body carrying a `messages` array with no explicit
+ * key derives its conversation key from the chat history). Forwarded
+ * upstream best-effort; bindings are in-memory and die on restart — a
+ * routing optimization, never a guarantee.
  */
 const SESSION_AFFINITY_PARAMETER = {
   name: "X-Session-Id",
@@ -606,7 +617,7 @@ const SESSION_AFFINITY_PARAMETER = {
   required: false,
   schema: { type: "string" },
   description:
-    "Session-affinity key (ADR-009): keyed requests are served best-effort by their bound route; else the `user` body field is used, else the pure balancer choice.",
+    "Session-affinity key (ADR-009): keyed requests are served best-effort by their bound route; else the `user` body field is used; else, when the JSON body carries a `messages` array, the derived conversation key; else the pure balancer choice.",
 } as const;
 
 /** The `:id` path parameter of the upstream-scoped management mounts. */
@@ -751,7 +762,7 @@ export const ROUTE_DESCRIPTIONS = {
     operationId: "createChatCompletion",
     summary: "Chat completions (relayed)",
     description:
-      "Resolves `body.model` as a configured alias (ADR-008), enforces the per-client ACL, then relays the balance-selected route's answer byte-for-byte — `text/event-stream` when `stream: true`, with no failover once the stream starts (specs/domains/load-balancing.md). The only body transformation: `model` is rewritten to the selected route's provider-native model. Gateway-side failures (400/403/404/413/503) are answered before any upstream contact; a relayed upstream failure passes through untouched unless every eligible route failed pre-first-byte (failover, ADR-009 affinity key: `X-Session-Id`, else `user`).",
+      "Resolves `body.model` as a configured alias (ADR-008), enforces the per-client ACL, then relays the balance-selected route's answer byte-for-byte — `text/event-stream` when `stream: true`, with no failover once the stream starts (specs/domains/load-balancing.md). The only body transformation: `model` is rewritten to the selected route's provider-native model. Gateway-side failures (400/403/404/413/503) are answered before any upstream contact; a relayed upstream failure passes through untouched unless every eligible route failed pre-first-byte (failover, ADR-009 affinity key: `X-Session-Id`, else `user`, else the derived conversation key).",
     security: [{ bearerAuth: [] }],
     parameters: [SESSION_AFFINITY_PARAMETER],
     requestBody: {
@@ -825,7 +836,7 @@ export const ROUTE_DESCRIPTIONS = {
     operationId: "createEmbedding",
     summary: "Embeddings (relayed)",
     description:
-      "The canonical method table's embeddings surface (ADR-019) — identical resolution, ACL, failover, affinity and relay rules as the chat endpoint: resolves `body.model` as a configured alias (ADR-008), enforces the per-client ACL, then relays the balance-selected route's answer byte-for-byte. It differs only in the forwarded upstream path (`embeddings`) and the accepted OpenAI body shape (vector-request fields pass through verbatim like every non-`model` field). Gateway-side failures (400/403/404/413/503) are answered before any upstream contact; a relayed upstream failure passes through untouched unless every eligible route failed pre-first-byte (failover, ADR-009 affinity key: `X-Session-Id`, else `user`).",
+      "The canonical method table's embeddings surface (ADR-019) — identical resolution, ACL, failover, affinity and relay rules as the chat endpoint: resolves `body.model` as a configured alias (ADR-008), enforces the per-client ACL, then relays the balance-selected route's answer byte-for-byte. It differs only in the forwarded upstream path (`embeddings`) and the accepted OpenAI body shape (vector-request fields pass through verbatim like every non-`model` field). Gateway-side failures (400/403/404/413/503) are answered before any upstream contact; a relayed upstream failure passes through untouched unless every eligible route failed pre-first-byte (failover, ADR-009 affinity key: `X-Session-Id`, else `user`, else the derived conversation key).",
     security: [{ bearerAuth: [] }],
     parameters: [SESSION_AFFINITY_PARAMETER],
     requestBody: {
@@ -847,7 +858,7 @@ export const ROUTE_DESCRIPTIONS = {
     operationId: "createModeration",
     summary: "Moderations (relayed)",
     description:
-      "The canonical method table's moderations surface (ADR-019) — identical resolution, ACL, failover, affinity and relay rules as the chat endpoint: resolves `body.model` as a configured alias (ADR-008), enforces the per-client ACL, then relays the balance-selected route's answer byte-for-byte. It differs only in the forwarded upstream path (`moderations`) and the accepted OpenAI body shape (classification-request fields pass through verbatim like every non-`model` field). `model` is required on the gateway surface even where the upstream API would default it — the alias must be resolvable. Gateway-side failures (400/403/404/413/503) are answered before any upstream contact; a relayed upstream failure passes through untouched unless every eligible route failed pre-first-byte (failover, ADR-009 affinity key: `X-Session-Id`, else `user`).",
+      "The canonical method table's moderations surface (ADR-019) — identical resolution, ACL, failover, affinity and relay rules as the chat endpoint: resolves `body.model` as a configured alias (ADR-008), enforces the per-client ACL, then relays the balance-selected route's answer byte-for-byte. It differs only in the forwarded upstream path (`moderations`) and the accepted OpenAI body shape (classification-request fields pass through verbatim like every non-`model` field). `model` is required on the gateway surface even where the upstream API would default it — the alias must be resolvable. Gateway-side failures (400/403/404/413/503) are answered before any upstream contact; a relayed upstream failure passes through untouched unless every eligible route failed pre-first-byte (failover, ADR-009 affinity key: `X-Session-Id`, else `user`, else the derived conversation key).",
     security: [{ bearerAuth: [] }],
     parameters: [SESSION_AFFINITY_PARAMETER],
     requestBody: {
@@ -869,7 +880,7 @@ export const ROUTE_DESCRIPTIONS = {
     operationId: "createImage",
     summary: "Image generations (relayed)",
     description:
-      "The canonical method table's JSON image surface (ADR-019) — identical resolution, ACL, failover, affinity and relay rules as the chat endpoint: resolves `body.model` as a configured alias (ADR-008), enforces the per-client ACL, then relays the balance-selected route's answer byte-for-byte. It differs only in the forwarded upstream path (`images/generations`) and the accepted OpenAI body shape (image-request fields pass through verbatim like every non-`model` field). `model` is required on the gateway surface even where the upstream API would default it — the alias must be resolvable. Gateway-side failures (400/403/404/413/503) are answered before any upstream contact; a relayed upstream failure passes through untouched unless every eligible route failed pre-first-byte (failover, ADR-009 affinity key: `X-Session-Id`, else `user`).",
+      "The canonical method table's JSON image surface (ADR-019) — identical resolution, ACL, failover, affinity and relay rules as the chat endpoint: resolves `body.model` as a configured alias (ADR-008), enforces the per-client ACL, then relays the balance-selected route's answer byte-for-byte. It differs only in the forwarded upstream path (`images/generations`) and the accepted OpenAI body shape (image-request fields pass through verbatim like every non-`model` field). `model` is required on the gateway surface even where the upstream API would default it — the alias must be resolvable. Gateway-side failures (400/403/404/413/503) are answered before any upstream contact; a relayed upstream failure passes through untouched unless every eligible route failed pre-first-byte (failover, ADR-009 affinity key: `X-Session-Id`, else `user`, else the derived conversation key).",
     security: [{ bearerAuth: [] }],
     parameters: [SESSION_AFFINITY_PARAMETER],
     requestBody: {
@@ -891,7 +902,7 @@ export const ROUTE_DESCRIPTIONS = {
     operationId: "createSpeech",
     summary: "Audio speech (relayed)",
     description:
-      "The canonical method table's JSON audio surface (ADR-019) — identical resolution, ACL, failover, affinity and relay rules as the chat endpoint: resolves `body.model` as a configured alias (ADR-008), enforces the per-client ACL, then relays the balance-selected route's answer byte-for-byte. It differs only in the forwarded upstream path (`audio/speech`) and the accepted OpenAI body shape (speech-request fields pass through verbatim like every non-`model` field). The answer is the upstream's audio bytes relayed untouched — never SSE. Gateway-side failures (400/403/404/413/503) are answered before any upstream contact; a relayed upstream failure passes through untouched unless every eligible route failed pre-first-byte (failover, ADR-009 affinity key: `X-Session-Id`, else `user`).",
+      "The canonical method table's JSON audio surface (ADR-019) — identical resolution, ACL, failover, affinity and relay rules as the chat endpoint: resolves `body.model` as a configured alias (ADR-008), enforces the per-client ACL, then relays the balance-selected route's answer byte-for-byte. It differs only in the forwarded upstream path (`audio/speech`) and the accepted OpenAI body shape (speech-request fields pass through verbatim like every non-`model` field). The answer is the upstream's audio bytes relayed untouched — never SSE. Gateway-side failures (400/403/404/413/503) are answered before any upstream contact; a relayed upstream failure passes through untouched unless every eligible route failed pre-first-byte (failover, ADR-009 affinity key: `X-Session-Id`, else `user`, else the derived conversation key).",
     security: [{ bearerAuth: [] }],
     parameters: [SESSION_AFFINITY_PARAMETER],
     requestBody: {
@@ -913,7 +924,7 @@ export const ROUTE_DESCRIPTIONS = {
     operationId: "createResponse",
     summary: "Responses (relayed)",
     description:
-      "The canonical method table's responses surface (ADR-019) — identical resolution, ACL, failover, affinity and relay rules as the chat endpoint: resolves `body.model` as a configured alias (ADR-008), enforces the per-client ACL, then relays the balance-selected route's answer byte-for-byte. It differs only in the forwarded upstream path (`responses`) and the accepted OpenAI body shape (stateful-response fields pass through verbatim like every non-`model` field). With `stream: true` the SSE event stream is relayed chunk-by-chunk as received — the gateway never injects `stream: false`, never parses SSE, and there is no failover once the stream starts (ADR-019 D5). Gateway-side failures (400/403/404/413/503) are answered before any upstream contact; a relayed upstream failure passes through untouched unless every eligible route failed pre-first-byte (failover, ADR-009 affinity key: `X-Session-Id`).",
+      "The canonical method table's responses surface (ADR-019) — identical resolution, ACL, failover, affinity and relay rules as the chat endpoint: resolves `body.model` as a configured alias (ADR-008), enforces the per-client ACL, then relays the balance-selected route's answer byte-for-byte. It differs only in the forwarded upstream path (`responses`) and the accepted OpenAI body shape (stateful-response fields pass through verbatim like every non-`model` field). With `stream: true` the SSE event stream is relayed chunk-by-chunk as received — the gateway never injects `stream: false`, never parses SSE, and there is no failover once the stream starts (ADR-019 D5). Gateway-side failures (400/403/404/413/503) are answered before any upstream contact; a relayed upstream failure passes through untouched unless every eligible route failed pre-first-byte (failover, ADR-009 affinity key: `X-Session-Id`, else `user`, else the derived conversation key).",
     security: [{ bearerAuth: [] }],
     parameters: [SESSION_AFFINITY_PARAMETER],
     requestBody: {
@@ -924,6 +935,28 @@ export const ROUTE_DESCRIPTIONS = {
       "200": {
         description:
           "The upstream's response object relayed unchanged — `application/json`, or `text/event-stream` when `stream` is true (the SSE events exactly as the upstream emits them); relayed upstream error bodies pass through untouched.",
+      },
+      ...relayedRouteFailures(),
+    },
+  },
+
+  /** `POST /llm/v1/reasoning` — the reasoning surface (ADR-019). */
+  createReasoning: {
+    tags: ["LLM"],
+    operationId: "createReasoning",
+    summary: "Reasoning (relayed)",
+    description:
+      "The canonical method table's reasoning surface (ADR-019) — a provider-dependent method: identical resolution, ACL, failover, affinity and relay rules as the chat endpoint (resolves `body.model` as a configured alias (ADR-008), enforces the per-client ACL, relays the balance-selected route's answer byte-for-byte), while the verdict on whether the addressed upstream supports the method at all comes from the upstream — an upstream without it answers its own error body, relayed unchanged. The request shape beyond `model` is provider-native and forwarded verbatim like every non-`model` field; with `stream: true` the SSE event stream is relayed chunk-by-chunk as received — the gateway never injects `stream: false`, never parses SSE, and there is no failover once the stream starts (ADR-019 D5). Gateway-side failures (400/403/404/413/503) are answered before any upstream contact; a relayed upstream failure passes through untouched unless every eligible route failed pre-first-byte (failover, ADR-009 affinity key: `X-Session-Id`, else `user`, else the derived conversation key).",
+    security: [{ bearerAuth: [] }],
+    parameters: [SESSION_AFFINITY_PARAMETER],
+    requestBody: {
+      required: true,
+      content: { "application/json": { schema: resolver(ReasoningRequestSchema) } },
+    },
+    responses: {
+      "200": {
+        description:
+          "The upstream's answer relayed unchanged — the body and content type exactly as the upstream serves them (`application/json`, or `text/event-stream` when the client asked to stream and the upstream answers in SSE, ADR-019 D5); relayed upstream error bodies pass through untouched.",
       },
       ...relayedRouteFailures(),
     },
@@ -994,7 +1027,7 @@ export const ROUTE_DESCRIPTIONS = {
     operationId: "createAudioTranscription",
     summary: "Audio transcriptions (multipart, relayed)",
     description:
-      "The canonical method table's multipart transcription surface (ADR-019 D6) — identical resolution, ACL, failover, affinity and relay rules as the chat endpoint: the `model` form part is resolved as a configured alias (ADR-008), the per-client ACL enforced, then the balance-selected route's answer relayed byte-for-byte. The form is buffered whole under `server.maxRequestBodyBytes`, the `model` part is rewritten per failover attempt and the form rebuilt at a fresh gateway boundary (the relayed `Content-Type` rewritten to match) — every other part (`file`, `prompt`, `response_format`, …) preserved byte-for-byte, the audio bytes never parsed, transformed or logged. Gateway-side failures (400/403/404/413/503) are answered before any upstream contact; a relayed upstream failure passes through untouched unless every eligible route failed pre-first-byte (failover, ADR-009 affinity key: `X-Session-Id`).",
+      "The canonical method table's multipart transcription surface (ADR-019 D6) — identical resolution, ACL, failover, affinity and relay rules as the chat endpoint: the `model` form part is resolved as a configured alias (ADR-008), the per-client ACL enforced, then the balance-selected route's answer relayed byte-for-byte. The form is buffered whole under `server.maxRequestBodyBytes`, the `model` part is rewritten per failover attempt and the form rebuilt at a fresh gateway boundary (the relayed `Content-Type` rewritten to match) — every other part (`file`, `prompt`, `response_format`, …) preserved byte-for-byte, the audio bytes never parsed, transformed or logged. Gateway-side failures (400/403/404/413/503) are answered before any upstream contact; a relayed upstream failure passes through untouched unless every eligible route failed pre-first-byte (failover, ADR-009 affinity key: `X-Session-Id`, else `user`, else the derived conversation key).",
     security: [{ bearerAuth: [] }],
     parameters: [SESSION_AFFINITY_PARAMETER],
     requestBody: {
@@ -1018,7 +1051,7 @@ export const ROUTE_DESCRIPTIONS = {
     operationId: "createAudioTranslation",
     summary: "Audio translations (multipart, relayed)",
     description:
-      "The canonical method table's multipart translation surface (ADR-019 D6) — identical resolution, ACL, failover, affinity and relay rules as the chat endpoint: the `model` form part is resolved as a configured alias (ADR-008), the per-client ACL enforced, then the balance-selected route's answer relayed byte-for-byte. The form is buffered whole under `server.maxRequestBodyBytes`, the `model` part is rewritten per failover attempt and the form rebuilt at a fresh gateway boundary (the relayed `Content-Type` rewritten to match) — every other part (`file`, `prompt`, `response_format`, …) preserved byte-for-byte, the audio bytes never parsed, transformed or logged. Gateway-side failures (400/403/404/413/503) are answered before any upstream contact; a relayed upstream failure passes through untouched unless every eligible route failed pre-first-byte (failover, ADR-009 affinity key: `X-Session-Id`).",
+      "The canonical method table's multipart translation surface (ADR-019 D6) — identical resolution, ACL, failover, affinity and relay rules as the chat endpoint: the `model` form part is resolved as a configured alias (ADR-008), the per-client ACL enforced, then the balance-selected route's answer relayed byte-for-byte. The form is buffered whole under `server.maxRequestBodyBytes`, the `model` part is rewritten per failover attempt and the form rebuilt at a fresh gateway boundary (the relayed `Content-Type` rewritten to match) — every other part (`file`, `prompt`, `response_format`, …) preserved byte-for-byte, the audio bytes never parsed, transformed or logged. Gateway-side failures (400/403/404/413/503) are answered before any upstream contact; a relayed upstream failure passes through untouched unless every eligible route failed pre-first-byte (failover, ADR-009 affinity key: `X-Session-Id`, else `user`, else the derived conversation key).",
     security: [{ bearerAuth: [] }],
     parameters: [SESSION_AFFINITY_PARAMETER],
     requestBody: {
@@ -1534,7 +1567,7 @@ export const OPENAPI_DOCUMENT_OPTIONS: Partial<GenerateSpecOptions> = {
       {
         name: "LLM",
         description:
-          "The OpenAI-compatible client surface (`/llm/v1/*`): the alias catalog and the canonical method table's relayed JSON methods (ADR-019) — chat/completions, completions, embeddings, moderations, images/generations, audio/speech, responses. Client auth is the per-client Bearer key when a `clients` block is configured (ADR-007).",
+          "The OpenAI-compatible client surface (`/llm/v1/*`): the alias catalog and the canonical method table's relayed JSON methods (ADR-019) — chat/completions, completions, embeddings, moderations, images/generations, audio/speech, responses, reasoning. Client auth is the per-client Bearer key when a `clients` block is configured (ADR-007).",
       },
       {
         name: "Management",
@@ -1583,6 +1616,7 @@ export const OPENAPI_ROUTES = [
   { key: "createImage", method: "POST", path: "/llm/v1/images/generations" },
   { key: "createSpeech", method: "POST", path: "/llm/v1/audio/speech" },
   { key: "createResponse", method: "POST", path: "/llm/v1/responses" },
+  { key: "createReasoning", method: "POST", path: "/llm/v1/reasoning" },
   { key: "createImageEdit", method: "POST", path: "/llm/v1/images/edits" },
   { key: "createImageVariation", method: "POST", path: "/llm/v1/images/variations" },
   { key: "createAudioTranscription", method: "POST", path: "/llm/v1/audio/transcriptions" },
