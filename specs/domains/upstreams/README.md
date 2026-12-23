@@ -155,6 +155,7 @@ stop() (SIGINT/SIGTERM, a test, an embedding host)
 - `dispose()` is optional, idempotent, and never throws. The registry calls it on the instance a runtime `replace`/`remove` retires and, in config order, on every instance when the entry point stops the gateway — before the listener closes. Replacing or removing a SOCKS-proxied upstream therefore ends its in-flight proxied streams, the replacement already receiving new requests.
 - Upstreams relay requests and responses without interpreting or transforming payload bytes (the `model` rewrite lives in routing).
 - `listModels()` exposes only models of its own upstream, with provider-native unprefixed ids; the client-facing model namespace (aliases, ADR-008) never touches upstream entries.
+- When the `dumps` channel is enabled ([ADR-023](../../decisions/023-debug-session-dumps.md)), a forwarded request's `ProxyRequest.diag` scope lets the upstream append what it knows beyond the dispatch's seeded view — its own outbound endpoint, its own credential-bearing headers (masked through `redactHead`), the body exactly as sent, the provider's raw response before any local transformation — and report the session sid it minted; the appends never block or throw into the relay, and the probe/listing legs (`connect()` / `listModels()` / `discover()`) carry no diag and are never dumped.
 
 ## Configuration
 
@@ -166,11 +167,13 @@ Provided entirely by the `upstreams` array of the gateway config — one entry p
 - An upstream type developed in an external repository integrates mount → shim → register (ADR-018 D6): mount — the type's folder lands as a git submodule under `upstreams/<type>/` (or an npm dependency); shim — a `src/upstreams/<name>.ts` re-export gives it the stable src-side address; register — one `UPSTREAM_MODULES` entry. Requirements: the submodule ships TypeScript sources (the gateway imports `.ts` directly and typechecks the mounted code — no build artifacts), and CI initializes submodules (`git submodule update --init`) before typecheck and tests.
 - Per-upstream behavior (timeouts, header policy) stays local to each upstream module.
 - A new upstream that honors `proxy` reuses the transport primitives in `upstreams/proxy.ts` (fetch path: `fetch(url, { proxy: transport.fetchUrl })`; a path that opens its own sockets: `openConnectTunnel`) and stops a `socks5://` bridge from its `dispose()` — nothing in the registry or the config store is proxy-aware.
+- A new upstream that knows more of its true wire than the dispatch tees through `ProxyRequest.diag` with the engine's capture helpers (`appendUpstreamWire` / `appendUpstreamWireResponse` / `tapUpstreamWireResponse` in `src/diagnostics/dumps.ts`): request/response chunks onto the attempt's legs, heads masked through `scope.redactHead`, the sid through `noteClientSid` — the engine needs nothing new per upstream (ADR-023; [diagnostics.md](../diagnostics.md)).
 
 ## Related Specs
 
 - [Upstream contract](./upstream-contract.md) — the interface and connect→serve lifecycle every upstream implements
 - [OpenAI-compatible upstream](./openai-compatible.md) — the MVP provider implementation
+- [Diagnostics](../diagnostics.md) — the debug dump channel the upstream taps serve (ADR-023)
 - [Routing](../routing.md) — consumes the registry to resolve the routes aliases select ([ADR-008](../../decisions/alias-table-routing.md))
 - [Configuration](../configuration.md) — where `(type, id, baseUrl, apiKey, tlsFingerprint?, proxy?)` entries come from
 - [ADR-004: per-upstream TLS SPKI pinning](../../decisions/per-upstream-tls-pinning.md) — the `tlsFingerprint` semantics shared by this domain

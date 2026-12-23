@@ -59,6 +59,7 @@
  * never relayed; everything else is handed to the upstream best-effort, and
  * the upstream enforces the outbound whitelist and attaches its own
  * credentials.
+ *
  */
 import type pino from "pino";
 import { createHash } from "node:crypto";
@@ -83,8 +84,8 @@ import {
   findPart,
   newMultipartBoundary,
   partText,
-  readJsonBody,
   readMultipartBody,
+  readRawBody,
   setPartValue,
 } from "../body.ts";
 
@@ -255,15 +256,17 @@ interface RequestBodyPlan {
 }
 
 /**
- * The JSON body plan: parse under the cap, validate the OpenAI object shape
- * and its `model`, then re-serialize per attempt with the rewritten model —
- * the only transformation routing makes (D3). Every other field is forwarded
- * as received.
+ * The JSON body plan: read the raw bytes under the cap, parse, validate the
+ * OpenAI object shape and its `model`, then re-serialize per attempt with
+ * the rewritten model — the only transformation routing makes (D3). Every
+ * other field is forwarded as received.
  */
 async function jsonPlan(raw: Request, maxBodyBytes: number): Promise<RequestBodyPlan | Response> {
+  let bytes: Buffer;
   let parsed: unknown;
   try {
-    parsed = await readJsonBody(raw, maxBodyBytes);
+    bytes = await readRawBody(raw, maxBodyBytes);
+    parsed = JSON.parse(bytes.toString("utf8"));
   } catch (error) {
     if (error instanceof BodyLimitError) return payloadTooLargeResponse();
     return badRequestResponse("We could not parse the JSON body of your request.");
@@ -416,9 +419,13 @@ function dispatch(
   maxBodyBytes: number,
   readPlan: (raw: Request, maxBodyBytes: number) => Promise<RequestBodyPlan | Response>,
 ): Handler<GatewayEnv> {
-  const log = parentLogger.child({ component: "router" });
+  const logger = parentLogger.child({ component: "router" });
 
   return async (c: Context<GatewayEnv>) => {
+    // Per-request child logger: the request id bound once, so every line
+    // this dispatch logs (resolved / attempt / failover) of one request
+    // carries the same correlation id (specs/domains/observability.md).
+    const log = logger.child({ requestId: c.get("requestId") });
     const plan = await readPlan(c.req.raw, maxBodyBytes);
     if (plan instanceof Response) return plan;
 
@@ -535,7 +542,6 @@ function dispatch(
         },
         "upstream attempt completed",
       );
-
       if (isPreFirstByteFailure(response)) {
         // Pre-first-byte failure: the attempt fails over to the next eligible
         // route. Whether it also poisons the route's health is the failure's

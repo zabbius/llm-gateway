@@ -138,6 +138,11 @@ export class OpenAICompatibleUpstream implements Upstream {
   /** The frozen startup snapshot `connect()` retained; undefined before it ran or when the probe failed. */
   private snapshot: UpstreamStatus | undefined;
 
+  /** Trace gate — defensive over capture-fake loggers without isLevelEnabled. */
+  private get traceOn(): boolean {
+    return typeof this.logger.isLevelEnabled === "function" && this.logger.isLevelEnabled("trace");
+  }
+
   constructor(config: UpstreamConfig, logger: pino.Logger, timeouts: OpenAICompatibleTimeouts = {}) {
     this.id = config.id;
     this.type = config.type;
@@ -249,8 +254,7 @@ export class OpenAICompatibleUpstream implements Upstream {
     }, this.timeouts.forwardMs);
     forwardTimer.unref();
     const forwardStarted = Date.now();
-    const traceEnabled =
-      typeof this.logger.isLevelEnabled === "function" ? this.logger.isLevelEnabled("trace") : false;
+    const traceEnabled = this.traceOn;
     if (traceEnabled) {
       // Outbound forensics: header NAMES only (never values — the apiKey
       // rides here), body identity stays at the dispatcher's seam.
@@ -273,7 +277,7 @@ export class OpenAICompatibleUpstream implements Upstream {
     } catch (error) {
       clearTimeout(forwardTimer);
       if (traceEnabled) this.logger.trace({ path: request.path, ms: Date.now() - forwardStarted }, "outbound request failed before response headers");
-      if (forwardTimedOut) return this.unreachableResponse(error, true);
+      if (forwardTimedOut) return this.unreachableResponse(error, true, { path: request.path, elapsedMs: Date.now() - forwardStarted });
       // a proxy failure is its own fact (ADR-015): the upstream was never
       // reached because the configured proxy refused or failed the
       // connection — neither a timeout nor a relayable upstream body, and
@@ -284,7 +288,7 @@ export class OpenAICompatibleUpstream implements Upstream {
       // Without a pin the pre-existing mapping stays: any TLS failure is
       // just "unreachable" (504 upstream_timeout).
       if (this.tlsFingerprint !== undefined && isTlsFailure(error)) return this.tlsFailureResponse(error);
-      return this.unreachableResponse(error, false);
+      return this.unreachableResponse(error, false, { path: request.path, elapsedMs: Date.now() - forwardStarted });
     }
 
     const contentType = upstream.headers.get("content-type") ?? "";
@@ -668,10 +672,36 @@ export class OpenAICompatibleUpstream implements Upstream {
     return headers;
   }
 
-  /** Upstream unreachable / timed out → synthesized `504 upstream_timeout`. */
-  private unreachableResponse(error: unknown, timedOut: boolean): Response {
+  /**
+   * Upstream unreachable / timed out → synthesized `504 upstream_timeout`.
+   * The error line stays the two-field fact (`{ code, reason }`); at trace
+   * level the connection forensics line adds the error's identity and
+   * bounded cause chain, the elapsed clock of the failed call, the upstream
+   * host and the outbound path — payload-free throughout.
+   */
+  private unreachableResponse(
+    error: unknown,
+    timedOut: boolean,
+    trace: { path: string; elapsedMs: number },
+  ): Response {
     const reason = timedOut ? "timeout" : describe(error);
     this.logger.error({ code: "upstream_timeout", reason }, "upstream unreachable — synthesizing 504");
+    if (this.traceOn) {
+      const { errName, errMessage, errCause } = errorForensics(error);
+      this.logger.trace(
+        {
+          code: "upstream_timeout",
+          timedOut,
+          errName,
+          errMessage,
+          errCause,
+          elapsedMs: trace.elapsedMs,
+          host: hostOf(this.baseUrl),
+          path: trace.path,
+        },
+        "upstream unreachable — connection forensics",
+      );
+    }
     return synthesizedError(504, "upstream_timeout", `upstream "${this.id}" is unreachable: ${reason}`);
   }
 
@@ -889,6 +919,60 @@ function toModelEntry(value: unknown): ModelEntry {
 
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** The upstream host of one URL for the trace lines — config topology
+ *  (coordinates, never credentials); undefined when it does not parse. */
+function hostOf(url: string): string | undefined {
+  try {
+    return new URL(url).host;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Depth and per-hop length bounds of one `cause`-chain description — a
+ *  deep or cyclic chain cannot grow a trace line without limit. */
+const CAUSE_CHAIN_DEPTH = 5;
+const CAUSE_CHAIN_HOP_MAX = 200;
+
+/**
+ * The bounded `cause` chain of one error: `Name: message` hops joined with
+ * " <- ", depth-capped and length-capped per hop. Error messages are the
+ * transport's own facts (the class the error line's `reason` already
+ * carries — SECURITY.md allows failure reasons in the log); request bytes
+ * never pass through here. `null` when the error carries no chain.
+ */
+function describeCauseChain(error: unknown): string | null {
+  let cause: unknown = (error as { cause?: unknown } | null)?.cause;
+  const hops: string[] = [];
+  while (cause !== null && cause !== undefined && hops.length < CAUSE_CHAIN_DEPTH) {
+    const record = cause as { name?: unknown; message?: unknown; cause?: unknown };
+    const name = typeof record.name === "string" && record.name !== "" ? record.name : "Error";
+    const message = typeof record.message === "string" ? record.message : String(record.message ?? "");
+    hops.push(`${name}: ${message.slice(0, CAUSE_CHAIN_HOP_MAX)}`);
+    cause = record.cause;
+  }
+  return hops.length === 0 ? null : hops.join(" <- ");
+}
+
+/**
+ * The payload-free forensics of one error for the trace lines: its own
+ * name and message plus the bounded `cause` chain (`null` when there is
+ * none — the field stays present so every trace line carries the same
+ * shape).
+ */
+function errorForensics(error: unknown): {
+  errName: string;
+  errMessage: string;
+  errCause: string | null;
+} {
+  const name = (error as { name?: unknown } | null)?.name;
+  return {
+    errName: typeof name === "string" && name !== "" ? name : typeof error,
+    errMessage: error instanceof Error ? error.message : String(error),
+    errCause: describeCauseChain(error),
+  };
 }
 
 /**

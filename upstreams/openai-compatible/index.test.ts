@@ -24,8 +24,14 @@ import {
 import { MockHttpProxy } from "../testing/mock-http-proxy.ts";
 import { httpResponse, MockRawTarget, MockSocks5Server, pairTo } from "../testing/mock-socks.ts";
 
-/** Minimal capturing stand-in for the injected pino child logger. */
-function fakeLogger(bindings: Record<string, unknown> = {}): {
+/** Minimal capturing stand-in for the injected pino child logger. With
+ *  `trace = true` the stand-in answers `isLevelEnabled("trace")` — the gate
+ *  the upstream's trace forensics read (default off: existing suites stay
+ *  trace-silent). */
+function fakeLogger(
+  bindings: Record<string, unknown> = {},
+  trace = false,
+): {
   logger: pino.Logger;
   lines: Array<{ level: string; bindings: Record<string, unknown>; obj: unknown; msg: string }>;
 } {
@@ -43,6 +49,7 @@ function fakeLogger(bindings: Record<string, unknown> = {}): {
       warn: emit("warn"),
       error: emit("error"),
       fatal: emit("fatal"),
+      isLevelEnabled: (level: string) => trace && level === "trace",
       child: (next: Record<string, unknown>) => build({ ...bound, ...next }),
     }) as unknown as pino.Logger;
   return { logger: build(bindings), lines };
@@ -96,11 +103,12 @@ function makeUpstream(
   baseUrl: string,
   timeouts: OpenAICompatibleTimeouts = {},
   config: Pick<UpstreamConfig, "proxy"> = {},
+  trace = false,
 ): {
   upstream: OpenAICompatibleUpstream;
   lines: ReturnType<typeof fakeLogger>["lines"];
 } {
-  const { logger, lines } = fakeLogger();
+  const { logger, lines } = fakeLogger({}, trace);
   const upstream = new OpenAICompatibleUpstream(
     { type: "openai-compatible", id: "openai", baseUrl, apiKey: API_KEY, ...config },
     logger,
@@ -275,6 +283,67 @@ describe("OpenAICompatibleUpstream", () => {
     expect(parsed.error.type).toBe("api_error");
     expect(parsed.error.code).toBe("upstream_timeout");
     expect(parsed.error.message).toBe(`upstream "openai" is unreachable: timeout`);
+  });
+
+  test("an unreachable upstream traces the connection forensics; the error line stays { code, reason }", async () => {
+    // A dead port refuses the connection instantly — the socket-death class.
+    const { upstream, lines } = makeUpstream("http://127.0.0.1:1/v1", { forwardMs: 500 }, {}, true);
+
+    const response = await upstream.forward(proxyRequest());
+    expect(response.status).toBe(504);
+
+    const errorLine = lines.find((line) => line.msg === "upstream unreachable — synthesizing 504");
+    expect(errorLine?.level).toBe("error");
+    expect(errorLine?.obj).toMatchObject({ code: "upstream_timeout", reason: expect.any(String) });
+
+    const traceLine = lines.find((line) => line.msg === "upstream unreachable — connection forensics");
+    expect(traceLine?.level).toBe("trace");
+    const obj = traceLine?.obj as Record<string, unknown>;
+    expect(obj).toMatchObject({
+      code: "upstream_timeout",
+      timedOut: false,
+      host: "127.0.0.1:1",
+      path: "chat/completions",
+      errCause: null, // a refused connection carries no cause chain — the field stays
+    });
+    expect(typeof obj.errName).toBe("string");
+    expect((obj.errMessage as string).length).toBeGreaterThan(0);
+    expect(typeof obj.elapsedMs).toBe("number");
+    expect(obj.elapsedMs).toBeGreaterThanOrEqual(0);
+  });
+
+  test("a stalled upstream traces the timeout forensics", async () => {
+    const { baseUrl } = startUpstream(async () => {
+      await Bun.sleep(400);
+      return Response.json({ late: true });
+    });
+    const { upstream, lines } = makeUpstream(baseUrl, { forwardMs: 80 }, {}, true);
+
+    const response = await upstream.forward(proxyRequest());
+    expect(response.status).toBe(504);
+
+    const obj = (lines.find((line) => line.msg === "upstream unreachable — connection forensics"))?.obj as Record<string, unknown>;
+    expect(obj).toMatchObject({
+      code: "upstream_timeout",
+      timedOut: true,
+      path: "chat/completions",
+    });
+    // the abort's own identity rides along — name/message are runtime facts,
+    // only their presence is asserted
+    expect(typeof obj.errName).toBe("string");
+    expect((obj.errMessage as string).length).toBeGreaterThan(0);
+    expect(obj.host).toBe(new URL(baseUrl).host);
+    expect(typeof obj.elapsedMs).toBe("number");
+    expect(obj.elapsedMs).toBeGreaterThanOrEqual(0);
+  });
+
+  test("without the trace level the forensics stay silent (the error line alone)", async () => {
+    const { upstream, lines } = makeUpstream("http://127.0.0.1:1/v1", { forwardMs: 500 });
+
+    const response = await upstream.forward(proxyRequest());
+    expect(response.status).toBe(504);
+    expect(lines.some((line) => line.level === "trace")).toBe(false);
+    expect(lines.find((line) => line.msg === "upstream unreachable — synthesizing 504")).toBeDefined();
   });
 
   test("streams SSE chunk-by-chunk without buffering — chunks arrive as the upstream sends them", async () => {
@@ -860,3 +929,4 @@ describe("OpenAICompatibleUpstream outbound proxy (socks5://)", () => {
     expect(lines.some((line) => line.msg.startsWith("socks bridge"))).toBe(false);
   });
 });
+

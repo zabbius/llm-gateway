@@ -47,6 +47,10 @@ The native leg targets LM Studio's own REST API root (the config `baseUrl` minus
 
 The client's own `Authorization` header is dropped — the configured `apiKey` is the only credential that ever reaches the provider API.
 
+### Debug wire tap (ADR-023, `dumps` enabled)
+
+When the dispatch hands a `ProxyRequest.diag` scope, `forward()` appends its authoritative wire onto the attempt's leg files through the engine's capture helpers (`src/diagnostics/dumps.ts`): before the fetch — the absolute outbound URL (`{baseUrl}/{path}`) and the outbound header set (the whitelist above with its own `Authorization`, masked through `scope.redactHead` per the sink's `redactSecrets` decision), then the request body teed as it streams to the provider; after the fetch — the origin's response head (status line + headers, masked) and its raw body bytes through a byte-transparent single-pull tee, before any local relay transformation. Every append opens with `UPSTREAM_WIRE_MARKER`, separating this view from the dispatch's seeded view in the same leg file; a capture failure — a throwing scope included — degrades to a dropped tap and never alters the relay. The probe and listing legs (`connect()` / `discover()` / `listModels()`) carry no diag and are never dumped; without `diag` the relay path is byte-identical.
+
 ### SSE pass-through
 
 When the upstream response has `Content-Type: text/event-stream`:

@@ -41,7 +41,7 @@ export class MultipartParseError extends Error {
  * an empty body is a parse error for the caller to map — the same behavior
  * `c.req.json()` had, minus the unbounded read.
  */
-async function readBodyBytes(request: Request, maxBytes: number): Promise<Buffer> {
+export async function readRawBody(request: Request, maxBytes: number): Promise<Buffer> {
   const declared = Number(request.headers.get("content-length") ?? "");
   if (Number.isFinite(declared) && declared > maxBytes) {
     throw new BodyLimitError(maxBytes);
@@ -70,7 +70,7 @@ async function readBodyBytes(request: Request, maxBytes: number): Promise<Buffer
  * over-cap body and a parse error for an empty or malformed body.
  */
 export async function readJsonBody(request: Request, maxBytes: number): Promise<unknown> {
-  return JSON.parse((await readBodyBytes(request, maxBytes)).toString("utf8"));
+  return JSON.parse((await readRawBody(request, maxBytes)).toString("utf8"));
 }
 
 /* ------------------------------------------------------------------ *
@@ -257,10 +257,10 @@ export function setPartValue(part: MultipartPart, value: Uint8Array): void {
  * `BodyLimitError` (the caller answers 413 before any upstream contact), a
  * body that is not a boundary-carrying multipart form throws
  * `MultipartParseError` (the caller answers 400), and an empty body throws
- * the shared parse error.
+ * the shared parse error. Returns the parsed parts.
  */
 export async function readMultipartBody(request: Request, maxBytes: number): Promise<MultipartPart[]> {
-  const bytes = await readBodyBytes(request, maxBytes);
+  const bytes = await readRawBody(request, maxBytes);
   const boundary = multipartBoundary(request.headers.get("content-type"));
   if (boundary === undefined) {
     throw new MultipartParseError("the request is not a multipart/form-data body with a boundary");

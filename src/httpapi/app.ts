@@ -222,8 +222,14 @@ export function createApp(
       ? `auth stage — ${stageGates.join("; ")}`
       : "auth stage — no-op placeholder (no auth block, no clients)";
   app.use("*", async (c, next) => {
+    // Per-request correlation id (specs/domains/observability.md): minted once
+    // per request before any other middleware, so the request log and every
+    // dispatch attempt line of one request carry the same value. An id only —
+    // never a credential or payload byte.
+    const requestId = crypto.randomUUID();
+    c.set("requestId", requestId);
     log.trace(
-      { method: c.req.method, path: c.req.path },
+      { method: c.req.method, path: c.req.path, requestId },
       authStageMessage,
     );
     await next();
@@ -238,6 +244,7 @@ export function createApp(
     const durationMs = Math.round((performance.now() - startedAt) * 1000) / 1000;
     log.debug(
       {
+        requestId: c.get("requestId"),
         method: c.req.method,
         path: c.req.path,
         upstreamId: c.get("upstreamId"),

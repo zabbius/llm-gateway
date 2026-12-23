@@ -47,6 +47,12 @@ export interface GatewayEnv {
     /** Upstream id resolved for this request; unset when routing failed before dispatch. */
     upstreamId?: string;
     /**
+     * Per-request correlation id (specs/domains/observability.md): minted by
+     * the app's first middleware so every line of one request — the request
+     * log and the dispatch's per-attempt lines — carries the same value.
+     */
+    requestId?: string;
+    /**
      * The authenticated client (ADR-007): set by the client Bearer gate on a
      * match; unset whenever no `clients` block is configured — then no ACL
      * applies and every configured alias is addressable.
