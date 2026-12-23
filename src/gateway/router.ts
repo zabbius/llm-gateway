@@ -22,9 +22,15 @@
  */
 import type { ModelConfig, ModelRouteConfig } from "../config/schema.ts";
 import type { UpstreamRegistry } from "../upstreams/registry.ts";
-import { createRouteBalancer, type RouteBalancerOptions, type RouteSelection } from "./balancer.ts";
+import {
+  createRouteBalancer,
+  type FailureReason,
+  type RouteBalancerOptions,
+  type RouteHealthSnapshot,
+  type RouteSelection,
+} from "./balancer.ts";
 
-export type { RouteSelection, RouteBalancerOptions };
+export type { RouteSelection, RouteBalancerOptions, RouteHealthSnapshot, FailureReason };
 
 /**
  * The Hono Env binding of the HTTP layer (ADR-002: Hono edge-only handlers).
@@ -90,8 +96,23 @@ export interface RoutingTable {
    * with a key, the affinity map): a success binds the key and drops the
    * consumed `affinityPrefixes` composites of the alias; a failure keeps
    * the existing release-if-matches semantics and never clears prefixes.
+   * `reason.status` — the failing response's HTTP status, carried into the
+   * trace lines so the log tells what kind of failure moved the health.
    */
-  report(selection: RouteSelection, ok: boolean, affinityKey?: string, affinityPrefixes?: readonly string[]): void;
+  report(
+    selection: RouteSelection,
+    ok: boolean,
+    affinityKey?: string,
+    affinityPrefixes?: readonly string[],
+    reason?: FailureReason,
+  ): void;
+
+  /**
+   * Trace-only health dump of the alias's routes (see
+   * RouteBalancer.healthSnapshot) — consumed by the dispatcher's
+   * `no healthy route` forensics line.
+   */
+  healthSnapshot(alias: string, affinityKey?: string): readonly RouteHealthSnapshot[];
 }
 
 /**
@@ -117,8 +138,15 @@ export function createRoutingTable(
     select: (alias: string, tried?: ReadonlySet<string>, affinityKey?: string, affinityPrefixes?: readonly string[]) =>
       balancer.select(alias, tried, affinityKey, affinityPrefixes),
 
-    report: (selection: RouteSelection, ok: boolean, affinityKey?: string, affinityPrefixes?: readonly string[]) =>
-      balancer.report(selection, ok, affinityKey, affinityPrefixes),
+    report: (
+      selection: RouteSelection,
+      ok: boolean,
+      affinityKey?: string,
+      affinityPrefixes?: readonly string[],
+      reason?: FailureReason,
+    ) => balancer.report(selection, ok, affinityKey, affinityPrefixes, reason),
+
+    healthSnapshot: (alias: string, affinityKey?: string) => balancer.healthSnapshot(alias, affinityKey),
   };
 }
 
@@ -174,8 +202,14 @@ export function createRebuildableRoutingTable(
       routes: (alias: string) => current.routes(alias),
       select: (alias: string, tried?: ReadonlySet<string>, affinityKey?: string, affinityPrefixes?: readonly string[]) =>
         current.select(alias, tried, affinityKey, affinityPrefixes),
-      report: (selection: RouteSelection, ok: boolean, affinityKey?: string, affinityPrefixes?: readonly string[]) =>
-        current.report(selection, ok, affinityKey, affinityPrefixes),
+      report: (
+        selection: RouteSelection,
+        ok: boolean,
+        affinityKey?: string,
+        affinityPrefixes?: readonly string[],
+        reason?: FailureReason,
+      ) => current.report(selection, ok, affinityKey, affinityPrefixes, reason),
+      healthSnapshot: (alias: string, affinityKey?: string) => current.healthSnapshot(alias, affinityKey),
     },
     get models() {
       return currentModels;

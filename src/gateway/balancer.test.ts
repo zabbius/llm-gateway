@@ -251,6 +251,61 @@ describe("createRouteBalancer — health", () => {
     expect(balancer.select("solo")).not.toBeNull(); // half-open probe allowed
   });
 
+  test("quota-class refusals (429) fail the attempt but never poison the health — only a 5xx counts", async () => {
+    const clock = fakeClock();
+    const registry = await registryWith("alpha");
+    const balancer = createRouteBalancer(
+      [modelEntry("solo", [{ upstream: "alpha", model: "m1" }])],
+      registry,
+      { now: clock.now, failureThreshold: 3, cooldownMs: 100 },
+    );
+    const quota = (status: number) => ({ status, poisoning: false });
+
+    // Three quota refusals in a row: the streak stays at zero, the route
+    // keeps serving — no cooldown, no 503 blanket for other dialogs.
+    for (let i = 0; i < 3; i++) {
+      const selection = balancer.select("solo") as RouteSelection;
+      expect(selection).not.toBeNull();
+      balancer.report(selection, false, undefined, undefined, quota(429));
+    }
+    expect(balancer.select("solo")).not.toBeNull();
+
+    // The poisoning streak counts only hard failures: one 5xx after three
+    // quota refusals is streak 1, not an instant cooldown.
+    let selection = balancer.select("solo") as RouteSelection;
+    balancer.report(selection, false, undefined, undefined, { status: 502 });
+    expect(balancer.select("solo")).not.toBeNull();
+
+    // Two more 5xx reach the threshold — only then the route opens.
+    selection = balancer.select("solo") as RouteSelection;
+    balancer.report(selection, false, undefined, undefined, { status: 503 });
+    selection = balancer.select("solo") as RouteSelection;
+    balancer.report(selection, false, undefined, undefined, { status: 500 });
+    expect(balancer.select("solo")).toBeNull();
+  });
+
+  test("a quota refusal during a half-open probe releases the probe slot without re-opening the route", async () => {
+    const clock = fakeClock();
+    const registry = await registryWith("alpha");
+    const balancer = createRouteBalancer(
+      [modelEntry("solo", [{ upstream: "alpha", model: "m1" }])],
+      registry,
+      { now: clock.now, failureThreshold: 1, cooldownMs: 100 },
+    );
+    const first = balancer.select("solo") as RouteSelection;
+    balancer.report(first, false); // hard failure opens immediately
+
+    clock.advance(150); // cooldown expired — the next pick is the probe
+    const probe = balancer.select("solo") as RouteSelection;
+    expect(probe).not.toBeNull();
+    // While the probe slot is occupied nothing else is served…
+    expect(balancer.select("solo")).toBeNull();
+    // …and a quota answer releases the slot WITHOUT a fresh cooldown: the
+    // route is reachable, the next request may attempt it again.
+    balancer.report(probe, false, undefined, undefined, { status: 429, poisoning: false });
+    expect(balancer.select("solo")).not.toBeNull();
+  });
+
   test("an unhealthy route is skipped while its siblings serve (skip, not failover-after-attempt)", async () => {
     const clock = fakeClock();
     const registry = await registryWith("alpha", "bravo");

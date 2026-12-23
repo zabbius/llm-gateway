@@ -248,6 +248,17 @@ export class OpenAICompatibleUpstream implements Upstream {
       controller.abort();
     }, this.timeouts.forwardMs);
     forwardTimer.unref();
+    const forwardStarted = Date.now();
+    const traceEnabled =
+      typeof this.logger.isLevelEnabled === "function" ? this.logger.isLevelEnabled("trace") : false;
+    if (traceEnabled) {
+      // Outbound forensics: header NAMES only (never values — the apiKey
+      // rides here), body identity stays at the dispatcher's seam.
+      this.logger.trace(
+        { path: request.path, method: request.method, headerNames: Object.keys(this.outHeaders(request.headers)) },
+        "outbound request to the upstream",
+      );
+    }
 
     let upstream: Response;
     try {
@@ -261,6 +272,7 @@ export class OpenAICompatibleUpstream implements Upstream {
       });
     } catch (error) {
       clearTimeout(forwardTimer);
+      if (traceEnabled) this.logger.trace({ path: request.path, ms: Date.now() - forwardStarted }, "outbound request failed before response headers");
       if (forwardTimedOut) return this.unreachableResponse(error, true);
       // a proxy failure is its own fact (ADR-015): the upstream was never
       // reached because the configured proxy refused or failed the
@@ -278,6 +290,36 @@ export class OpenAICompatibleUpstream implements Upstream {
     const contentType = upstream.headers.get("content-type") ?? "";
     const isEventStream = contentType.includes("text/event-stream");
     const relayedHeaders = relayedResponseHeaders(upstream.headers);
+    if (traceEnabled) {
+      this.logger.trace(
+        {
+          status: upstream.status,
+          contentType: contentType || undefined,
+          sse: isEventStream,
+          ms: Date.now() - forwardStarted,
+        },
+        "upstream response headers arrived",
+      );
+    }
+
+    // Trace tap for a relayed upstream error body (status >= 400): the body
+    // still relays untouched — one tee branch drains a capped copy so the
+    // log carries the failure reason (code/message; SECURITY.md allows
+    // failure reasons, never payload content).
+    let relaySource = upstream.body;
+    if (traceEnabled && upstream.status >= 400 && relaySource !== null) {
+      const [relayBranch, tapBranch] = relaySource.tee();
+      relaySource = relayBranch;
+      void this.traceErrorBodyTap(tapBranch, upstream.status);
+    }
+    const relayUpstream =
+      relaySource === upstream.body
+        ? upstream
+        : new Response(relaySource, {
+            status: upstream.status,
+            statusText: upstream.statusText,
+            headers: upstream.headers,
+          });
 
     // a socks5 bridge answers a failed SOCKS dial with a marked 502 — a
     // proxy failure fetch can only see as a response, since the proxy
@@ -324,9 +366,19 @@ export class OpenAICompatibleUpstream implements Upstream {
         idleTimer.unref();
       };
 
-      const body = relayBody(upstream, {
-        onChunk: armIdle,
-        onEnd: disarmIdle,
+      const chunks = { count: 0, bytes: 0 };
+      const body = relayBody(relayUpstream, {
+        onChunk: (n) => {
+          chunks.count += 1;
+          chunks.bytes += n;
+          armIdle();
+        },
+        onEnd: () => {
+          disarmIdle();
+          if (traceEnabled) {
+            this.logger.trace({ status: upstream.status, sseChunks: chunks.count, sseBytes: chunks.bytes }, "sse relayed to the client");
+          }
+        },
         gracefulError: true,
         clientCancel: () => {
           disarmIdle();
@@ -343,8 +395,17 @@ export class OpenAICompatibleUpstream implements Upstream {
 
     // Non-streaming: the forward budget stays armed until the body is fully
     // relayed (end-to-end budget) and is cleared the moment the body ends.
-    const body = relayBody(upstream, {
-      onEnd: () => clearTimeout(forwardTimer),
+    const relayed = { bytes: 0 };
+    const body = relayBody(relayUpstream, {
+      onChunk: (n) => {
+        relayed.bytes += n;
+      },
+      onEnd: () => {
+        clearTimeout(forwardTimer);
+        if (traceEnabled) {
+          this.logger.trace({ status: upstream.status, bodyBytes: relayed.bytes }, "body relayed to the client");
+        }
+      },
       gracefulError: false,
       clientCancel: () => {
         clearTimeout(forwardTimer);
@@ -613,6 +674,62 @@ export class OpenAICompatibleUpstream implements Upstream {
     this.logger.error({ code: "upstream_timeout", reason }, "upstream unreachable — synthesizing 504");
     return synthesizedError(504, "upstream_timeout", `upstream "${this.id}" is unreachable: ${reason}`);
   }
+
+  /**
+   * Trace tap over a relayed upstream error body (tee branch): drain up to
+   * 16 KiB, decode, and log the envelope's `code`/`message` — the failure
+   * reason the trace exists for (payload content never leaves this path:
+   * error envelopes are upstream verdicts, not client prompts).
+   */
+  private async traceErrorBodyTap(tap: ReadableStream<Uint8Array>, status: number): Promise<void> {
+    const reader = tap.getReader();
+    const parts: Uint8Array[] = [];
+    let total = 0;
+    try {
+      for (;;) {
+        const next = await reader.read();
+        if (next.done) break;
+        parts.push(next.value);
+        total += next.value.byteLength;
+        if (total >= 16384) {
+          void reader.cancel();
+          break;
+        }
+      }
+    } catch {
+      // the client may cancel the relayed branch — the tap dies with it
+      return;
+    }
+    let code: string | undefined;
+    let message: string | undefined;
+    try {
+      const parsed = JSON.parse(new TextDecoder().decode(concatBytes(parts))) as {
+        error?: { code?: unknown; message?: unknown };
+        message?: unknown;
+      };
+      const envelope = (parsed.error ?? parsed) as { code?: unknown; message?: unknown };
+      if (typeof envelope.code === "string") code = envelope.code;
+      if (typeof envelope.message === "string") message = envelope.message.slice(0, 200);
+    } catch {
+      // not JSON — statuses and sizes still tell the story
+    }
+    this.logger.trace(
+      { status, bodyBytes: total, upstreamError: { code, message } },
+      "relayed upstream error body",
+    );
+  }
+}
+
+/** Concatenate byte chunks for a bounded trace tap (error-envelope decode). */
+function concatBytes(parts: readonly Uint8Array[]): Uint8Array {
+  const total = parts.reduce((n, p) => n + p.byteLength, 0);
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const part of parts) {
+    out.set(part, at);
+    at += part.byteLength;
+  }
+  return out;
 }
 
 /**
@@ -625,7 +742,8 @@ export class OpenAICompatibleUpstream implements Upstream {
 function relayBody(
   upstream: Response,
   hooks: {
-    onChunk?: () => void;
+    /** Called per relayed chunk with the chunk's byte length (trace counters). */
+    onChunk?: (bytes: number) => void;
     onEnd: () => void;
     gracefulError: boolean;
     clientCancel: () => void;
@@ -647,7 +765,7 @@ function relayBody(
           controller.close();
           return;
         }
-        hooks.onChunk?.();
+        hooks.onChunk?.(next.value?.byteLength ?? 0);
         controller.enqueue(next.value);
       } catch (error) {
         hooks.onEnd();

@@ -469,6 +469,62 @@ describe("POST /llm/v1/chat/completions and /llm/v1/completions", () => {
     expect(received.headers["authorization"]).toBeUndefined();
   });
 
+  test("trace forensics: shapes and hashes only — payload content never reaches the log stream", async () => {
+    const { logger, lines } = fakeLogger();
+    const respond: Responder = () => jsonResponse({ choices: [{ message: { content: "ok" } }] }, 200);
+    const { app } = await gateway([{ id: "alpha", respond }], logger, {}, [aliasTo("fast", "alpha", "gpt-4o")]);
+
+    const PAYLOAD = "NEVER-LOG-ME-9f3-secret-prompt-text";
+    const body = JSON.stringify({
+      model: "fast",
+      stream: false,
+      max_tokens: 512,
+      messages: [
+        { role: "system", content: `You are a test. ${PAYLOAD}` },
+        { role: "user", content: `${PAYLOAD} user turn` },
+      ],
+      tools: [
+        {
+          type: "function",
+          function: { name: "echo_tool", description: `A tool about ${PAYLOAD}`, parameters: { type: "object" } },
+        },
+      ],
+    });
+    const response = await app.request("/llm/v1/chat/completions", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body,
+    });
+    expect(response.status).toBe(200);
+    void (await response.text());
+
+    // The trace story exists: the accepted request's shape …
+    const accepted = lines.filter((line) => line.msg === "dispatch — request accepted");
+    expect(accepted).toHaveLength(1);
+    const acceptedObj = (accepted[0]?.obj ?? {}) as Record<string, unknown>;
+    expect(typeof acceptedObj.bodySha).toBe("string");
+    expect(acceptedObj.messages).toBe(2);
+    expect(acceptedObj.tools).toBe(1);
+    expect(acceptedObj.toolNames).toEqual(["echo_tool"]);
+    expect(acceptedObj.maxTokens).toBe(512);
+    expect(acceptedObj.stream).toBe(false);
+    // … and the attempt's outcome.
+    const attempt = lines.filter((line) => line.msg === "upstream attempt completed");
+    expect(attempt).toHaveLength(1);
+    const attemptObj = (attempt[0]?.obj ?? {}) as Record<string, unknown>;
+    expect(attemptObj.status).toBe(200);
+    expect(attemptObj.upstreamBodyBytes).toBeGreaterThan(0);
+    expect(typeof attemptObj.attemptMs).toBe("number");
+
+    // Payload-freeness (SECURITY.md): no captured line carries prompt,
+    // tool-description or completion content — at any level.
+    const serialized = JSON.stringify(lines);
+    expect(serialized).not.toContain(PAYLOAD);
+    expect(serialized).not.toContain("secret-prompt-text");
+    // The response's own content is relayed to the client but never logged.
+    expect(serialized).not.toContain('"content":"ok"');
+  });
+
   test("legacy /llm/v1/completions forwards the completions upstream path", async () => {
     const { logger } = fakeLogger();
     const { app, upstreams } = await gateway([{ id: "alpha" }], logger, {}, [
@@ -1329,6 +1385,38 @@ describe("load balancing", () => {
     expect(upstreams.get("delta")?.received).toHaveLength(0); // no failover on a client-caused 4xx
   });
 
+  test("a quota-429 burst never 503-blankets: every request reaches the upstreams, the alias stays servable", async () => {
+    const { logger, lines } = fakeLogger();
+    const rated: Responder = () =>
+      jsonResponse({ error: { message: "free quota exhausted", code: "free_usage_limit" } }, 429);
+    const { app, upstreams } = await gateway(
+      [
+        { id: "alpha", respond: rated },
+        { id: "bravo", respond: rated },
+        { id: "charlie", respond: rated },
+      ],
+      logger,
+      {},
+      [multiAlias([{ upstream: "alpha", model: "m" }, { upstream: "bravo", model: "m" }, { upstream: "charlie", model: "m" }])],
+    );
+
+    // A burst of conversations: each one fails over through all three
+    // quota-dead routes and relays the last 429 — never a 503.
+    for (let i = 0; i < 5; i++) {
+      const response = await app.request("/llm/v1/chat/completions", completionRequest("dual"));
+      expect(response.status).toBe(429);
+      const body = (await response.json()) as { error?: { code?: string } };
+      expect(body.error?.code).toBe("free_usage_limit");
+    }
+    // Every route took contact on every request — nothing was skipped by a
+    // health cooldown.
+    expect(upstreams.get("alpha")?.received).toHaveLength(5);
+    expect(upstreams.get("bravo")?.received).toHaveLength(5);
+    expect(upstreams.get("charlie")?.received).toHaveLength(5);
+    // No gateway-synthesized 503 line exists.
+    expect(lines.some((line) => line.msg.includes("no healthy route"))).toBe(false);
+  });
+
   test("after the failure threshold the route is skipped without contact until it recovers", async () => {
     const { logger } = fakeLogger();
     const respond: Responder = () => jsonResponse({ error: { message: "alpha is down" } }, 500);
@@ -1522,6 +1610,90 @@ describe("session affinity (ADR-009)", () => {
     expect(second.status).toBe(200);
     expect(upstreams.get("alpha")?.received).toHaveLength(1); // the session moved: alpha is not retried first
     expect(upstreams.get("bravo")?.received).toHaveLength(2);
+  });
+
+  /**
+   * A synthesized `504 upstream_connection_error` (the socket died before
+   * the first byte) is a pre-first-byte failure like any other: it fails
+   * over immediately, health-recorded, and a session-bound pick migrates
+   * (the 2026-12-24 live-bisect shape, without the same-session retry).
+   */
+  const resetEnvelope = (): Response =>
+    jsonResponse(
+      {
+        error: {
+          message: 'upstream "test" is unreachable: ECONNRESET: The socket connection was closed unexpectedly',
+          type: "api_error",
+          code: "upstream_connection_error",
+        },
+      },
+      504,
+    );
+
+  test("a connection error on the bound route fails over immediately — the session migrates", async () => {
+    const { logger } = fakeLogger();
+    let alphaCalls = 0;
+    const { app, upstreams } = await gateway(
+      [
+        {
+          id: "alpha",
+          respond: () => {
+            alphaCalls += 1;
+            // Turn 1 serves and binds; turn 2 (bound) dies before the
+            // first byte with the provider's reset envelope.
+            return alphaCalls === 2 ? resetEnvelope() : jsonResponse({ object: "chat.completion" });
+          },
+        },
+        { id: "bravo" },
+      ],
+      logger,
+      {},
+      [dualAlias()],
+    );
+
+    const first = await app.request(
+      "/llm/v1/chat/completions",
+      completionRequest("dual", undefined, { "x-session-id": "sess-move" }),
+    );
+    expect(first.status).toBe(200);
+    expect(upstreams.get("alpha")?.received).toHaveLength(1);
+
+    // Turn 2 rides the binding; alpha resets → straight failover, bravo
+    // serves, the binding moves with the session.
+    const second = await app.request(
+      "/llm/v1/chat/completions",
+      completionRequest("dual", undefined, { "x-session-id": "sess-move" }),
+    );
+    expect(second.status).toBe(200);
+    expect(upstreams.get("alpha")?.received).toHaveLength(2);
+    expect(upstreams.get("bravo")?.received).toHaveLength(1);
+
+    // The session now lives on bravo — alpha is not retried first.
+    const third = await app.request(
+      "/llm/v1/chat/completions",
+      completionRequest("dual", undefined, { "x-session-id": "sess-move" }),
+    );
+    expect(third.status).toBe(200);
+    expect(upstreams.get("alpha")?.received).toHaveLength(2);
+    expect(upstreams.get("bravo")?.received).toHaveLength(2);
+  });
+
+  test("a connection error on a rotation pick fails over immediately — no same-route retry", async () => {
+    const { logger } = fakeLogger();
+    const { app, upstreams } = await gateway(
+      [{ id: "alpha", respond: () => resetEnvelope() }, { id: "bravo" }],
+      logger,
+      {},
+      [dualAlias()],
+    );
+
+    const response = await app.request(
+      "/llm/v1/chat/completions",
+      completionRequest("dual", undefined, { "x-session-id": "sess-rotate" }),
+    );
+    expect(response.status).toBe(200);
+    expect(upstreams.get("alpha")?.received).toHaveLength(1); // one attempt, straight failover
+    expect(upstreams.get("bravo")?.received).toHaveLength(1);
   });
 
   test("no key — the pure balancer choice, one request per route", async () => {

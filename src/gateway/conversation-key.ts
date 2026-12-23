@@ -25,6 +25,16 @@ function sha256Hex(input: string): string {
   return createHash("sha256").update(input, "utf8").digest("hex");
 }
 
+/**
+ * Log-safe identity of an affinity key (`src/logging` never sees key values):
+ * a 12-hex-char sha256 prefix — stable across requests of one dialog, useless
+ * for reconstructing the key. Trace fields carry this, never the key itself
+ * (a `user` key may be an email — payload-adjacent metadata).
+ */
+export function keyId(key: string): string {
+  return sha256Hex(key).slice(0, 12);
+}
+
 /** Canonical JSON: object keys sorted recursively, array order preserved —
  *  a client re-ordering keys between requests does not change the hash. */
 export function canonicalJson(value: unknown): string {

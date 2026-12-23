@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Selects, for every completion request, which of the alias entry's routes serves it (round-robin or weighted round-robin) and tracks per-route health in memory: a pre-first-byte failure counts against the route, enough consecutive failures open it for a cooldown, cooldown expiry yields a single half-open probe, and an alias whose every route is open answers `503 upstream_unavailable` before any upstream contact. Dispatch order is one upstream per attempt: a failing route is marked and the next eligible route takes the request. Requests carrying a session-affinity key (`X-Session-Id` header, else the `user` field, else the derived conversation key of the JSON methods' `messages` — [ADR-009](../decisions/session-affinity.md)) stick to one route while it stays eligible.
+Selects, for every completion request, which of the alias entry's routes serves it (round-robin or weighted round-robin) and tracks per-route health in memory: a pre-first-byte failure advances the attempt, hard failures (5xx-class) count against the route, enough consecutive hard failures open it for a cooldown, and a relayed 429 — a quota refusal — fails over without poisoning the health, cooldown expiry yields a single half-open probe, and an alias whose every route is open answers `503 upstream_unavailable` before any upstream contact. Dispatch order is one upstream per attempt: a failing route is marked and the next eligible route takes the request. Requests carrying a session-affinity key (`X-Session-Id` header, else the `user` field, else the derived conversation key of the JSON methods' `messages` — [ADR-009](../decisions/session-affinity.md)) stick to one route while it stays eligible.
 
 ## Key Files
 
@@ -26,13 +26,14 @@ interface RouteSelection {
 interface RouteBalancer {
   routesOf(alias): ModelRouteConfig[] | null;               // usable routes, config order; null → 404
   select(alias, tried?, affinityKey?, affinityPrefixes?): RouteSelection | null; // affinity pick first; null → nothing eligible → 503
-  report(selection, ok, affinityKey?, affinityPrefixes?): void; // the only state-mutating call (health + affinity)
+  report(selection, ok, affinityKey?, affinityPrefixes?, reason?: FailureReason): void; // the only state-mutating call (health + affinity); reason.poisoning splits quota refusals from hard failures
 }
 // `affinityKey` is the session-affinity key (ADR-009); `affinityPrefixes` are the
 // derived continuation candidates probed after it (JSON methods, derived key only).
 
 /** Failure classification: a route failed before its first byte… */
-declare function isPreFirstByteFailure(response: Response): boolean;  // status >= 500 || status === 429
+declare function isPreFirstByteFailure(response: Response): boolean;          // status >= 500 || status === 429 — fails the attempt over
+declare function isRoutePoisoningFailure(response: Response): boolean;        // status >= 500 — the only class that counts toward the streak/cooldown
 
 /** Thresholds — module constants, not config (MVP). */
 const ROUTE_FAILURE_THRESHOLD = 3;   // consecutive pre-first-byte failures that open a route
@@ -94,7 +95,8 @@ Per-route health state machine (`routeId = alias|upstream|model`):
 
 - Selection is deterministic per alias: `round-robin` rotates routes in config order; `weighted-round-robin` expands each route `weight` times (the schema requires the key; the balancer's fallback of 1 is never reached through a valid config), so a full cycle is proportional to the weights and repeats exactly; the rotation pointer advances only on an actual selection and stays untouched when nothing is eligible.
 - Health is keyed per route (`alias|upstream|model`), lives in memory for the process lifetime, is never persisted, never shared across aliases, and resets on restart. A routing-table rebuild — a runtime models mutation hot-applied without a restart ([ADR-013](../decisions/runtime-management-crud.md) D9) — starts every route from the neutral state: the old bookkeeping described routes of a prior configuration, so stale verdicts are never carried across a rebuild. Weighted copies of one route share a single health state.
-- Only pre-first-byte failures count (`status >= 500 || status === 429` — synthesized 502/504/502-TLS/502-proxy envelopes, relayed 5xx, relayed 429); every other answer is servable and is reported as a success — a client-caused 4xx (400/401/404, …) is relayed unchanged, triggers no failover, and resets the route's consecutive-failure count like any success (the loop's single `report(route, true, …)` call).
+- Every pre-first-byte failure (`status >= 500 || status === 429` — synthesized 502/504/502-TLS/502-proxy envelopes, relayed 5xx, relayed 429) fails the attempt over to the next eligible route; every other answer is servable and is reported as a success — a client-caused 4xx (400/401/404, …) is relayed unchanged, triggers no failover, and resets the route's consecutive-failure count like any success (the loop's single `report(route, true, …)` call).
+- Only the hard failure class poisons health: a relayed 5xx (or a synthesized 502/504 envelope, `isRoutePoisoningFailure`) counts toward the consecutive-failure streak and the cooldown. A relayed 429 is a quota/rate refusal — the route demonstrably answers, and the refusal names the caller's session or budget, not the route's health — so it fails the attempt over without touching the failure streak, the cooldown, or the half-open probe's re-open path (a quota answer during a probe releases the probe slot without opening a fresh cooldown). The split rides `report(…, { status, poisoning })`; a quota-dead alias keeps serving every conversation the honest relayed 429 with its `Retry-After` — never the blanket `503 upstream_unavailable` (that answer stays reserved for aliases whose routes are genuinely hard-down).
 - Once a servable response is handed back (including a `200` SSE stream), the answer is final — no failover after the first streamed byte.
 - An alias whose every route is open answers `503 upstream_unavailable` without any upstream contact; failover exhausted within one request relays the last upstream failure response byte-for-byte — upstream bodies pass through untouched.
 - The thresholds are module constants (`ROUTE_FAILURE_THRESHOLD`, `ROUTE_COOLDOWN_MS`, `AFFINITY_MAX_ENTRIES`); the config grammar carries no health or affinity keys.

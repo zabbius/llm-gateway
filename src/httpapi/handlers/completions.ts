@@ -30,12 +30,16 @@
  *
  * Failover (specs/domains/load-balancing.md): one upstream per attempt — a
  * pre-first-byte failure (the upstream's synthesized 502/504 envelopes, a
- * relayed 5xx or 429) marks the route's health and advances to the next
- * eligible route; when every eligible route was tried in this request, the
- * last upstream failure response is relayed unchanged (upstream bodies pass
- * through untouched). Once a response streams, there is no failover — the
- * relayed answer is final. A `forward()` rejection stays a contract violation
- * mapped by the app's error middleware (502 envelope).
+ * relayed 5xx or 429) advances to the next eligible route; when every
+ * eligible route was tried in this request, the last upstream failure
+ * response is relayed unchanged (upstream bodies pass through untouched).
+ * The health semantics split the classes: a relayed 5xx poisons the route's
+ * health (three consecutive open the cooldown), a relayed 429 is a
+ * quota/rate refusal — the route is reachable, the refusal names the
+ * session or budget — so it fails over without touching the health state.
+ * Once a response streams, there is no failover — the relayed answer is
+ * final. A `forward()` rejection stays a contract violation mapped by the
+ * app's error middleware (502 envelope).
  *
  * Session affinity (ADR-009): every attempt of a request carries the same
  * affinity key — `X-Session-Id` header, else the `user` body field or
@@ -57,13 +61,14 @@
  * credentials.
  */
 import type pino from "pino";
+import { createHash } from "node:crypto";
 import type { Context, Handler } from "hono";
 import type { ProxyRequest } from "../../upstreams/upstream.ts";
 import { findOpenAiMethod } from "../../../upstreams/methods.ts";
 import type { CompletionRequestBody } from "../../types.ts";
 import { type GatewayEnv, type RoutingTable, clientMayUse } from "../../gateway/router.ts";
-import { isPreFirstByteFailure } from "../../gateway/balancer.ts";
-import { conversationAffinity } from "../../gateway/conversation-key.ts";
+import { isPreFirstByteFailure, isRoutePoisoningFailure } from "../../gateway/balancer.ts";
+import { conversationAffinity, keyId } from "../../gateway/conversation-key.ts";
 import {
   badRequestResponse,
   modelForbiddenResponse,
@@ -145,6 +150,59 @@ function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+// --- Trace forensics (specs/domains/observability.md) -----------------------
+//
+// Trace-level request forensics: shapes, sizes and hashes only — never
+// payload content (SECURITY.md: the log stream never carries prompt or
+// completion text). Every helper below reduces a request to counts, byte
+// sizes, sha256-12 identities and structural metadata.
+
+/** 12-hex-char sha256 identity of bytes — stable, log-safe, content-free. */
+function sha12(bytes: Uint8Array | string): string {
+  return createHash("sha256").update(bytes).digest("hex").slice(0, 12);
+}
+
+/** The provider's Retry-After hint, in whole seconds, when parseable. */
+function retryAfterSecondsOf(headers: Headers): number | undefined {
+  const raw = headers.get("retry-after");
+  if (raw === null) return undefined;
+  const seconds = Number(raw);
+  return Number.isFinite(seconds) ? seconds : undefined;
+}
+
+/** Structural summary of a parsed JSON completion body — no field values. */
+function jsonSummary(body: CompletionRequestBody): Record<string, unknown> {
+  const messages = Array.isArray(body.messages) ? (body.messages as unknown[]) : [];
+  const tools = Array.isArray(body.tools) ? (body.tools as unknown[]) : [];
+  const toolNames = tools
+    .map((tool) => {
+      const fn = (tool ?? {}) as Record<string, unknown>;
+      const inner = (fn.function ?? fn) as Record<string, unknown>;
+      return typeof inner.name === "string" ? inner.name : "?";
+    })
+    .slice(0, 24);
+  return {
+    bodySha: sha12(JSON.stringify(body)),
+    messages: messages.length,
+    messageRoles: messages.map((m) => typeof (m as Record<string, unknown>)?.role === "string" ? (m as Record<string, unknown>).role : "?").join(","),
+    messageBytes: messages.reduce<number>((n, m) => n + JSON.stringify(m ?? null).length, 0),
+    tools: tools.length,
+    toolNames,
+    maxTokens: typeof body.max_tokens === "number" ? body.max_tokens : undefined,
+    stream: body.stream === true,
+  };
+}
+
+/** The affinity key's trace identity: which tier produced it, hashed. */
+function affinityTrace(
+  tier: "header" | "user" | "derived",
+  key: string | undefined,
+  prefixCount = 0,
+): Record<string, unknown> {
+  if (key === undefined || key.length === 0) return { affinityTier: "none" };
+  return { affinityTier: tier, affinityKey: keyId(key), affinityPrefixes: prefixCount };
+}
+
 /** A non-empty string, else undefined — the affinity key grammar for `user`. */
 function affinityUser(user: unknown): string | undefined {
   return typeof user === "string" && user.length > 0 ? user : undefined;
@@ -190,6 +248,10 @@ interface RequestBodyPlan {
   readonly affinityPrefixes?: readonly string[];
   /** Build one attempt's body bytes and relay headers for the selected route. */
   readonly attempt: (upstreamModel: string) => { body: Uint8Array; headers: Record<string, string> };
+  /** Trace-only request forensics (shapes/sizes/hashes — no payload content). */
+  readonly summary: Record<string, unknown>;
+  /** The affinity key's tier identity for the trace line (none/header/user/derived). */
+  readonly affinityTrace: Record<string, unknown>;
 }
 
 /**
@@ -229,6 +291,13 @@ async function jsonPlan(raw: Request, maxBodyBytes: number): Promise<RequestBody
       body.model = upstreamModel;
       return { body: Buffer.from(JSON.stringify(body), "utf8"), headers };
     },
+    summary: jsonSummary(body),
+    affinityTrace:
+      explicit !== undefined
+        ? raw.headers.get("x-session-id") !== null
+          ? affinityTrace("header", explicit)
+          : affinityTrace("user", explicit)
+        : affinityTrace("derived", derived?.canonical, derived?.prefixes.length ?? 0),
   };
 }
 
@@ -270,6 +339,17 @@ async function multipartPlan(raw: Request, maxBodyBytes: number): Promise<Reques
         headers: { ...baseHeaders, "content-type": `multipart/form-data; boundary=${boundary}` },
       };
     },
+    summary: {
+      parts: parts.map((part) => ({
+        name: part.name,
+        filename: part.filename,
+        bytes: part.value?.byteLength ?? 0,
+      })),
+    },
+    affinityTrace: affinityTrace(
+      raw.headers.get("x-session-id") !== null ? "header" : "user",
+      affinityKeyFor(raw.headers, userPart === undefined ? undefined : partText(userPart)),
+    ),
   };
 }
 
@@ -357,6 +437,13 @@ function dispatch(
       return modelForbiddenResponse(alias);
     }
 
+    // Trace forensics: the accepted request's shape — alias, client, body
+    // identity (sha/counts), affinity tier. No payload content (SECURITY.md).
+    log.trace(
+      { alias, client: client?.name, method: upstreamPath, ...plan.summary, ...plan.affinityTrace },
+      "dispatch — request accepted",
+    );
+
     // The failover loop (specs/domains/load-balancing.md): one upstream per
     // attempt, advancing through the eligible routes until one answers with
     // something that is not a pre-first-byte failure. `tried` carries the
@@ -384,6 +471,10 @@ function dispatch(
         // circuit-open (cooldown or half-open probe in flight) — answered
         // without any upstream contact.
         log.warn({ alias }, "no healthy route for the alias — answering 503 without upstream contact");
+        log.trace(
+          { alias, ...plan.affinityTrace, routes: table.healthSnapshot(alias, affinityKey) },
+          "503 forensics — per-route health and affinity state at selection time",
+        );
         return serviceUnavailableResponse(alias);
       }
 
@@ -412,6 +503,7 @@ function dispatch(
       };
 
       let response: Response;
+      const attemptStarted = Date.now();
       try {
         // The upstream never rejects — it answers with a relayed upstream
         // response or a synthesized 502/504 envelope
@@ -427,14 +519,36 @@ function dispatch(
         );
         throw error;
       }
+      const attemptMs = Date.now() - attemptStarted;
+      log.trace(
+        {
+          alias,
+          upstreamId: selection.upstream.id,
+          routeId: selection.routeId,
+          attempt: tried.size + 1,
+          upstreamBodyBytes: body.byteLength,
+          upstreamBodySha: sha12(body),
+          status: response.status,
+          contentType: response.headers.get("content-type") ?? undefined,
+          retryAfterSeconds: retryAfterSecondsOf(response.headers),
+          attemptMs,
+        },
+        "upstream attempt completed",
+      );
 
       if (isPreFirstByteFailure(response)) {
-        // Pre-first-byte failure: the route's health records it and the next
-        // eligible route takes the attempt. The failed response is retained
-        // as the relay candidate for failover exhaustion; the failure it
-        // supersedes is discarded (its body cancelled — the client would
-        // never have seen it).
-        table.report(selection, false, affinityKey, affinityPrefixes);
+        // Pre-first-byte failure: the attempt fails over to the next eligible
+        // route. Whether it also poisons the route's health is the failure's
+        // class — a relayed 429 is a quota refusal (the route is reachable;
+        // the refusal names the session or budget), only a 5xx proves the
+        // route broken (specs/domains/load-balancing.md). The failed response
+        // is retained as the relay candidate for failover exhaustion; the
+        // failure it supersedes is discarded (its body cancelled — the
+        // client would never have seen it).
+        table.report(selection, false, affinityKey, affinityPrefixes, {
+          status: response.status,
+          poisoning: isRoutePoisoningFailure(response),
+        });
         tried.add(selection.routeId);
         if (lastFailure !== undefined) void lastFailure.body?.cancel();
         lastFailure = response;
@@ -444,6 +558,7 @@ function dispatch(
             upstreamId: selection.upstream.id,
             upstreamModel: selection.upstreamModel,
             status: response.status,
+            retryAfterSeconds: retryAfterSecondsOf(response.headers),
             attempt: tried.size,
           },
           "pre-first-byte upstream failure — failing over to the next route",

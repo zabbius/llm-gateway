@@ -53,6 +53,7 @@ import type pino from "pino";
 import type { ModelConfig, ModelRouteConfig } from "../config/schema.ts";
 import type { Upstream } from "../upstreams/upstream.ts";
 import type { UpstreamRegistry } from "../upstreams/registry.ts";
+import { keyId } from "./conversation-key.ts";
 
 /**
  * Consecutive pre-first-byte failures that open a route for the cooldown.
@@ -98,6 +99,13 @@ export interface RouteSelection {
   readonly upstream: Upstream;
   /** The route's provider-native model id — what upstream receives in `body.model`. */
   readonly upstreamModel: string;
+  /**
+   * How the slot was picked: `affinity`/`prefix` are session-bound — the
+   * session's relay binding lives on this route — `probe` is the half-open
+   * cooldown trial, `rotation` the strategy scan. The dispatch policy reads
+   * it (the bound-route connection-error retry), the traces carry it.
+   */
+  readonly how: "affinity" | "prefix" | "probe" | "rotation";
 }
 
 /** The selection + health surface the routing table exposes to dispatch. */
@@ -141,7 +149,21 @@ export interface RouteBalancer {
    * binding carries the session from here on (a failure never clears
    * prefixes: the retry must not lose the affinity).
    */
-  report(selection: RouteSelection, ok: boolean, affinityKey?: string, affinityPrefixes?: readonly string[]): void;
+  report(
+    selection: RouteSelection,
+    ok: boolean,
+    affinityKey?: string,
+    affinityPrefixes?: readonly string[],
+    reason?: FailureReason,
+  ): void;
+
+  /**
+   * Trace-only state dump for one alias (specs/domains/observability.md):
+   * every route's health facts plus whether the given affinity key currently
+   * binds to it. Serves the `no healthy route` 503 forensics — the dispatcher
+   * logs the snapshot when selection finds nothing eligible.
+   */
+  healthSnapshot(alias: string, affinityKey?: string): readonly RouteHealthSnapshot[];
 }
 
 /**
@@ -153,6 +175,28 @@ export interface RouteBalancer {
  */
 export function isPreFirstByteFailure(response: Response): boolean {
   return response.status >= 500 || response.status === 429;
+}
+
+/**
+ * The health-poisoning classification: which pre-first-byte failures name
+ * the ROUTE as broken. A relayed 5xx (or a synthesized 502/504) proves the
+ * route cannot serve; a relayed 429 is a quota/rate refusal — the route is
+ * reachable and the refusal names the caller's session or budget, so it
+ * fails the attempt over without touching the health state.
+ */
+export function isRoutePoisoningFailure(response: Response): boolean {
+  return response.status >= 500;
+}
+
+/** Why one attempt failed — the report() reason (trace + health semantics). */
+export interface FailureReason {
+  /** The failing response's HTTP status. */
+  status?: number;
+  /**
+   * Whether the failure counts toward the failure streak and the cooldown
+   * (default true — contract rejections and 5xx poison; quota 429s do not).
+   */
+  poisoning?: boolean;
 }
 
 interface ScheduleSlot {
@@ -182,6 +226,21 @@ interface RouteFacts {
   alias: string;
   upstreamId: string;
   model: string;
+}
+
+/** One route's trace-time health row (see RouteBalancer.healthSnapshot). */
+export interface RouteHealthSnapshot {
+  routeId: string;
+  upstreamId: string;
+  model: string;
+  /** Consecutive pre-first-byte failures (0 = healthy streak). */
+  failures: number;
+  /** Milliseconds left in the open cooldown (0 = closed). */
+  cooldownMsLeft: number;
+  /** True while the single half-open probe is in flight. */
+  probeInFlight: boolean;
+  /** True when the given affinity key currently binds to this route. */
+  bound: boolean;
 }
 
 /**
@@ -284,7 +343,7 @@ export function createRouteBalancer(
     at: number,
     tried: ReadonlySet<string>,
     composite: string,
-  ): RouteSelection | null {
+  ): Omit<RouteSelection, "how"> | null {
     const boundRouteId = affinity.get(composite);
     if (boundRouteId === undefined) return null;
     const index = schedule.slots.findIndex((slot) => slot.routeId === boundRouteId);
@@ -336,7 +395,13 @@ export function createRouteBalancer(
       // binding — only a failure of the bound route itself releases it.
       if (keyIsUsable(affinityKey) && affinityLimit > 0) {
         const canonical = affinityPick(schedule, at, tried, `${alias}\n${affinityKey}`);
-        if (canonical !== null) return canonical;
+        if (canonical !== null) {
+          log?.trace(
+            { alias, routeId: canonical.routeId, how: "affinity", key: keyId(affinityKey), tried: tried.size },
+            "selection — serving the session's bound route",
+          );
+          return { ...canonical, how: "affinity" };
+        }
         // Derived-key prefixes: the first eligible prefix composite hit is
         // an affinity win for the whole session — the canonical key is
         // pre-bound to the hit route so this request's report() sees a live
@@ -348,7 +413,17 @@ export function createRouteBalancer(
           const viaPrefix = affinityPick(schedule, at, tried, `${alias}\n${prefix}`);
           if (viaPrefix !== null) {
             bindAffinity(alias, affinityKey, viaPrefix.routeId);
-            return viaPrefix;
+            log?.trace(
+              {
+                alias,
+                routeId: viaPrefix.routeId,
+                how: "prefix",
+                key: keyId(affinityKey),
+                tried: tried.size,
+              },
+              "selection — continuation prefix matched a predecessor turn's binding",
+            );
+            return { ...viaPrefix, how: "prefix" };
           }
         }
       }
@@ -362,12 +437,26 @@ export function createRouteBalancer(
         const upstream = registry.find(slot.route.upstream);
         if (upstream === undefined) continue; // defensive: the schedule only holds registry-filtered routes
         schedule.next = (index + 1) % count;
-        if (state !== undefined && state.openUntil > 0 && state.openUntil <= at) {
+        const probe = state !== undefined && state.openUntil > 0 && state.openUntil <= at;
+        if (probe) {
           // Cooldown expired: this attempt is the half-open single probe.
           state.probeInFlight = true;
         }
-        return { routeId: slot.routeId, upstream, upstreamModel: slot.route.model };
+        log?.trace(
+          { alias, routeId: slot.routeId, how: probe ? "probe" : "rotation", tried: tried.size },
+          "selection — strategy scan",
+        );
+        return {
+          routeId: slot.routeId,
+          upstream,
+          upstreamModel: slot.route.model,
+          how: probe ? "probe" : "rotation",
+        };
       }
+      log?.trace(
+        { alias, key: keyIsUsable(affinityKey) ? keyId(affinityKey) : undefined, tried: tried.size },
+        "selection — no eligible route",
+      );
       return null;
     },
 
@@ -376,6 +465,7 @@ export function createRouteBalancer(
       ok: boolean,
       affinityKey?: string,
       affinityPrefixes?: readonly string[],
+      reason?: FailureReason,
     ): void {
       // Session affinity bookkeeping (ADR-009): the alias comes from the
       // balancer's own route facts (never parsed out of the routeId — aliases
@@ -387,6 +477,10 @@ export function createRouteBalancer(
         const composite = `${boundAlias}\n${affinityKey}`;
         if (ok) {
           bindAffinity(boundAlias, affinityKey, selection.routeId);
+          log?.trace(
+            { alias: boundAlias, key: keyId(affinityKey), routeId: selection.routeId },
+            "affinity — key bound to the serving route",
+          );
           // Consumed prefixes: the canonical binding now carries the
           // session — the alias's prefix composites consulted for this
           // request are dropped, keeping ~one map entry per live dialog.
@@ -395,6 +489,10 @@ export function createRouteBalancer(
           }
         } else if (affinity.get(composite) === selection.routeId) {
           affinity.delete(composite);
+          log?.trace(
+            { alias: boundAlias, key: keyId(affinityKey), routeId: selection.routeId },
+            "affinity — binding released (the bound route failed)",
+          );
         }
       }
 
@@ -404,24 +502,80 @@ export function createRouteBalancer(
         state.failures = 0;
         state.openUntil = 0;
         state.probeInFlight = false;
+        log?.trace(
+          { ...facts.get(selection.routeId), routeId: selection.routeId, failures: 0 },
+          "route success recorded — failure streak reset",
+        );
         if (wasOpen) {
           log?.info({ ...facts.get(selection.routeId) }, "route recovered — half-open probe succeeded, route closed");
         }
         return;
       }
-      state.failures += 1;
-      state.probeInFlight = false;
       const at = now();
       const wasOpen = state.openUntil > at;
+      // Quota-class refusals (429) poison nothing (specs/domains/load-balancing.md):
+      // the route is reachable — the refusal names the caller's session or
+      // budget, not the route's health. The failure streak counts only the
+      // hard classes (5xx and worse); a quota answer still releases the
+      // half-open probe slot (the route demonstrably answers).
+      const poisoning = reason?.poisoning ?? true;
+      if (!poisoning) {
+        state.probeInFlight = false;
+        log?.trace(
+          {
+            ...facts.get(selection.routeId),
+            routeId: selection.routeId,
+            cause: reason?.status,
+            quotaRefusal: true,
+          },
+          "quota-class refusal — failover without health poisoning",
+        );
+        return;
+      }
+      state.failures += 1;
+      state.probeInFlight = false;
+      log?.trace(
+        { ...facts.get(selection.routeId), routeId: selection.routeId, failures: state.failures, cause: reason?.status },
+        "route failure recorded",
+      );
       if (state.failures >= threshold) {
         state.openUntil = at + cooldownMs;
         if (!wasOpen) {
           log?.warn(
-            { ...facts.get(selection.routeId), failures: state.failures, cooldownMs },
+            {
+              ...facts.get(selection.routeId),
+              failures: state.failures,
+              cooldownMs,
+              cause: reason?.status,
+            },
             "route marked unhealthy — cooldown started, selection skips it",
           );
         }
       }
+    },
+
+    healthSnapshot(alias: string, affinityKey?: string): readonly RouteHealthSnapshot[] {
+      const schedule = schedules.get(alias);
+      if (schedule === undefined) return [];
+      const at = now();
+      const seen = new Set<string>();
+      const rows: RouteHealthSnapshot[] = [];
+      for (const slot of schedule.slots) {
+        if (seen.has(slot.routeId)) continue; // weighted expansion collapses back to config order
+        seen.add(slot.routeId);
+        const state = health.get(slot.routeId);
+        rows.push({
+          routeId: slot.routeId,
+          upstreamId: slot.route.upstream,
+          model: slot.route.model,
+          failures: state?.failures ?? 0,
+          cooldownMsLeft: state === undefined ? 0 : Math.max(0, state.openUntil - at),
+          probeInFlight: state?.probeInFlight ?? false,
+          bound:
+            keyIsUsable(affinityKey) && affinity.get(`${alias}\n${affinityKey}`) === slot.routeId,
+        });
+      }
+      return rows;
     },
   };
 }
