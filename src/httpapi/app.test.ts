@@ -2248,6 +2248,47 @@ describe("cross-cutting middleware", () => {
     const authLines = lines.filter((line) => line.msg.includes("auth stage"));
     expect(authLines.length).toBe(1);
     expect((authLines[0]?.obj as { path?: string }).path).toBe("/nope");
+    expect(typeof (authLines[0]?.obj as { requestId?: string }).requestId).toBe("string");
+  });
+
+  test("per-request correlation: one requestId joins the request log and the dispatch lines", async () => {
+    const { logger, lines } = fakeLogger();
+    const { app } = await gateway(
+      [{ id: "alpha", models: [model("gpt-4o")] }, { id: "beta", models: [model("gpt-4o")] }],
+      logger,
+      {},
+      [aliasTo("fast", "alpha", "gpt-4o"), aliasTo("fast", "beta", "gpt-4o")],
+    );
+
+    // Two requests to the same alias: their ids must differ.
+    await app.request("/llm/v1/chat/completions", completionRequest("fast"));
+    await app.request("/llm/v1/chat/completions", completionRequest("fast"));
+
+    const handled = lines.filter((line) => line.msg === "request handled");
+    expect(handled.length).toBe(2);
+    const ids = handled.map((line) => (line.obj as { requestId?: string }).requestId);
+    for (const id of ids) expect(id).toMatch(/^[0-9a-f-]{36}$/);
+    expect(new Set(ids).size).toBe(2);
+
+    // Each request's dispatch line (alias resolved) carries that request's id.
+    for (const id of ids) {
+      const dispatch = lines.find(
+        (line) =>
+          line.msg.includes("alias resolved") &&
+          line.bindings.requestId === id,
+      );
+      expect(dispatch).toBeDefined();
+    }
+
+    // And the id is the only correlation key: no payload byte rides with it.
+    const dispatchObjs = lines
+      .filter((line) => line.msg.includes("alias resolved"))
+      .map((line) => ({ ...line.bindings, ...(line.obj as Record<string, unknown>) }));
+    for (const obj of dispatchObjs) {
+      expect(Object.keys(obj)).toContain("requestId");
+      expect(Object.keys(obj)).not.toContain("messages");
+      expect(JSON.stringify(obj)).not.toContain("temperature");
+    }
   });
 
   test("unmatched routes answer in the OpenAI envelope, not plain text", async () => {

@@ -65,7 +65,7 @@ import type pino from "pino";
 import { createHash } from "node:crypto";
 import type { Context, Handler } from "hono";
 import type { ProxyRequest } from "../../upstreams/upstream.ts";
-import { findOpenAiMethod } from "../../../upstreams/methods.ts";
+import { findOpenAiMethod } from "../../upstreams/methods.ts";
 import type { CompletionRequestBody } from "../../types.ts";
 import { type GatewayEnv, type RoutingTable, clientMayUse } from "../../gateway/router.ts";
 import { isPreFirstByteFailure, isRoutePoisoningFailure } from "../../gateway/balancer.ts";
