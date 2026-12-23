@@ -13,6 +13,7 @@
  * through the injected pino child logger.
  */
 import { describe, expect, test } from "bun:test";
+import type { Socket } from "bun";
 import type pino from "pino";
 import { MockRawTarget, MockSocks5Server, httpResponse, pairTo, startEchoTarget } from "./testing/mock-socks.ts";
 import {
@@ -20,6 +21,7 @@ import {
   PROXY_DIAL_FAILED_HEADER,
   PROXY_DIAL_FAILED_MARKER,
   SocksBridge,
+  TunnelWriter,
 } from "./socks-bridge.ts";
 
 /** Minimal capturing stand-in for the injected pino child logger. */
@@ -288,6 +290,59 @@ describe("SocksBridge", () => {
     }
   });
 
+  test("a client that hangs up mid-tunnel ends the origin leg — the close line names the reason and the bytes", async () => {
+    const echo = new MockRawTarget((data, respond) => respond.write(data)).start();
+    const socks = new MockSocks5Server("accept", pairTo(echo)).start();
+    const { bridge, lines } = startBridge(socks.port);
+    try {
+      const { client, text } = await connectTo(bridge.port);
+      client.write(`CONNECT ${echo.hostPort} HTTP/1.1\r\n\r\n`);
+      await waitFor("200 after CONNECT", () => text().includes("200 Connection established"));
+      client.write("ping");
+      await waitFor("the echo came back", () => text().includes("ping"));
+      expect(echo.socketCloses).toBe(0);
+      client.end(); // abrupt hangup mid-tunnel
+      await waitFor("the origin leg ended", () => echo.socketCloses >= 1);
+      const closed = lines.find((l) => l.msg === "socks bridge tunnel closed");
+      expect(closed?.level).toBe("debug");
+      const obj = closed?.obj as {
+        reason?: string;
+        target?: string;
+        bytesToUpstream?: number;
+        bytesToClient?: number;
+      };
+      expect(obj.reason).toBe("client_closed");
+      expect(obj.bytesToUpstream).toBeGreaterThan(0);
+      expect(obj.bytesToClient).toBeGreaterThan(0);
+      expect(String(obj.target)).toContain("CONNECT");
+    } finally {
+      bridge.stop();
+      socks.stop();
+      echo.stop();
+    }
+  });
+
+  test("a client that hangs up while the dial is in flight leaves the bridge intact", async () => {
+    const target = new MockRawTarget((_data, respond) => respond.write(httpResponse("alive"))).start();
+    const socks = new MockSocks5Server("hang", pairTo(target)).start();
+    const { bridge, lines } = startBridge(socks.port, 150);
+    try {
+      const doomed = await connectTo(bridge.port);
+      doomed.client.write(`CONNECT ${target.hostPort} HTTP/1.1\r\n\r\n`);
+      doomed.client.end(); // gone before the dial can answer
+      await Bun.sleep(220); // the dial timeout fires against a dead client — nothing may crash
+      const failed = lines.find((l) => l.level === "warn" && l.msg === "socks bridge dial failed");
+      expect(failed).toBeDefined(); // the in-flight dial was cut by the timeout
+      // the listener still accepts — the bridge did not crash on the dead-client writes
+      const probe = await Bun.connect({ hostname: "127.0.0.1", port: bridge.port, socket: { data: () => {} } });
+      probe.end();
+    } finally {
+      bridge.stop();
+      socks.stop();
+      target.stop();
+    }
+  });
+
   test("stop() closes the listener and ends the live tunnels; url/port throw before start and start() is single-shot", async () => {
     const echo = startEchoTarget();
     const socks = new MockSocks5Server("accept", pairTo(echo)).start();
@@ -318,5 +373,73 @@ describe("SocksBridge", () => {
       socks.stop();
       echo.stop();
     }
+  });
+});
+
+describe("TunnelWriter", () => {
+  /** A socket double whose `write` accepts `accept` bytes per call, recording every attempt. */
+  function fakeSocket(accept: { value: number }): { socket: Socket; writes: number[] } {
+    const writes: number[] = [];
+    const socket = {
+      write: (data: Buffer): number => {
+        writes.push(data.length);
+        return Math.min(accept.value, data.length);
+      },
+    } as unknown as Socket;
+    return { socket, writes };
+  }
+
+  test("queues the un-accepted tail and flushes it on drain", () => {
+    const accept = { value: 10 };
+    const { socket, writes } = fakeSocket(accept);
+    const writer = new TunnelWriter(socket, 4096);
+    writer.write(new Uint8Array(100)); // 10 accepted now, 90 must wait for drain
+    expect(writes).toEqual([100]);
+    expect(writer.tailLength).toBe(90);
+    accept.value = 4096;
+    writer.drain();
+    expect(writes).toEqual([100, 90]);
+    expect(writer.tailLength).toBe(0);
+  });
+
+  test("a stalled peer's overflow cuts the tunnel before any write", () => {
+    const accept = { value: 0 };
+    const { socket } = fakeSocket(accept);
+    let overflows = 0;
+    const writer = new TunnelWriter(socket, 500, () => (overflows += 1));
+    writer.write(new Uint8Array(600)); // over the limit at once — no bytes may reach the socket
+    expect(overflows).toBe(1);
+  });
+
+  test("a partial acceptance re-queues the tail instead of dropping it", () => {
+    const accept = { value: 0 };
+    const { socket, writes } = fakeSocket(accept);
+    const writer = new TunnelWriter(socket, 8192);
+    writer.write(new Uint8Array(1200)); // nothing accepted — everything queued
+    expect(writes).toEqual([1200]);
+    expect(writer.tailLength).toBe(1200);
+    accept.value = 700;
+    writer.drain();
+    expect(writes).toEqual([1200, 1200]); // the full buffer was handed back, 700 accepted
+    expect(writer.tailLength).toBe(500); // the tail waits for the next drain — never dropped
+    accept.value = 4096;
+    writer.drain();
+    expect(writer.tailLength).toBe(0);
+  });
+
+  test("the backpressure notice fires once per stall and re-arms after a full flush", () => {
+    const accept = { value: 0 };
+    const { socket } = fakeSocket(accept);
+    let notices = 0;
+    const writer = new TunnelWriter(socket, 8192, () => {}, () => (notices += 1));
+    writer.write(new Uint8Array(1200)); // above the notice threshold, socket stalled
+    expect(notices).toBe(1);
+    writer.drain(); // still stalled — no repeat notice within the same stall
+    expect(notices).toBe(1);
+    accept.value = 4096;
+    writer.drain(); // fully flushed — the notice re-arms
+    expect(writer.tailLength).toBe(0);
+    writer.write(new Uint8Array(1200));
+    expect(notices).toBe(2);
   });
 });

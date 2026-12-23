@@ -87,6 +87,11 @@ export class MockSocks5Server {
             /* noop */
           }
         },
+        close: (client) => {
+          // the tunnel's bridge side ended — the target's EOF must reach the target
+          const st = this.state.get(client);
+          if (st?.phase === "tunnel") st.pair?.end();
+        },
       },
     });
     return this;
@@ -193,8 +198,14 @@ export class MockSocks5Server {
 /** A bare TCP target "behind the SOCKS server": each chunk → handler; the answer goes through the handler's duplex. */
 export class MockRawTarget {
   private server?: TCPSocketListener<undefined>;
+  private _socketCloses = 0;
 
   constructor(private readonly handler: (data: Buffer, respond: Duplex) => void) {}
+
+  /** How many of the target's accepted sockets have closed (teardown observability). */
+  get socketCloses(): number {
+    return this._socketCloses;
+  }
 
   start(): this {
     if (this.server) throw new Error("mock_socks: start() called on an already running target");
@@ -218,6 +229,9 @@ export class MockRawTarget {
           } catch {
             /* noop */
           }
+        },
+        close: () => {
+          this._socketCloses += 1;
         },
       },
     });
