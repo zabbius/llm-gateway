@@ -33,7 +33,7 @@ import { join } from "node:path";
 import { validateGatewayConfig as validateWithModules } from "./schema.ts";
 import { ConfigStore } from "./store.ts";
 import type { StoreResult } from "./store.ts";
-import { testModules } from "./descriptor-fixtures.ts";
+import { testModules } from "./testing/descriptor-fixtures.ts";
 import type { GatewayUpstreamModule } from "./schema.ts";
 
 /** The store tests run against the injected fixture bundle (ADR-018). */

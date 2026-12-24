@@ -14,7 +14,7 @@ The management API is mounted at `/api/*` (namespace: [ADR-005](../decisions/gat
 | `GET /api/upstreams/:id` (HTTP) | `src/httpapi/handlers/upstreams.ts` | SPA, operators, non-browser clients | One configured upstream (the credential masked, the pin verbatim — ADR-017); unknown id → `404` envelope before anything else |
 | `PUT /api/upstreams/:id` (HTTP) | `src/httpapi/handlers/upstreams.ts` | SPA, operators, non-browser clients | Update: same sequence with keep-existing credential semantics (D7); the id is immutable |
 | `DELETE /api/upstreams/:id` (HTTP) | `src/httpapi/handlers/upstreams.ts` | SPA, operators, non-browser clients | Delete; `409` `resource_in_use` while any `models[].routes[]` entry still names the upstream (D6), `400` for the block's last entry; no cascades |
-| `GET /api/upstreams/:id/models` (HTTP) | `src/httpapi/handlers/upstream-models.ts` | SPA, operators, non-browser clients | Operator-triggered live model list of the named upstream ([ADR-010](../decisions/management-live-model-listing.md) as amended by [ADR-010](../decisions/management-live-model-listing.md)): one `listModels()` call within the startup probe budget; `?discover=1` swaps the upstream's metadata slice wholesale before the answer (retain-last-good on failure) |
+| `GET /api/upstreams/:id/models` (HTTP) | `src/httpapi/handlers/upstream-models.ts` | SPA, operators, non-browser clients | Operator-triggered live model list of the named upstream ([ADR-010](../decisions/management-live-model-listing.md)): one `listModels()` call within the startup probe budget; `?discover=1` swaps the upstream's metadata slice wholesale before the answer (retain-last-good on failure) |
 | `POST /api/tls-fingerprint` (HTTP) | `src/httpapi/handlers/tls-fingerprint.ts` | SPA, operators, non-browser clients | Operator-triggered TLS fingerprint probe of the body's https URL ([ADR-017](../decisions/management-tls-fingerprint-probe.md)): a bare TLS handshake — no HTTP request, no credentials — within the probe budget; answers `{ url, pin, fetchedAt }`, the pin being the exact `tlsFingerprint` string an upstream entry takes ([ADR-004](../decisions/per-upstream-tls-pinning.md)) |
 | `GET /api/models` (HTTP) | `src/httpapi/handlers/model-aliases.ts` | SPA, operators, non-browser clients | Every configured alias entry in config order, redacted view plus the `meta` aggregate folded from the metadata store's current slice — no upstream contact |
 | `POST /api/models` (HTTP) | `src/httpapi/handlers/model-aliases.ts` | SPA, operators, non-browser clients | Create an alias entry (the [ADR-008](../decisions/alias-table-routing.md) grammar is the store's), then the routing-table rebuild; answers the created entry with its `meta` |
@@ -94,7 +94,7 @@ The three optional values of an upstream or client write — `apiKey` (a require
 
 On success the instance leaves the registry and its metadata slice is cleared — a deleted upstream's snapshot must not keep serving alias metadata.
 
-`GET /api/upstreams/:id/models[?discover=1]` → `200` (the operator-triggered live listing — [ADR-010](../decisions/management-live-model-listing.md) as amended by [ADR-010](../decisions/management-live-model-listing.md), which folds the former discover mount in behind the query parameter):
+`GET /api/upstreams/:id/models[?discover=1]` → `200` (the operator-triggered live listing — [ADR-010](../decisions/management-live-model-listing.md), which folds the former discover mount in behind the query parameter):
 
 ```json
 {

@@ -52,20 +52,17 @@ specs/
     ├── per-upstream-tls-pinning.md     per-upstream TLS SPKI pinning via `tlsFingerprint`
     ├── gateway-surface-namespace.md    surface namespace: LLM /llm/v1, management /api, SPA /ui
     ├── tls-listener-server-block.md    listener under a `server` block, explicit TLS
-    ├── gateway-auth.md       cookie-session auth for the management surface (stage 1)
-    ├── gateway-auth.md           Bearer-token auth for the LLM surface (stage 2)
+    ├── gateway-auth.md       gateway auth: one stage, two credential classes — cookie sessions for the management surface, client Bearer keys for the LLM surface
     ├── alias-table-routing.md          model id = configured alias, per-client ACL, balance
     ├── session-affinity.md             session affinity on the completion surface
-    ├── management-live-model-listing.md operator-triggered live model listing on the management surface
+    ├── management-live-model-listing.md operator-triggered live model listing, discover=1 folds the metadata swap in
     ├── alias-model-metadata.md         alias model metadata: c0wrk detector port, discovery, advisory-only
     ├── openapi-docs-surface.md         the /docs surface: build-time OpenAPI artifact + Swagger UI shell
     ├── runtime-management-crud.md      runtime management CRUD on /api: write-back, hot apply, the status-probe shrink
     ├── adopt-react-bootstrap.md         react-bootstrap as the SPA component layer, the shared ConfirmModal
-    ├── management-live-model-listing.md discover folded into the live listing (discover=1)
     ├── per-upstream-outbound-proxy.md   per-upstream outbound proxy: the optional `proxy` field (http:/socks5: URL, explicit port, no userinfo)
     ├── uniform-optional-value-write-policy.md  uniform keep / clear / reject grammar for `apiKey` / `tlsFingerprint` / `proxy` on the file and the wire
-    ├── management-tls-fingerprint-probe.md     operator-triggered TLS fingerprint probe `POST /api/tls-fingerprint`: bare handshake, https-only, direct connection (ADR-017)
-    └── management-tls-fingerprint-probe.md              the TLS pin is public: the management view serves `tlsFingerprint` verbatim, the SPA's empty-means-clear (ADR-017)
+    └── management-tls-fingerprint-probe.md     the TLS fingerprint probe `POST /api/tls-fingerprint`: bare handshake, https-only, direct; the pin served verbatim, empty-means-clear
 ```
 
 This tree is the canonical layout of the spec system: every spec file under `specs/` lands at the path shown here.

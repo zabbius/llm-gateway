@@ -114,7 +114,6 @@ in sync with the schema by `src/config/example.test.ts` (field descriptions and 
 | `clients` | array | — (no `clients` block → no client is configured, the LLM surface is ungated) | Client credentials: each entry has `name` (unique), `apiKey` (non-empty; never logged), `models` (aliases this client may address — every entry must name a defined `models[].alias`); a configured block enables the client Bearer gate on `/llm/v1/*` ("Client auth" below) |
 | `models` | array | — (no `models` block → no alias is configured) | Aliased, load-balanced models: each entry has `alias` (unique, client-facing model id, never `/`), `routes` (each: `upstream` naming an existing upstream id, `model`, optional `weight`), `balance.strategy` (`round-robin` or `weighted-round-robin` — weights required on every route under the weighted strategy), optional `limits` (`context` / `output` positive integers in tokens — the operator's ground truth, folded into the alias's advertised limits by min, [ADR-011](specs/decisions/alias-model-metadata.md)) |
 | `logLevel` | `trace`, `debug`, `info`, `warning`, `error`, `none` | `info` | `none` silences logging entirely |
-| `dumps` | object | — (no `dumps` block → no capture) | Debug wire-dump channel ([ADR-023](specs/decisions/023-debug-session-dumps.md)): `enabled` (boolean, required in the block), optional `folder` (default `./dumps`), `compression` (`zstd` / `gzip` / `none`, default `zstd`), `redactSecrets` (default `true`) — see "Debug wire dumps" below |
 | `upstreams` | array | — (required) | At least one entry; `id` unique, `^[a-z0-9][a-z0-9-]*$` — never `/` |
 
 Migration: the listener address moved under `server` — a config carrying top-level
@@ -350,58 +349,6 @@ route, a client whose alias ACL names a model, a model alias itself; resolve the
 in the order you choose. The machine-readable mirror of the whole surface lives at
 `GET /docs/openapi.json` ([ADR-012](specs/decisions/openapi-docs-surface.md)).
 
-### Debug wire dumps (transport forensics)
-
-The log stream is payload-free by contract, so a hung relay, a cut SSE stream, or a
-failover flap leaves metadata but no evidence. The debug dump channel
-([ADR-023](specs/decisions/023-debug-session-dumps.md); full contract:
-[specs/domains/diagnostics.md](specs/domains/diagnostics.md)) captures both relay legs'
-wire into per-request bundles. It is **strictly debug-only and default off** — never an
-observability feature:
-
-```json
-"dumps": { "enabled": true }
-```
-
-Optional keys: `folder` (default `./dumps`), `compression` (`zstd` default; `gzip`,
-`none`), `redactSecrets` (default `true` — the log redactor's header set masked in
-captured heads). An enabled sink is probed at startup (an unusable folder is a fatal
-startup error, exit 1) and announces itself with a loud warning naming folder,
-compression, and masking state.
-
-**The folder is a sensitive debug artifact**: it holds full request/response payloads of
-both legs — and with `redactSecrets: false`, live credentials on disk (an explicit
-operator choice). Keep it outside every served path and out of version control
-(`.gitignore` carries `dumps/`); files are written `0600`, bundle folders `0700`. Enable
-it to reproduce one failure, then turn it off and clean the folder.
-
-**Recovering a flow from the dumps** — one dumped request, end to end:
-
-1. Reproduce the failure with `dumps` enabled. Every accepted model-scoped request then
-   leaves one bundle directory `<folder>/<dumpId>-<alias>/` — `dumpId` is a UTC
-   timestamp plus a sequence, so bundles sort chronologically. Pre-acceptance refusals
-   (400/403/404/413), `/api/*`, and `/llm/v1/models` never open a bundle.
-2. Open `meta.json` (plain JSON, the correlation index — stays plain in every
-   compression mode): identify the request by `client.alias`, `client.status`, and the
-   attempts' `errorCode`; the `client` object names the client-leg files
-   (`client-request` / `client-response`), and each row of `attempts[]` maps failover
-   attempt `n` to its upstream (`upstreamId`, `upstreamModel`, `routeId`) and its two leg
-   files `upstream-<n>-<id>-request` / `-response`.
-3. Read `flow.jsonl` (plain JSONL, the chronological timeline): `bundle_open` → leg
-   opens → byte-count chunk aggregates per leg and flush tick → closes → `bundle_close`,
-   each event with `wall` (ISO) and `mono` (ms since bundle open). The gaps localize a
-   hang; an `error` event marks the failing hop and attempt.
-4. Decode the leg files named by the manifest with the bundle's compression:
-   `zstd -d -k client-request.http.zst` (gzip mode: `gunzip -k`; `compression: "none"`:
-   already plain). Each decodes to an `.http` text — start line, headers, body. Upstream
-   legs open with the dispatch's seeded view of the relayed wire; where the upstream
-   appended what it actually sent and received, the
-   `--- upstream wire (authoritative) ---` marker separates the two views.
-5. Link a conversation's turns: every bundle's `meta.json` records
-   `conversation.clientSid` (the relay's `ses_…` session id) and the hashed session
-   affinity key — grep the dump folder for the sid or hash, sort the hits by `dumpId`,
-   and the bundles read as the session's turns in order.
-
 ## Endpoints
 
 | Method | Path | Behavior |
@@ -472,9 +419,6 @@ src/
   config/       — config schema + validation (single place), config-file loading,
                   the runtime store (CRUD write-back + hot apply)
   logging/      — pino-to-stderr logger with credential redaction
-  diagnostics/  — the debug wire-dump engine (ADR-023): per-request bundles
-                  (meta.json manifest + flow.jsonl timeline + compressed leg
-                  files); the null sink is the disabled channel
   upstreams/    — 1:1 re-export shims over the repo-root `upstreams/` domain home
                   (`export * from "../../upstreams/<module>.ts"`, ADR-018 D6); nothing
                   in-tree imports them — src imports the bundle folders directly

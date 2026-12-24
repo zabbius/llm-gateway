@@ -10,7 +10,7 @@
  * is a second, unrelated type exercising all four field classes with its
  * own validators, normalizers and problem formulations.
  */
-import type { GatewayUpstreamModule, UpstreamFieldDescriptor, UpstreamTypeDescriptor } from "./schema.ts";
+import type { GatewayUpstreamModule, UpstreamFieldDescriptor, UpstreamTypeDescriptor } from "../schema.ts";
 import {
   isHttpUrl,
   isValidProxyUrl,
@@ -19,7 +19,7 @@ import {
   normalizeProxy,
   normalizeTlsFingerprint,
   shownValue,
-} from "./schema.ts";
+} from "../schema.ts";
 
 /** The fixed mask literal the wire grammar refuses (mirrors the shipped descriptors). */
 const FIXTURE_MASK_LITERAL = "[Configured]";

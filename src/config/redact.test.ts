@@ -13,7 +13,7 @@ import { describe, expect, test } from "bun:test";
 import { CONFIGURED_MASK, redactedConfigView as redactedViewWithModules } from "./redact.ts";
 import type { NormalizedGatewayConfig, UpstreamConfig } from "./schema.ts";
 import { DEFAULT_MAX_REQUEST_BODY_BYTES } from "./schema.ts";
-import { customFieldsModule, testModules } from "./descriptor-fixtures.ts";
+import { customFieldsModule, testModules } from "./testing/descriptor-fixtures.ts";
 
 /**
  * The view is masked through the injected fixture bundle (ADR-018): masking

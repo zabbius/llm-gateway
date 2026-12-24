@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 /**
  * Generate the operator credential for the gateway's management auth
- * (ADR-008): hash a password with argon2id and print the ready-to-paste
+ * (ADR-007): hash a password with argon2id and print the ready-to-paste
  * `auth` block for the config file.
  *
  *   bun tools/hash-password.ts --user admin --password 's3cret'
@@ -52,7 +52,7 @@ function help(): never {
   console.log(`usage: bun tools/hash-password.ts [--user <login>] [--password <secret> | --stdin]
 
 Prints the ready-to-paste "auth" block for the gateway config file —
-a single operator identity with an argon2id password hash (ADR-008).
+a single operator identity with an argon2id password hash (ADR-007).
 
   --user <login>    operator login for auth.user (prompted when absent)
   --password <pw>   the password to hash (prompted — hidden input — when absent)

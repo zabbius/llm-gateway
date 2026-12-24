@@ -1129,6 +1129,10 @@ export const ROUTE_DESCRIPTIONS = {
     description:
       "The boundary's operator-triggered TLS fingerprint probe (ADR-017): a bare TLS handshake against the body's https URL answers `base64(SHA-256(SPKI DER))` of the served leaf certificate — the exact string an upstream entry's `tlsFingerprint` field expects (ADR-004). No HTTP request is sent and no credential is involved; certificate verification is disabled because a pinned endpoint's chain need not be publicly trusted; the probe is direct-connection only (a `proxy` hop is not accepted — any key other than `url` is refused with the 400 envelope). https-only is a validation rule: a missing, non-string, unparseable, or non-https `url` is the 400 envelope, while a failed handshake, a refused connection, or an expired budget (10 s) is the 502 envelope with a log-safe, credential-free reason. The pin is a publicly derivable fact and is served verbatim — by this answer and by the management view alike (ADR-017); only the credential (`apiKey`) is masked.",
     security: [{ cookieAuth: [] }],
+    requestBody: {
+      required: true,
+      content: { "application/json": { schema: resolver(TlsFingerprintRequestSchema) } },
+    },
     responses: {
       "200": {
         description: "The served leaf certificate's SPKI pin plus the handshake instant.",

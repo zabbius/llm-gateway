@@ -63,7 +63,7 @@ Config uses the gateway vocabulary (`warning`, `none`); the mapping to pino's `w
 - There is exactly one root logger per process; its level is fixed at startup from `logLevel` and never changes at runtime in the MVP.
 - `logLevel: "none"` suppresses every line.
 - Trace forensics are payload-free by construction: request/response bodies are reduced to byte sizes, sha256-12 identities, structural counters (message/tool/part counts, roles), header NAME lists (never values), and — for upstream error bodies only — the envelope's `code`/`message` (the failure reason, drained from a bounded tee branch that never touches the relayed bytes). Prompt, completion, tool-description, and file-part content never reach a log line at any level (SECURITY.md assets: client payloads and the log stream).
-- No file appenders exist — the gateway never opens a log file. The one sanctioned exception lives outside the log stream entirely: the config-gated debug dump channel ([ADR-023](../decisions/023-debug-session-dumps.md), [diagnostics.md](./diagnostics.md)) writes wire payloads to the dump folder — never to the log stream, never through pino; the log contract (payload-free at every level) is unaffected, and an absent or disabled `dumps` block keeps the gateway byte-identical to a build without the channel.
+- No file appenders exist — the gateway never opens a log file.
 - Secrets — `apiKey` and `passwordHash` values and `Authorization` headers — never appear in any log line (the censor covers the header shapes and the credential config field names, `src/logging/logger.ts`). Proxy-related lines are safe by construction: a `proxy` URL carries no userinfo (the config grammar rejects it), so the bridge's `{ proxy, listen }` fields and the `upstream_proxy_error` line's `{ scheme, host, port }` can hold coordinates only — never credentials, never request bytes (ADR-015).
 - Request and response bodies are never logged in the MVP (metadata only), so SSE payloads never reach the log stream.
 - Every request gets one correlation id (`requestId`, a UUID) minted by the app's first middleware into `GatewayEnv.Variables`; the request-handled line and completions dispatch bind it as a child-logger field, so every log line of one request (request handled, alias resolved / per-attempt, failover) carries the same `requestId`. The id is an opaque UUID — never a credential, never a payload byte.
@@ -81,6 +81,5 @@ Config uses the gateway vocabulary (`warning`, `none`); the mapping to pino's `w
 ## Related Specs
 
 - [Configuration](./configuration.md) — `logLevel` schema and validation
-- [Diagnostics](./diagnostics.md) — the config-gated debug wire-dump channel (ADR-023): the one place payloads leave the process, deliberately outside this log pipeline
 - [Upstream contract](./upstreams/upstream-contract.md) — upstream-side events logged on this pipeline
 - [OpenAI-compatible upstream](./upstreams/openai-compatible.md) — the redaction rules this domain enforces

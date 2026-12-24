@@ -41,10 +41,10 @@ import {
 import type { LoadConfigOptions } from "./load.ts";
 import { redactedConfigView as redactedViewWithModules } from "./redact.ts";
 import type { NormalizedGatewayConfig } from "./schema.ts";
-import { testModules } from "./descriptor-fixtures.ts";
+import { testModules } from "./testing/descriptor-fixtures.ts";
 
 const LOAD_PATH = join(import.meta.dir, "load.ts");
-const FIXTURES_PATH = join(import.meta.dir, "descriptor-fixtures.ts");
+const FIXTURES_PATH = join(import.meta.dir, "testing/descriptor-fixtures.ts");
 
 /**
  * Every load test validates through the injected fixture bundle (ADR-018):

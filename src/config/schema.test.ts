@@ -24,7 +24,7 @@ import {
   validateGatewayConfig as validateWithModules,
 } from "./schema.ts";
 import type { GatewayUpstreamModule } from "./schema.ts";
-import { customFieldsModule, openaiCompatibleFixtureModule, testModules } from "./descriptor-fixtures.ts";
+import { customFieldsModule, openaiCompatibleFixtureModule, testModules } from "./testing/descriptor-fixtures.ts";
 
 /**
  * Every schema test validates through the injected fixture bundle (ADR-018):

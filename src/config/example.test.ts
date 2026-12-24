@@ -26,7 +26,7 @@ import {
   LIMITS_KEYS,
   validateGatewayConfig as validateWithModules,
 } from "./schema.ts";
-import { openaiCompatibleFixtureModule } from "./descriptor-fixtures.ts";
+import { openaiCompatibleFixtureModule } from "./testing/descriptor-fixtures.ts";
 
 /**
  * The example is synced against the descriptor-driven grammar (ADR-018):

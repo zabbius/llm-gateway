@@ -32,7 +32,7 @@ Positive:
 
 Negative:
 
-- Descriptors are code, not data: a type's problem formulations are arrow functions in its module, so the grammar cannot be inspected without running TypeScript. The `descriptor-fixtures.ts` test seam (config tests build their own bundles, never importing `upstreams/`) keeps the engine honest against arbitrary descriptors instead of one shipped shape.
+- Descriptors are code, not data: a type's problem formulations are arrow functions in its module, so the grammar cannot be inspected without running TypeScript. The `src/config/testing/descriptor-fixtures.ts` test seam (config tests build their own bundles, never importing `upstreams/`) keeps the engine honest against arbitrary descriptors instead of one shipped shape.
 - An unresolvable type reports less than the old fixed grammar did (no per-field problems for an unknown `type`); the type problem alone fails the config, and the ADR-016-style refusals still fire in full for every *known* type — the aggregate startup report stays total within the knowable.
 - Two bundle-level failure modes exist now: a duplicate `type` in a bundle throws at first use (a wiring bug must be loud), and an empty bundle fails every upstream entry honestly (`registered upstream types: ` with an empty list).
 

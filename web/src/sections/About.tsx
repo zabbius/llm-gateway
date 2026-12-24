@@ -13,20 +13,22 @@ export function AboutSection(): ReactNode {
       </h1>
       <p>
         <strong>llm-gateway</strong> is an OpenAI-protocol proxy: clients speak
-        the OpenAI API, and the gateway forwards each request to the upstream
-        selected by the model-id prefix <code>{"{upstreamId}/{model}"}</code>,
-        streaming the answer back. One gateway fronts many LLM providers
+        the OpenAI API, and the gateway resolves each request's <code>model</code>{" "}
+        against its alias table — an alias maps to load-balanced routes of{" "}
+        <code>upstream/model</code> pairs — forwards the request to the selected
+        upstream with the model rewritten to the route's provider-native name,
+        and streams the answer back. One gateway fronts many LLM providers
         behind a single fixed client surface.
       </p>
 
       <h2 className="h5 mt-4">Using it</h2>
       <p>
         Point any OpenAI client at <code>{"<host>"}/llm/v1</code> as its
-        baseURL and request models as <code>upstream-id/model-name</code> —
-        for example <code>openai-main/gpt-4o</code>. The management API at{" "}
-        <code>/api/*</code> reports the gateway's state and carries its
-        runtime CRUD (upstreams, model aliases, clients); this UI at{" "}
-        <code>/ui</code> is its browser view.
+        baseURL and request models by their configured alias, as listed by{" "}
+        <code>GET /llm/v1/models</code> — for example <code>smart</code>. The
+        management API at <code>/api/*</code> reports the gateway's state and
+        carries its runtime CRUD (upstreams, model aliases, clients); this UI
+        at <code>/ui</code> is its browser view.
       </p>
 
       <h2 className="h5 mt-4">Stack</h2>
