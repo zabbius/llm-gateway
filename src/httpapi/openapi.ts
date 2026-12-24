@@ -719,7 +719,7 @@ export const ROUTE_DESCRIPTIONS = {
     operationId: "listModels",
     summary: "List the gateway's model aliases",
     description:
-      "The gateway's own alias catalog — one OpenAI entry per configured alias the caller may address (scoped to the authenticated client's ACL when the client gate is mounted, ADR-007/010). Answered entirely from the startup-built routing table: no upstream is contacted. Entries may carry the aggregated metadata projection (`limit` / `capabilities` + `modalities`) folded from the metadata store's current slice — absent means unknown.",
+      "The gateway's own alias catalog — one OpenAI entry per configured alias the caller may address (scoped to the authenticated client's ACL when the client gate is mounted, ADR-007/010). The entries are ascending by alias `id` — a plain codepoint comparison (config order is not the answer's order). Answered entirely from the startup-built routing table: no upstream is contacted. Entries may carry the aggregated metadata projection (`limit` / `capabilities` + `modalities`) folded from the metadata store's current slice — absent means unknown.",
     security: [{ bearerAuth: [] }],
     responses: {
       "200": {
@@ -1095,7 +1095,7 @@ export const ROUTE_DESCRIPTIONS = {
     operationId: "listUpstreamModels",
     summary: "Live model list of one upstream",
     description:
-      "The boundary's one live model listing (ADR-010): a single `listModels()` call on the named upstream within the startup probe budget — no retries. The answer carries the provider-native, unprefixed catalog verbatim (unlike the alias catalog of `GET /llm/v1/models`); provider-native extra fields ride along. With `discover=1` (ADR-010 — the folded former discover mount) the fetched catalog swaps the upstream's alias-metadata slice wholesale before the answer, an empty listing included. An unknown id is the 404 envelope answered before any upstream contact; a rejection or an expired budget is the 502 envelope with a log-safe, credential-free message — retain-last-good keeps the previous metadata slice serving.",
+      "The boundary's one live model listing (ADR-010): a single `listModels()` call on the named upstream within the startup probe budget — no retries. The answer carries the provider-native, unprefixed catalog verbatim (unlike the alias catalog of `GET /llm/v1/models`), the entries ascending by their `id` (a plain codepoint comparison — the provider's fetch order is not the answer's order); provider-native extra fields ride along. With `discover=1` (ADR-010 — the folded former discover mount) the fetched catalog swaps the upstream's alias-metadata slice wholesale before the answer, an empty listing included. An unknown id is the 404 envelope answered before any upstream contact; a rejection or an expired budget is the 502 envelope with a log-safe, credential-free message — retain-last-good keeps the previous metadata slice serving.",
     security: [{ cookieAuth: [] }],
     parameters: [
       UPSTREAM_ID_PARAMETER,

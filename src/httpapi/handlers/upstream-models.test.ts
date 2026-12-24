@@ -4,7 +4,8 @@
  * live `listModels()` through the named upstream — one of the boundary's
  * operator-triggered request-time upstream contacts (the CRUD blocking
  * probes are the others). Success carries the provider-native,
- * unprefixed catalog plus `fetchedAt` and no credential material; an unknown
+ * unprefixed catalog plus `fetchedAt` and no credential material, with the
+ * catalog ascending by model `id`; an unknown
  * id is the 404 envelope answered before any upstream contact; a failing
  * upstream (rejection or probe-budget expiry) is the 502 `upstream_error`
  * envelope; and the route sits behind the ADR-007 session gate whenever
@@ -170,6 +171,30 @@ describe("handleUpstreamModels (GET /api/upstreams/:id/models)", () => {
     expect(fetchedAtMs).toBeLessThanOrEqual(Date.now() + 1000);
   });
 
+  test("the answer's models are ascending by id — the provider's fetch order is not the answer's order", async () => {
+    const { registry, upstreams } = await registryWith([
+      {
+        id: "alpha",
+        models: [
+          { id: "zeta-model", object: "model", created: 1, owned_by: "vllm" },
+          { id: "gpt-4o", object: "model", created: 1712267047, owned_by: "openai" },
+          { id: "Beta-9b", object: "model", created: 1, owned_by: "vllm" },
+        ],
+      },
+    ]);
+    const app = appWith(registry);
+
+    const response = await app.request("/api/upstreams/alpha/models");
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as ListingBody;
+    // plain codepoint ascending — "Beta-9b" < "gpt-4o" < "zeta-model" (not locale-aware)
+    expect(body.models.map((model) => model.id)).toEqual(["Beta-9b", "gpt-4o", "zeta-model"]);
+    // the sort worked on a copy — the upstream's own listing keeps the
+    // provider's fetch order
+    const again = await upstreams.get("alpha")?.listModels();
+    expect(again?.map((model) => model.id)).toEqual(["zeta-model", "gpt-4o", "Beta-9b"]);
+  });
+
   test("no credential material in the success body — neither the upstream apiKey nor baseUrl", async () => {
     const { registry } = await registryWith([
       { id: "alpha", models: [{ id: "m", object: "model", created: 1, owned_by: "openai" }] },
@@ -252,6 +277,24 @@ describe("handleUpstreamModels with discover=1 (ADR-010 — the folded discover 
     const discovered = await app.request("/api/upstreams/alpha/models?discover=1");
     expect(discovered.status).toBe(200);
     expect(metadata.entries("alpha").map((model) => model.id)).toEqual(["m"]);
+  });
+
+  test("discover=1 stores the ascending-by-id slice, not the provider's fetch order", async () => {
+    const { registry } = await registryWith([
+      {
+        id: "alpha",
+        models: [
+          { id: "zeta-model", object: "model", created: 1, owned_by: "vllm" },
+          { id: "gpt-4o", object: "model", created: 1, owned_by: "openai" },
+        ],
+      },
+    ]);
+    const metadata = new MetadataStore();
+    const app = appWithStore(registry, metadata);
+
+    const response = await app.request("/api/upstreams/alpha/models?discover=1");
+    expect(response.status).toBe(200);
+    expect(metadata.entries("alpha").map((model) => model.id)).toEqual(["gpt-4o", "zeta-model"]);
   });
 
   test("a failing discovered listing keeps the pre-seeded slice — retain-last-good, 502 envelope", async () => {

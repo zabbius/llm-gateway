@@ -3,7 +3,9 @@
  * operator-triggered live upstream listing (ADR-010 as amended by ADR-010,
  * specs/contracts/gateway-management.md): it invokes `listModels()` on the
  * named upstream through the interface and answers `200` with the
- * provider-native catalog: `{ upstream, models, fetchedAt }`.
+ * provider-native catalog: `{ upstream, models, fetchedAt }`, with `models`
+ * ordered ascending by `id` — a plain codepoint comparison (sorted here, in
+ * the handler, after the fetch).
  *
  * `?discover=1` (ADR-010) folds the former standalone discover mount into
  * this listing: the fetched catalog swaps the upstream's alias-metadata
@@ -92,11 +94,17 @@ export function handleUpstreamModels(
       const models = await Promise.race([upstream.listModels(), budget]);
       disarmBudget?.();
 
+      // The operator-facing contract (gateway-management.md): the answer's
+      // `models` are ascending by `id` — a plain codepoint comparison, not
+      // locale-aware (deterministic across environments). The provider's
+      // fetch order is not otherwise touched; the sort works on a copy.
+      const ordered = [...models].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+
       if (discover) {
         // The wholesale swap — a successful listing replaces the slice
         // atomically (the store freezes its own copy), an empty listing
         // included ("provider lists zero models" is a fact, ADR-010).
-        metadata.set(upstream.id, models);
+        metadata.set(upstream.id, ordered);
         log.info(
           { upstreamId: upstream.id, count: models.length },
           "live listing with discover=1 — metadata slice swapped",
@@ -104,7 +112,7 @@ export function handleUpstreamModels(
       }
 
       log.debug({ upstreamId: upstream.id, count: models.length }, "live model list fetched");
-      const body = JSON.stringify({ upstream: upstream.id, models, fetchedAt: new Date().toISOString() });
+      const body = JSON.stringify({ upstream: upstream.id, models: ordered, fetchedAt: new Date().toISOString() });
       return new Response(body, {
         status: 200,
         headers: { "content-type": "application/json" },

@@ -8,7 +8,7 @@ External clients depend only on the gateway's OpenAI-compatible HTTP surface, mo
 
 | Interface | Package | Consumed By | Purpose |
 | --------- | ------- | ----------- | ------- |
-| `GET /llm/v1/models` (HTTP) | `src/httpapi/handlers/models.ts` | OpenAI-protocol clients | The gateway's alias catalog ([ADR-008](../decisions/alias-table-routing.md)): one entry per configured alias the caller may address, `owned_by` "llm-gateway" — no upstream is contacted; entries may carry the alias's aggregated metadata (`limit` / `capabilities` / `modalities`, [routing.md](../domains/routing.md)) |
+| `GET /llm/v1/models` (HTTP) | `src/httpapi/handlers/models.ts` | OpenAI-protocol clients | The gateway's alias catalog ([ADR-008](../decisions/alias-table-routing.md)): one entry per configured alias the caller may address, entries ascending by alias `id`, `owned_by` "llm-gateway" — no upstream is contacted; entries may carry the alias's aggregated metadata (`limit` / `capabilities` / `modalities`, [routing.md](../domains/routing.md)) |
 | `GET /llm/v1/models/:alias` (HTTP) | `src/httpapi/handlers/models.ts` | OpenAI-protocol clients | Single-entry retrieval from that catalog: the exact list item for the alias — byte-for-byte, projection rules identical — with an unknown alias answered `404` `model_not_found` and an ACL-denied alias `403` (existence ≠ permission), both before any upstream contact |
 | `POST /llm/v1/chat/completions` (HTTP) | `src/httpapi/handlers/completions.ts` | OpenAI-protocol clients | Chat completions; JSON body, or SSE stream when `"stream": true` |
 | `POST /llm/v1/completions` (HTTP) | `src/httpapi/handlers/completions.ts` | OpenAI-protocol clients | Legacy completions; same body/stream rules as chat completions |
@@ -36,7 +36,7 @@ The model id on this boundary is a configured **alias** — a `models[].alias` v
 - An alias matches the grammar `^[^\s/]+$` (no whitespace, no `/` — a model id is a single URL path segment) and is unique across the config.
 - Resolution is exact: the alias names one `models` entry, whose balance-selected route names the upstream and the provider-native model id that replaces `body.model` upstream. Whether the upstream actually knows that model name is the upstream's verdict — the request is forwarded regardless.
 - A request `model` that is not a configured alias, or a configured alias the authenticated client is not allowed to address, never reaches an upstream — both are answered by the gateway itself (see Error Propagation).
-- `GET /llm/v1/models` returns the OpenAI list shape over the gateway's own catalog — one entry per configured alias the caller may address, `created` fixed to the process start epoch, `owned_by` always "llm-gateway". An entry may additionally carry the alias-metadata projection ([routing.md](../domains/routing.md) "Alias metadata"), present only where the gateway's aggregate knows the dimension:
+- `GET /llm/v1/models` returns the OpenAI list shape over the gateway's own catalog — one entry per configured alias the caller may address, `created` fixed to the process start epoch, `owned_by` always "llm-gateway". The entries are ascending by alias `id` — a plain codepoint comparison, not locale-aware (config order is not the answer's order). An entry may additionally carry the alias-metadata projection ([routing.md](../domains/routing.md) "Alias metadata"), present only where the gateway's aggregate knows the dimension:
 
 ```json
 {

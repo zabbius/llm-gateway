@@ -8,7 +8,9 @@
  * is the gateway, not any provider). Answered with the OpenAI list envelope
  * (`{ "object": "list", "data": [...] }`) entirely from the startup-built
  * routing table: no upstream is contacted, so the endpoint cannot degrade —
- * it either lists config or the config was empty.
+ * it either lists config or the config was empty. The `data` entries are
+ * ascending by alias `id` — a plain codepoint comparison (config order is
+ * not the answer's order).
  *
  * `GET /llm/v1/models/:alias` (`handleModelEntry` below) is the single-entry
  * retrieval of exactly that catalog: one alias resolves to the same entry the
@@ -82,7 +84,12 @@ export function handleModels(
 
     const aliasMeta = currentAliasMetadata(metadata);
 
-    const data: ModelEntry[] = aliases.map((alias) => catalogEntry(alias, aliasMeta?.get(alias)));
+    // Fresh array from map — sorting in place touches nothing but this
+    // answer: ascending by alias `id`, plain codepoint comparison, not
+    // locale-aware (deterministic across environments).
+    const data: ModelEntry[] = aliases
+      .map((alias) => catalogEntry(alias, aliasMeta?.get(alias)))
+      .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 
     log.debug(
       { count: data.length, client: client?.name },

@@ -204,7 +204,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
  */
 
 describe("GET /llm/v1/models", () => {
-  test("the alias catalog: config order, OpenAI shape, owned_by llm-gateway, created = process start", async () => {
+  test("the alias catalog: ascending by id, OpenAI shape, owned_by llm-gateway, created = process start", async () => {
     const { logger } = fakeLogger();
     const { app } = await gateway(
       [
@@ -228,9 +228,11 @@ describe("GET /llm/v1/models", () => {
       data: Array<{ id: string; object: string; created: number; owned_by: string }>;
     };
     expect(list.object).toBe("list");
+    // ascending by alias id (plain codepoint) — config order is not the
+    // answer's order (client-gateway.md)
     expect(list.data).toEqual([
-      { id: "fast", object: "model", created: PROCESS_STARTED_AT, owned_by: "llm-gateway" },
       { id: "embed", object: "model", created: PROCESS_STARTED_AT, owned_by: "llm-gateway" },
+      { id: "fast", object: "model", created: PROCESS_STARTED_AT, owned_by: "llm-gateway" },
       { id: "legacy", object: "model", created: PROCESS_STARTED_AT, owned_by: "llm-gateway" },
     ]);
   });
@@ -279,7 +281,7 @@ describe("GET /llm/v1/models", () => {
     const second = await app.request("/llm/v1/models", { headers: { authorization: "Bearer sk-client-two" } });
     expect(second.status).toBe(200);
     const secondList = (await second.json()) as { data: Array<{ id: string }> };
-    // config order of the models table, filtered to the client's aliases
+    // ascending by alias id, filtered to the client's aliases
     expect(secondList.data.map((entry) => entry.id)).toEqual(["embed", "legacy"]);
   });
 

@@ -107,7 +107,7 @@ On success the instance leaves the registry and its metadata slice is cleared �
 ```
 
 - `upstream` is the exact configured upstream id; an unknown id is answered `404` with the envelope **before any upstream contact**.
-- `models` is the upstream's live, provider-native catalog — unprefixed entries with provider-native extra fields, unlike the client-facing `GET /llm/v1/models` alias catalog ([ADR-008](../decisions/alias-table-routing.md)); `fetchedAt` is the ISO-8601 instant the fetch completed.
+- `models` is the upstream's live, provider-native catalog — unprefixed entries with provider-native extra fields, answered ascending by entry `id` (a plain codepoint comparison — the provider's fetch order is not the answer's order), unlike the client-facing `GET /llm/v1/models` alias catalog ([ADR-008](../decisions/alias-table-routing.md)); `fetchedAt` is the ISO-8601 instant the fetch completed.
 - One `listModels()` attempt — no retries — bounded by the startup probe budget, not the forward budget; a rejection or an expired budget answers the `502` `api_error` code `upstream_error` envelope naming the upstream id and a log-safe failure fact. The body carries no key material by construction, and the mount has no session-gate exemption.
 - `discover=1` ([ADR-010](../decisions/management-live-model-listing.md)) swaps the upstream's metadata slice wholesale before the answer — an empty listing is a fact ("provider lists zero models"); a rejection or an expired budget leaves the store untouched (retain-last-good) and surfaces as the `502` envelope above. Without the parameter the listing is a pure read — nothing mutates. The former `POST /api/upstreams/:id/discover` mount answers the `404` envelope for every method.
 

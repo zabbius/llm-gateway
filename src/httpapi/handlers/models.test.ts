@@ -399,6 +399,37 @@ describe("handleModelEntry — single alias retrieval", () => {
   });
 });
 
+describe("handleModels — catalog order", () => {
+  test("the catalog is ascending by alias id — config order is not the answer's order", async () => {
+    const models = [modelsEntry("zeta", "up", "m1"), modelsEntry("Alpha", "up", "m2"), modelsEntry("mid", "up", "m3")];
+    const app = catalogApp(
+      Object.fromEntries(models.map((model) => [model.alias, model.routes])),
+      models,
+      undefined,
+    );
+
+    const { data } = await catalog(app);
+    // plain codepoint ascending — "Alpha" < "mid" < "zeta" (uppercase sorts first)
+    expect(data.map((entry) => entry.id)).toEqual(["Alpha", "mid", "zeta"]);
+    // single-entry retrieval stays byte-for-byte the matching list item
+    const entryRaw = await (await app.request("/llm/v1/models/mid")).text();
+    expect(JSON.parse(entryRaw)).toEqual(data[1]);
+  });
+
+  test("the ACL-scoped catalog is ascending too, whatever order the client's models list has", async () => {
+    const models = [modelsEntry("zeta", "up", "m1"), modelsEntry("Alpha", "up", "m2"), modelsEntry("mid", "up", "m3")];
+    const app = catalogApp(
+      Object.fromEntries(models.map((model) => [model.alias, model.routes])),
+      models,
+      undefined,
+      { name: "one", allowedModels: ["zeta", "mid", "Alpha"] },
+    );
+
+    const { data } = await catalog(app);
+    expect(data.map((entry) => entry.id)).toEqual(["Alpha", "mid", "zeta"]);
+  });
+});
+
 /* ------------------------------------------------------------------ */
 /* no upstream contact                                                 */
 /* ------------------------------------------------------------------ */
