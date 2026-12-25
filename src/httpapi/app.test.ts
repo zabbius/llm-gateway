@@ -25,6 +25,7 @@ import { openaiCompatibleModule } from "../../upstreams/openai-compatible/index.
 import { Hono } from "hono";
 import { type GatewayEnv, createRebuildableRoutingTable } from "../gateway/router.ts";
 import { handleChatCompletions } from "./handlers/completions.ts";
+import { createSessionDirectory } from "../gateway/session-directory.ts";
 
 /** The descriptor bundle threaded through every view the tests build (ADR-018). */
 const MODULES = [openaiCompatibleModule];
@@ -33,7 +34,7 @@ function redactedConfigView(config: Parameters<typeof redactedViewWithModules>[0
   return redactedViewWithModules(config, MODULES);
 }
 import { MetadataStore } from "../gateway/metastore.ts";
-import { DEFAULT_MAX_REQUEST_BODY_BYTES, type ClientConfig, type ModelConfig } from "../config/schema.ts";
+import { DEFAULT_MAX_REQUEST_BODY_BYTES, DEFAULT_CONTINUATION_WINDOW_MESSAGES, type ClientConfig, type ModelConfig } from "../config/schema.ts";
 import { PROCESS_STARTED_AT } from "./handlers/models.ts";
 
 /* ------------------------------------------------------------------ */
@@ -174,6 +175,7 @@ async function gateway(
   const configuration = redactedConfigView({
     server: { listen: "127.0.0.1:8080", maxRequestBodyBytes: DEFAULT_MAX_REQUEST_BODY_BYTES },
     logLevel: "info",
+    affinity: { sessionIdleSeconds: 3600, continuationWindowMessages: 4 },
     ...(ui.clients !== undefined ? { clients: ui.clients } : {}),
     ...(models.length > 0 ? { models } : {}),
     upstreams: entries,
@@ -722,6 +724,7 @@ describe("gateway-generated errors", () => {
       redactedConfigView({
         server: { listen: "127.0.0.1:8080", maxRequestBodyBytes: 32 },
         logLevel: "info",
+        affinity: { sessionIdleSeconds: 3600, continuationWindowMessages: 4 },
         upstreams: entries,
       }),
       { models: [aliasTo("fast", "capped", "gpt-4o")] },
@@ -766,7 +769,7 @@ describe("gateway-generated errors", () => {
         { "openai-compatible": (entry, child) => new OpenAICompatibleUpstream(entry, child) },
         logger,
       );
-      const app = createApp(registry, logger, redactedConfigView({ server: { listen: "127.0.0.1:8080", maxRequestBodyBytes: DEFAULT_MAX_REQUEST_BODY_BYTES }, logLevel: "info", models: [aliasTo("fast", "real", "gpt-4o")], upstreams: entries }), {
+      const app = createApp(registry, logger, redactedConfigView({ server: { listen: "127.0.0.1:8080", maxRequestBodyBytes: DEFAULT_MAX_REQUEST_BODY_BYTES }, logLevel: "info", affinity: { sessionIdleSeconds: 3600, continuationWindowMessages: 4 }, models: [aliasTo("fast", "real", "gpt-4o")], upstreams: entries }), {
         models: [aliasTo("fast", "real", "gpt-4o")],
       });
 
@@ -791,7 +794,7 @@ describe("gateway-generated errors", () => {
       { "openai-compatible": (entry, child) => new OpenAICompatibleUpstream(entry, child) },
       logger,
     );
-    const app = createApp(registry, logger, redactedConfigView({ server: { listen: "127.0.0.1:8080", maxRequestBodyBytes: DEFAULT_MAX_REQUEST_BODY_BYTES }, logLevel: "info", models: [aliasTo("dead-alias", "dead", "gpt-4o")], upstreams: entries }), {
+    const app = createApp(registry, logger, redactedConfigView({ server: { listen: "127.0.0.1:8080", maxRequestBodyBytes: DEFAULT_MAX_REQUEST_BODY_BYTES }, logLevel: "info", affinity: { sessionIdleSeconds: 3600, continuationWindowMessages: 4 }, models: [aliasTo("dead-alias", "dead", "gpt-4o")], upstreams: entries }), {
       models: [aliasTo("dead-alias", "dead", "gpt-4o")],
     });
 
@@ -1351,6 +1354,84 @@ describe("session affinity (ADR-009)", () => {
     await post(turn2); // identical repeat: the canonical key is bound → alpha again
     expect(upstreams.get("alpha")?.received).toHaveLength(4);
     expect(upstreams.get("bravo")?.received).toHaveLength(0); // plain RR would have served two of these
+  });
+
+  test("a models rebuild resets the route bindings but keeps the session id — the directory survives (ADR-013 D9)", async () => {
+    const { logger, lines } = fakeLogger();
+    const entries: UpstreamConfig[] = [
+      { type: "openai-compatible", id: "alpha", baseUrl: "https://alpha.example/v1", apiKey: "sk-a" },
+      { type: "openai-compatible", id: "bravo", baseUrl: "https://bravo.example/v1", apiKey: "sk-b" },
+    ];
+    const upstreams = new Map<string, FakeUpstream>(entries.map((entry) => [entry.id, new FakeUpstream(entry, {})]));
+    const registry = await UpstreamRegistry.create(
+      entries,
+      {
+        "openai-compatible": (entry) => {
+          const made = upstreams.get(entry.id);
+          if (made === undefined) throw new Error(`unexpected upstream id "${entry.id}"`);
+          return made;
+        },
+      },
+      logger,
+    );
+    // The production shape: the table is rebuildable, the session directory
+    // beside it is not — a rebuild swaps the build, never the directory.
+    const holder = createRebuildableRoutingTable([dualAlias()], registry);
+    const sessionDirectory = createSessionDirectory();
+    const bare = new Hono<GatewayEnv>();
+    bare.post(
+      "/llm/v1/chat/completions",
+      handleChatCompletions(
+        holder.table,
+        logger,
+        DEFAULT_MAX_REQUEST_BODY_BYTES,
+        sessionDirectory,
+        DEFAULT_CONTINUATION_WINDOW_MESSAGES,
+      ),
+    );
+    const post = (body: Record<string, unknown>) =>
+      bare.request("/llm/v1/chat/completions", {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json" },
+        body: JSON.stringify(body),
+      });
+    const turn1 = [{ role: "user", content: "hi" }];
+    const turn2 = [...turn1, { role: "assistant", content: "hello" }, { role: "user", content: "again" }];
+
+    // Turn 1: unbound derived session → rotation → alpha, bound there.
+    expect((await post({ model: "dual", messages: turn1 })).status).toBe(200);
+    expect(upstreams.get("alpha")?.received).toHaveLength(1);
+
+    // The rebuild swaps a fresh build: its balancer starts with NO bindings
+    // (ADR-013 D9) — while the directory keeps the turn → session mapping.
+    holder.rebuild([dualAlias()]);
+
+    // A separately-keyed warm-up advances the fresh build's rotation (alpha),
+    // so the next unbound key would be served by bravo.
+    expect(
+      (await post({ model: "dual", user: "warm", messages: [{ role: "user", content: "warm" }] })).status,
+    ).toBe(200);
+    expect(upstreams.get("alpha")?.received).toHaveLength(2);
+
+    // Turn 2 of the dialog: the SAME session id comes back (the dictionary
+    // survived), it has no binding in the new build (bindings reset) →
+    // rotation → bravo. A surviving binding would have served alpha.
+    expect((await post({ model: "dual", messages: turn2 })).status).toBe(200);
+    expect(upstreams.get("bravo")?.received).toHaveLength(1);
+
+    // Turn 3: the session re-binds in the new build — bravo again.
+    expect((await post({ model: "dual", messages: turn2 })).status).toBe(200);
+    expect(upstreams.get("bravo")?.received).toHaveLength(2);
+    expect(upstreams.get("alpha")?.received).toHaveLength(2);
+
+    // Trace forensics: all three dialog turns share one hashed session id
+    // (tier "derived"), distinct from the warm-up's "user" key.
+    const accepted = lines.filter((line) => line.msg === "dispatch — request accepted");
+    const fields = accepted.map((line) => line.obj as Record<string, unknown>);
+    expect(fields.map((field) => field.affinityTier)).toEqual(["derived", "user", "derived", "derived"]);
+    expect(fields[0]?.affinityKey).toEqual(fields[2]?.affinityKey);
+    expect(fields[2]?.affinityKey).toEqual(fields[3]?.affinityKey);
+    expect(fields[1]?.affinityKey).not.toEqual(fields[0]?.affinityKey);
   });
 });
 
@@ -2035,7 +2116,17 @@ describe("routing-pass retry (ADR-021)", () => {
     // the next request's policy read sees (ADR-013 hot-apply).
     const holder = createRebuildableRoutingTable([aliasTo("smart", "solo", "gpt-x")], registry);
     const bare = new Hono<GatewayEnv>();
-    bare.post("/llm/v1/chat/completions", handleChatCompletions(holder.table, logger, DEFAULT_MAX_REQUEST_BODY_BYTES, sleep));
+    bare.post(
+      "/llm/v1/chat/completions",
+      handleChatCompletions(
+        holder.table,
+        logger,
+        DEFAULT_MAX_REQUEST_BODY_BYTES,
+        createSessionDirectory(),
+        DEFAULT_CONTINUATION_WINDOW_MESSAGES,
+        sleep,
+      ),
+    );
 
     // no policy yet: one pass, the relayed failure answers immediately
     const first = await bare.request("/llm/v1/chat/completions", completionRequest("smart"));

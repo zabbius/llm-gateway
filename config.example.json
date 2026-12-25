@@ -9,6 +9,10 @@
     }
   },
   "logLevel": "info",
+  "affinity": {
+    "sessionIdleSeconds": 3600,
+    "continuationWindowMessages": 4
+  },
   "auth": {
     "enabled": false,
     "user": "admin",

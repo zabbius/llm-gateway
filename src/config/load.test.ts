@@ -20,10 +20,16 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  DEFAULT_CONTINUATION_WINDOW_MESSAGES,
   DEFAULT_LISTEN,
   DEFAULT_LOG_LEVEL,
   DEFAULT_MAX_REQUEST_BODY_BYTES,
+  DEFAULT_SESSION_IDLE_SECONDS,
+  MAX_CONTINUATION_WINDOW_MESSAGES,
   MAX_REQUEST_BODY_BYTES_LIMIT,
+  MAX_SESSION_IDLE_SECONDS,
+  MIN_CONTINUATION_WINDOW_MESSAGES,
+  MIN_SESSION_IDLE_SECONDS,
   LOG_LEVELS,
   isValidProxyUrl,
   isValidTlsFingerprint,
@@ -292,7 +298,7 @@ test("an unknown top-level key is rejected and valid keys are named", () => {
   expect(result.ok).toBe(false);
   if (result.ok) return;
   expect(result.problems).toEqual([
-    'unknown top-level key "listern" (valid keys: server, logLevel, auth, clients, models, upstreams)',
+    'unknown top-level key "listern" (valid keys: server, logLevel, auth, affinity, clients, models, upstreams)',
   ]);
   expect(log.lines).toEqual(result.problems);
 });
@@ -398,7 +404,7 @@ test("a top-level listen key is rejected as unknown — the listener lives under
   expect(result.ok).toBe(false);
   if (result.ok) return;
   expect(result.problems).toEqual([
-    'unknown top-level key "listen" (valid keys: server, logLevel, auth, clients, models, upstreams)',
+    'unknown top-level key "listen" (valid keys: server, logLevel, auth, affinity, clients, models, upstreams)',
   ]);
 });
 
@@ -754,6 +760,111 @@ test("valid logLevel spellings pass through; omitted defaults to info", () => {
 });
 
 // ---------------------------------------------------------------------------
+// affinity block
+// ---------------------------------------------------------------------------
+
+test("an absent affinity block normalizes to 3600 s / 4 messages", () => {
+  const result = loadConfig({ path: configFixture(validConfig()) });
+  expect(result.ok).toBe(true);
+  if (!result.ok) return;
+  expect(result.config.affinity).toEqual({
+    sessionIdleSeconds: DEFAULT_SESSION_IDLE_SECONDS,
+    continuationWindowMessages: DEFAULT_CONTINUATION_WINDOW_MESSAGES,
+  });
+  // the pre-config derivation defaults (ADR-009)
+  expect(result.config.affinity).toEqual({ sessionIdleSeconds: 3600, continuationWindowMessages: 4 });
+});
+
+test("a present affinity block applies the given values; an omitted key takes its default", () => {
+  const both = loadConfig({
+    path: configFixture(
+      validConfig([VALID_UPSTREAM], { affinity: { sessionIdleSeconds: 120, continuationWindowMessages: 8 } }),
+    ),
+  });
+  expect(both.ok).toBe(true);
+  if (both.ok) {
+    expect(both.config.affinity).toEqual({ sessionIdleSeconds: 120, continuationWindowMessages: 8 });
+  }
+
+  const idleOnly = loadConfig({
+    path: configFixture(validConfig([VALID_UPSTREAM], { affinity: { sessionIdleSeconds: 60 } })),
+  });
+  expect(idleOnly.ok).toBe(true);
+  if (idleOnly.ok) {
+    expect(idleOnly.config.affinity).toEqual({
+      sessionIdleSeconds: 60,
+      continuationWindowMessages: DEFAULT_CONTINUATION_WINDOW_MESSAGES,
+    });
+  }
+});
+
+test("an empty affinity block is rejected — a present block carries at least one key", () => {
+  const result = loadConfig({ path: configFixture(validConfig([VALID_UPSTREAM], { affinity: {} })) });
+  expect(result.ok).toBe(false);
+  if (result.ok) return;
+  expect(result.problems).toEqual([
+    'affinity must carry at least one of "sessionIdleSeconds", "continuationWindowMessages"',
+  ]);
+});
+
+test("an unknown key inside affinity is rejected with the key and valid key set named", () => {
+  const result = loadConfig({
+    path: configFixture(validConfig([VALID_UPSTREAM], { affinity: { sessionIdleSeconds: 60, ttl: 10 } })),
+  });
+  expect(result.ok).toBe(false);
+  if (result.ok) return;
+  expect(result.problems).toEqual([
+    'affinity: unknown key "ttl" (valid keys: sessionIdleSeconds, continuationWindowMessages)',
+  ]);
+});
+
+test("invalid affinity values are rejected with problem lines naming the key and bounds", () => {
+  for (const bad of [0, -1, 1.5, MAX_SESSION_IDLE_SECONDS + 1, "3600", true]) {
+    const result = loadConfig({
+      path: configFixture(validConfig([VALID_UPSTREAM], { affinity: { sessionIdleSeconds: bad } })),
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.problems).toEqual([
+      `affinity: sessionIdleSeconds must be an integer in ${MIN_SESSION_IDLE_SECONDS}..${MAX_SESSION_IDLE_SECONDS}`,
+    ]);
+  }
+
+  for (const bad of [0, 1, 2.5, MAX_CONTINUATION_WINDOW_MESSAGES + 1, "4", true]) {
+    const result = loadConfig({
+      path: configFixture(validConfig([VALID_UPSTREAM], { affinity: { continuationWindowMessages: bad } })),
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.problems).toEqual([
+      `affinity: continuationWindowMessages must be an integer in ${MIN_CONTINUATION_WINDOW_MESSAGES}..${MAX_CONTINUATION_WINDOW_MESSAGES}`,
+    ]);
+  }
+});
+
+test("the redacted config view carries the resolved affinity values", () => {
+  const custom = loadConfig({
+    path: configFixture(
+      validConfig([VALID_UPSTREAM], { affinity: { sessionIdleSeconds: 900, continuationWindowMessages: 6 } }),
+    ),
+  });
+  expect(custom.ok).toBe(true);
+  if (!custom.ok) return;
+  expect(redactedConfigView(custom.config).affinity).toEqual({
+    sessionIdleSeconds: 900,
+    continuationWindowMessages: 6,
+  });
+
+  const defaulted = loadConfig({ path: configFixture(validConfig()) });
+  expect(defaulted.ok).toBe(true);
+  if (!defaulted.ok) return;
+  expect(redactedConfigView(defaulted.config).affinity).toEqual({
+    sessionIdleSeconds: DEFAULT_SESSION_IDLE_SECONDS,
+    continuationWindowMessages: DEFAULT_CONTINUATION_WINDOW_MESSAGES,
+  });
+});
+
+// ---------------------------------------------------------------------------
 // upstreams array
 // ---------------------------------------------------------------------------
 
@@ -915,6 +1026,7 @@ test("a null optional key is not set — every optional block and scalar takes i
       JSON.stringify({
         server: { listen: null, maxRequestBodyBytes: null, tls: null },
         logLevel: null,
+        affinity: null,
         auth: null,
         clients: null,
         models: null,
@@ -927,6 +1039,10 @@ test("a null optional key is not set — every optional block and scalar takes i
   if (!result.ok) return;
   expect(result.config.server).toEqual({ listen: DEFAULT_LISTEN, maxRequestBodyBytes: DEFAULT_MAX_REQUEST_BODY_BYTES });
   expect(result.config.logLevel).toBe(DEFAULT_LOG_LEVEL);
+  expect(result.config.affinity).toEqual({
+    sessionIdleSeconds: DEFAULT_SESSION_IDLE_SECONDS,
+    continuationWindowMessages: DEFAULT_CONTINUATION_WINDOW_MESSAGES,
+  });
   expect(result.config.auth).toBeUndefined();
   expect(result.config.clients).toBeUndefined();
   expect(result.config.models).toBeUndefined();
@@ -1064,7 +1180,7 @@ test("an unknown key is reported even when its value is null — the strict-key 
   expect(result.ok).toBe(false);
   if (result.ok) return;
   expect(result.problems).toEqual([
-    'unknown top-level key "bogus" (valid keys: server, logLevel, auth, clients, models, upstreams)',
+    'unknown top-level key "bogus" (valid keys: server, logLevel, auth, affinity, clients, models, upstreams)',
     'server.tls: unknown key "extra" (valid keys: enabled, cert, key)',
     'upstreams[0]: unknown key "typo" (valid keys: type, id, baseUrl, apiKey, tlsFingerprint, proxy)',
   ]);
@@ -1507,6 +1623,7 @@ test("loadConfigOrExit returns the normalized config and prints nothing on succe
   expect(reported).toEqual({
     server: { listen: "127.0.0.1:8080", maxRequestBodyBytes: DEFAULT_MAX_REQUEST_BODY_BYTES },
     logLevel: "info",
+    affinity: { sessionIdleSeconds: 3600, continuationWindowMessages: 4 },
     upstreams: [
       { type: "openai-compatible", id: "openai", baseUrl: "https://api.openai.com/v1", apiKey: "sk-valid-secret" },
     ],

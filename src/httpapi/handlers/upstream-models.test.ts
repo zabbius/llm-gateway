@@ -339,6 +339,7 @@ describe("GET /api/upstreams/:id/models behind the ADR-007 gate", () => {
     const configuration = redactedConfigView({
       server: { listen: "127.0.0.1:8080", maxRequestBodyBytes: DEFAULT_MAX_REQUEST_BODY_BYTES },
       logLevel: "info",
+      affinity: { sessionIdleSeconds: 3600, continuationWindowMessages: 4 },
       upstreams: entries,
     });
     return { app: createApp(registry, fakeLogger(), configuration, { auth }), upstreams };

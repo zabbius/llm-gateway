@@ -149,8 +149,10 @@ client
    |          clients[].models -> 403 (ADR-008 per-client ACL);
    |          then the route balancer selects the route
    |          (specs/domains/load-balancing.md): a session-
-   |          affinity binding first (X-Session-Id header,
-   |          else user — ADR-009), else the entry's
+   |          affinity binding first (the session id: the
+   |          X-Session-Id header, else user, else the session
+   |          directory's minted id for a keyless chat turn —
+   |          ADR-024), else the entry's
    |          balance.strategy rotation restricted to healthy
    |          routes -> (upstream, upstreamModel); every route
    |          open -> 503 upstream_unavailable without contact;
@@ -271,7 +273,9 @@ client
    |                      -> metadata slice seed/clear
    |          models    -> fresh routing-table build, atomically swapped into
    |                      the stable table object; route health and session
-   |                      affinity start from the neutral state (D9)
+   |                      affinity start from the neutral state (D9) — the
+   |                      session directory's minted ids survive (ADR-024),
+   |                      so live dialogs re-bind on their next turn
    |          clients   -> the LLM gate's digest registry rebuilt from the
    |                      store's current clients (one atomic array swap)
    v

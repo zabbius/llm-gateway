@@ -34,7 +34,7 @@ interface RouteSelection {
     not configured — the dispatch handler then answers 404 model_not_found
     without any upstream contact); select(alias, tried?, affinityKey?): the next eligible
     RouteSelection per the balance strategy and route health — a session-affinity binding
-    for the key wins first ([ADR-009](../decisions/009-session-affinity.md)) — (null when
+    for the exact session id wins first ([ADR-024](../decisions/024-persistent-derived-session-ids.md)) — (null when
     nothing is eligible — the dispatch answers 503 upstream_unavailable);
     retryPolicy(alias): the entry's `retry` block
     ([ADR-021](../decisions/021-model-retry-policy.md)) when the alias is
@@ -55,7 +55,8 @@ declare function createRoutingTable(
     (freshly persisted, normalized) block and replaces the internal
     reference in one assignment — atomic on the single-threaded event loop.
     A fresh build carries a fresh balancer: neutral route health and an
-    empty session-affinity map (ADR-013 D9). */
+    empty session-affinity map (ADR-013 D9) — the session directory sits
+    outside the holder (ADR-024): its minted ids survive the rebuild. */
 declare function createRebuildableRoutingTable(
   models: readonly ModelConfig[],
   registry: UpstreamRegistry,
@@ -156,7 +157,7 @@ Resolution rules:
 - alias is not configured → `404` `model_not_found`;
 - alias is configured but not in the authenticated client's `clients[].models` → `403` (`invalid_request_error`, `param: "model"`, no code) — existence and permission are different answers ([ADR-008](../decisions/008-alias-table-routing.md));
 - no `clients` block → no ACL: `clientMayUse(undefined, alias)` is true for every configured alias. Whether a request reaches that check unauthenticated is the gate's question, not the ACL's: with the runtime configuration store wired (every production start) the client gate mounts even over an empty registry and answers `401` fail-closed until the CRUD creates the first client ([ADR-013](../decisions/013-runtime-management-crud.md)); only a store-less embedding with no `clients` block serves the surface ungated ([ADR-007](../decisions/007-gateway-auth.md));
-- route selection follows the entry's `balance.strategy` restricted to healthy routes ([load-balancing.md](./load-balancing.md)): `round-robin` rotates the routes in config order; `weighted-round-robin` rotates a weight-expanded schedule (each route appears `weight` times — proportional over every full cycle, deterministic within it); a route opened by consecutive pre-first-byte failures is skipped for its cooldown, then retried once as a half-open probe; a request carrying a session-affinity key (`X-Session-Id` header, else `user` — [ADR-009](../decisions/009-session-affinity.md)) is served by its bound route first, falling back to the strategy when that route is ineligible;
+- route selection follows the entry's `balance.strategy` restricted to healthy routes ([load-balancing.md](./load-balancing.md)): `round-robin` rotates the routes in config order; `weighted-round-robin` rotates a weight-expanded schedule (each route appears `weight` times — proportional over every full cycle, deterministic within it); a route opened by consecutive pre-first-byte failures is skipped for its cooldown, then retried once as a half-open probe; a request carrying a session-affinity key (`X-Session-Id` header, else `user`, else the session directory's minted id for a keyless chat dialog — [ADR-024](../decisions/024-persistent-derived-session-ids.md)) is served by its bound route first, falling back to the strategy when that route is ineligible;
 - a pre-first-byte upstream failure (synthesized 502/504/502-TLS/502-proxy, relayed 5xx, relayed 429) marks the route and the dispatch advances to the entry's next eligible route; failover exhausted within the request relays the last upstream failure unchanged, and an alias whose every route is open answers `503` `upstream_unavailable` without any upstream contact ([load-balancing.md](./load-balancing.md)); when the alias carries a `retry` block ([ADR-021](../decisions/021-model-retry-policy.md)), such an error-ending pass is repeated — after the fixed `intervalMs` pause — up to `retries` times, each pass re-running selection, health and failover exactly like a new request, and only the accumulated error of the last pass reaches the client ([load-balancing.md](./load-balancing.md));
 - upstream unreachable / timed out → `504` `upstream_timeout` (the `opencode-free` relay splits a socket death before the first byte into `upstream_connection_error`); a non-JSON upstream error body → `502` `upstream_error`; a TLS verification failure on a pinned upstream → `502` `upstream_tls_error` ([ADR-004](../decisions/004-per-upstream-tls-pinning.md)); the upstream's configured proxy refusing or failing the connection → `502` `upstream_proxy_error` ([ADR-015](../decisions/015-per-upstream-outbound-proxy.md)) — all synthesized by the upstream as a `Response` (`forward()` never rejects; specs/contracts/gateway-upstream.md). An unexpected rejection maps through the app's error middleware to a `502` `api_error` envelope;
 - whether the upstream knows the selected route's model name is the upstream's verdict — the route's model text is forwarded verbatim and the upstream answer relayed unchanged.
@@ -222,7 +223,7 @@ Client                          Gateway                                   Upstre
   │                                │ failover loop (load-balancing.md):      │
   │                                │   table.select("gpt-4o-fast", tried,    │
   │                                │     affinityKey) — session affinity     │
-  │                                │     (ADR-009) picks first               │
+  │                                │     (ADR-024) picks first               │
   │                                │     ├ balance strategy picks the route  │
   │                                │     │  among healthy ones               │
   │                                │     └ route → upstream "openai",        │
@@ -272,7 +273,7 @@ the verdicts stay log-only startup facts — no HTTP surface serves them
 - `GET /llm/v1/models` returns one flat list — entries are never grouped or nested, the list preserves config order, and it is answered entirely from the routing table: no upstream is contacted, so it never degrades.
 - With a `clients` block configured, the catalog lists only the authenticated client's aliases, and a dispatch request for an alias outside that set answers `403` before any upstream contact; an unconfigured alias answers `404` the same way.
 - The only transformation routing makes on a dispatching request is replacing `body.model` with the selected route's provider-native model; the remaining bytes are forwarded as received.
-- Route selection is deterministic per alias (config-order rotation; weight-expanded schedule for weighted round-robin) and advances only on actual selections — session-affinity picks included ([ADR-009](../decisions/009-session-affinity.md)); health restricts the candidate set but never reorders it ([load-balancing.md](./load-balancing.md)).
+- Route selection is deterministic per alias (config-order rotation; weight-expanded schedule for weighted round-robin) and advances only on actual selections — session-affinity picks included ([ADR-024](../decisions/024-persistent-derived-session-ids.md)); health restricts the candidate set but never reorders it ([load-balancing.md](./load-balancing.md)).
 - Dispatch responses are relayed unchanged — status, headers, and body (including SSE); routing never rewrites them. Failover advances only before the first byte; once a response streams (or is otherwise servable) it is final.
 - Every POST method of the canonical method table ([ADR-019](../decisions/019-full-openai-method-surface.md)) — chat/completions and completions — shares the same resolution path; only the forwarded upstream `path` differs, and it comes from the table itself (`upstreams/methods.ts`). Paths outside the table are not mounted: they answer the envelope 404.
 - The startup route inventory cross-checks every configured route against the upstreams' retained startup catalogs and only warns: a verified-missing model warns once per route, and a route without a comparable catalog (failed probe, no retained snapshot, or an id absent from the statuses) reports `"unknown"` and stays silent — the upstream's single startup-probe warning covers it. The verdicts are log-only startup facts.

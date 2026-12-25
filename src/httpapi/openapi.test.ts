@@ -153,6 +153,7 @@ async function credentialedGateway() {
   const configuration = redactedConfigView({
     server: { listen: "127.0.0.1:8080", maxRequestBodyBytes: DEFAULT_MAX_REQUEST_BODY_BYTES },
     logLevel: "info",
+    affinity: { sessionIdleSeconds: 3600, continuationWindowMessages: 4 },
     clients: FIXTURE_CLIENTS,
     models: FIXTURE_MODELS,
     upstreams: entries,
@@ -169,6 +170,7 @@ async function credentialedGateway() {
       {
         server: { listen: "127.0.0.1:8080", maxRequestBodyBytes: DEFAULT_MAX_REQUEST_BODY_BYTES },
         logLevel: "info",
+        affinity: { sessionIdleSeconds: 3600, continuationWindowMessages: 4 },
         clients: FIXTURE_CLIENTS,
         models: FIXTURE_MODELS,
         upstreams: entries,
@@ -579,6 +581,7 @@ describe("the model-alias entry schemas stay held to their sources", () => {
   const view = redactedConfigView({
     server: { listen: "127.0.0.1:8080", maxRequestBodyBytes: DEFAULT_MAX_REQUEST_BODY_BYTES },
     logLevel: "info",
+    affinity: { sessionIdleSeconds: 3600, continuationWindowMessages: 4 },
     upstreams: [
       { type: "openai-compatible", id: "alpha", baseUrl: "https://alpha.example/v1", apiKey: FIXTURE_UPSTREAM_KEY },
     ],

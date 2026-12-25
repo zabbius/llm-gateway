@@ -98,33 +98,25 @@ export interface RoutingTable {
   retryPolicy(alias: string): ModelRetryConfig | null;
   /**
    * Balance- and health-aware route selection (specs/domains/load-balancing.md):
-   * with `affinityKey` (session affinity, ADR-009) the bound route wins when
-   * eligible; with `affinityPrefixes` each derived-key composite is probed
-   * the same way when no canonical binding serves — the first eligible hit
-   * pre-binds `affinityKey` and wins; otherwise the next route the alias may
-   * be served by, skipping `tried` route ids (this request already failed
-   * there) and health-excluded routes. Null → nothing eligible — the
-   * dispatch answers `503`.
+   * with `affinityKey` (the session id, ADR-009) the bound route wins when
+   * eligible — the key is exact, continuation matching lives in the session
+   * directory — otherwise the next route the alias may be served by, skipping
+   * `tried` route ids (this request already failed there) and health-excluded
+   * routes. Null → nothing eligible — the dispatch answers `503`.
    */
-  select(
-    alias: string,
-    tried?: ReadonlySet<string>,
-    affinityKey?: string,
-    affinityPrefixes?: readonly string[],
-  ): RouteSelection | null;
+  select(alias: string, tried?: ReadonlySet<string>, affinityKey?: string): RouteSelection | null;
   /**
    * Record one attempt's outcome against the selected route's health (and,
-   * with a key, the affinity map): a success binds the key and drops the
-   * consumed `affinityPrefixes` composites of the alias; a failure keeps
-   * the existing release-if-matches semantics and never clears prefixes.
-   * `reason.status` — the failing response's HTTP status, carried into the
-   * trace lines so the log tells what kind of failure moved the health.
+   * with a key, the affinity map): a success binds the key, a failure keeps
+   * the release-if-matches semantics — only a binding naming the failed route
+   * is released. `reason.status` — the failing response's HTTP status, carried
+   * into the trace lines so the log tells what kind of failure moved the
+   * health.
    */
   report(
     selection: RouteSelection,
     ok: boolean,
     affinityKey?: string,
-    affinityPrefixes?: readonly string[],
     reason?: FailureReason,
   ): void;
 
@@ -158,16 +150,11 @@ export function createRoutingTable(
 
     retryPolicy: (alias: string) => models.find((entry) => entry.alias === alias)?.retry ?? null,
 
-    select: (alias: string, tried?: ReadonlySet<string>, affinityKey?: string, affinityPrefixes?: readonly string[]) =>
-      balancer.select(alias, tried, affinityKey, affinityPrefixes),
+    select: (alias: string, tried?: ReadonlySet<string>, affinityKey?: string) =>
+      balancer.select(alias, tried, affinityKey),
 
-    report: (
-      selection: RouteSelection,
-      ok: boolean,
-      affinityKey?: string,
-      affinityPrefixes?: readonly string[],
-      reason?: FailureReason,
-    ) => balancer.report(selection, ok, affinityKey, affinityPrefixes, reason),
+    report: (selection: RouteSelection, ok: boolean, affinityKey?: string, reason?: FailureReason) =>
+      balancer.report(selection, ok, affinityKey, reason),
 
     healthSnapshot: (alias: string, affinityKey?: string) => balancer.healthSnapshot(alias, affinityKey),
   };
@@ -224,15 +211,10 @@ export function createRebuildableRoutingTable(
       aliases: () => current.aliases(),
       routes: (alias: string) => current.routes(alias),
       retryPolicy: (alias: string) => current.retryPolicy(alias),
-      select: (alias: string, tried?: ReadonlySet<string>, affinityKey?: string, affinityPrefixes?: readonly string[]) =>
-        current.select(alias, tried, affinityKey, affinityPrefixes),
-      report: (
-        selection: RouteSelection,
-        ok: boolean,
-        affinityKey?: string,
-        affinityPrefixes?: readonly string[],
-        reason?: FailureReason,
-      ) => current.report(selection, ok, affinityKey, affinityPrefixes, reason),
+      select: (alias: string, tried?: ReadonlySet<string>, affinityKey?: string) =>
+        current.select(alias, tried, affinityKey),
+      report: (selection: RouteSelection, ok: boolean, affinityKey?: string, reason?: FailureReason) =>
+        current.report(selection, ok, affinityKey, reason),
       healthSnapshot: (alias: string, affinityKey?: string) => current.healthSnapshot(alias, affinityKey),
     },
     get models() {

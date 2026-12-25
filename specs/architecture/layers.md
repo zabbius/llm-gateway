@@ -13,9 +13,10 @@ Stack on MVP: TypeScript on Bun, Hono as the HTTP framework, JSON configuration.
 | entry point | `src/index.ts` | reads config, constructs upstreams, wires the registry, builds the app, starts the listener |
 | Hono app | `src/httpapi/*` | HTTP concerns only: middleware (request logging, error mapping), route mounting, route handlers (`handlers/`: models catalog, completions dispatch, management endpoints), the `/docs` documentation surface ([ADR-012](../decisions/012-openapi-docs-surface.md): the build-time description module `openapi.ts` + generator `generate-openapi.ts`, the runtime-served dep-free shell `docs-shell.ts` and the static artifact mount) |
 | gateway router | `src/gateway/router.ts` | alias-table routing ([ADR-008](../decisions/008-alias-table-routing.md)): resolves a model alias to the entry's usable routes, balance- and health-selected through the route balancer; a null resolution leaves the 404 decision to the HTTP layer |
-| route balancer | `src/gateway/balancer.ts` | per-alias route selection (round-robin / weighted round-robin) and in-memory per-route health with failover ([load-balancing.md](../domains/load-balancing.md)); wrapped by the routing table, never contacts an upstream itself |
+| route balancer | `src/gateway/balancer.ts` | per-alias route selection (round-robin / weighted round-robin / priority), the session-affinity bindings over exact session ids ([ADR-024](../decisions/024-persistent-derived-session-ids.md)), and in-memory per-route health with failover ([load-balancing.md](../domains/load-balancing.md)); wrapped by the routing table, never contacts an upstream itself |
+| session directory | `src/gateway/session-directory.ts` | turns a keyless chat turn's derived conversation key into a stable minted `sid:` session id ([ADR-024](../decisions/024-persistent-derived-session-ids.md)): digest index over the rolling chain (canonical first, then continuation candidates), idle sweep at the configured `affinity.sessionIdleSeconds`, LRU bound; created beside the rebuildable table, so a rebuild keeps every session id while the balancer's bindings reset |
 | upstream registry | `upstreams/registry.ts` | holds upstream instances keyed by upstream id; exact-match lookup; populated at startup, written by the management CRUD's hot-apply, disposed at shutdown |
-| upstreams | `upstreams/*` (`src/upstreams/*` = re-export shims) | speak one provider dialect each; the openai-compatible upstream is a pure pass-through proxy, the submodule-mounted opencode-free upstream lists the opencode.ai free catalog and relays the free-tier chat wire contract (CLI-profile headers, slim-tools body, session pool) through its optional configured proxy (ADR-015) |
+| upstreams | `upstreams/*` (`src/upstreams/*` = re-export shims) | speak one provider dialect each; the openai-compatible upstream is a pure pass-through proxy, the submodule-mounted opencode-free upstream lists the opencode.ai free catalog and relays the free-tier chat wire contract (CLI-profile headers carrying the minted `opencode-session-id`, slim-tools body, session pool) through its optional configured proxy (ADR-015) |
 
 Cross-cutting modules importable by every layer:
 
@@ -42,9 +43,11 @@ The upstreams domain lives at the repo root: `upstreams/` holds the shared modul
                                    | delegates matched requests
                                    v
 +--------------------------------------------------------------------+
-| gateway core: src/gateway/router.ts + balancer.ts                  |
+| gateway core: src/gateway/router.ts + balancer.ts +               |
+| session-directory.ts                                               |
 | alias resolution: alias -> healthy balance-selected route ->       |
-| upstream; pre-first-byte failure -> next eligible route            |
+| upstream; pre-first-byte failure -> next eligible route; minted    |
+| session ids survive a rebuild (ADR-024), bindings reset with it    |
 +----------------------------------+---------------------------------+
                                    | looks up by upstream id
                                    v
