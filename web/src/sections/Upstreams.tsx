@@ -54,7 +54,8 @@ import { Copy, Download, Fingerprint, Pencil, Plus, RefreshCw, Trash2 } from "lu
 import { Alert, Badge, Button, Card, Form, Spinner, Table } from "react-bootstrap";
 import {
   createUpstream,
-  deleteUpstream,
+  fetchClients,
+  fetchModels,
   fetchUpstreamModels,
   fetchUpstreams,
   probeTlsFingerprint,
@@ -76,7 +77,10 @@ import {
   type UpstreamType,
 } from "../upstreams/index.ts";
 import { ConfirmModal, type ConfirmDialog } from "../ui/ConfirmModal.tsx";
+import { CascadeSummary } from "../ui/CascadeSummary.tsx";
 import { EditorModal } from "../ui/EditorModal.tsx";
+import { planCascade, type CascadePlan } from "../cascade.ts";
+import { runCascade } from "../cascade-runner.ts";
 
 /**
  * The form key the descriptor's `tlsProbe` affordance probes (ADR-017):
@@ -601,34 +605,67 @@ export function UpstreamsSection(): ReactNode {
     })();
   };
 
+  /** The delete confirmation — a cascade plan over a fresh snapshot of all
+   * three collections (ADR-013 D6: the boundary stays cascade-free; the SPA
+   * walks the ordered CRUD steps the plan names). The dialog lists every
+   * consequence before the confirm button; a blocked plan renders its
+   * reasons with the confirm button disabled. */
   const remove = (upstream: ManagedUpstream): void => {
-    setDialog({
-      title: "Delete upstream",
-      body: (
-        <>
-          Delete upstream <code>{upstream.id}</code>?
-        </>
-      ),
-      confirmLabel: "Delete",
-      destructive: true,
-      onConfirm: () => {
-        setDialog(null);
-        setBusy(true);
-        setError(null);
-        void (async (): Promise<void> => {
-          try {
-            await deleteUpstream(upstream.id);
-            await refresh();
-          } catch (cause) {
-            // The 409 resource_in_use envelope's message (the referencing
-            // models) and every other refusal land here, as an alert.
-            setError(cause instanceof Error ? cause.message : String(cause));
-          } finally {
-            setBusy(false);
-          }
-        })();
-      },
-    });
+    setError(null);
+    void (async (): Promise<void> => {
+      let plan: CascadePlan;
+      try {
+        const [upstreamList, modelList, clientList] = await Promise.all([
+          fetchUpstreams(),
+          fetchModels(),
+          fetchClients(),
+        ]);
+        plan = planCascade(
+          { kind: "upstream", id: upstream.id },
+          {
+            upstreams: upstreamList.upstreams,
+            models: modelList.models,
+            clients: clientList.clients,
+          },
+        );
+      } catch (cause) {
+        setError(cause instanceof Error ? cause.message : String(cause));
+        return;
+      }
+      const blocked = plan.blocked.length > 0;
+      setDialog({
+        title: "Delete upstream",
+        body: (
+          <>
+            <p className="mb-3">
+              Delete upstream <code>{upstream.id}</code>?
+            </p>
+            <CascadeSummary plan={plan} />
+          </>
+        ),
+        confirmLabel: "Delete",
+        destructive: true,
+        confirmDisabled: blocked,
+        onConfirm: () => {
+          setDialog(null);
+          setBusy(true);
+          setError(null);
+          void (async (): Promise<void> => {
+            try {
+              const result = await runCascade(plan);
+              if (result.failure !== undefined) {
+                setError(result.failure.message);
+              }
+              await refresh();
+            } catch (cause) {
+              setError(cause instanceof Error ? cause.message : String(cause));
+            } finally {
+              setBusy(false);
+            }
+          })();
+        },
+      });
+    })();
   };
 
   /** One live listing per upstream, on the explicit "Load models" click —

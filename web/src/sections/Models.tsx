@@ -33,7 +33,7 @@ import { Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { Alert, Badge, Button, Form, Spinner, Table } from "react-bootstrap";
 import {
   createModel,
-  deleteModel,
+  fetchClients,
   fetchModels,
   fetchUpstreamModels,
   fetchUpstreams,
@@ -45,7 +45,10 @@ import {
   type UpstreamModel,
 } from "../api.ts";
 import { ConfirmModal, type ConfirmDialog } from "../ui/ConfirmModal.tsx";
+import { CascadeSummary } from "../ui/CascadeSummary.tsx";
 import { EditorModal } from "../ui/EditorModal.tsx";
+import { planCascade, type CascadePlan } from "../cascade.ts";
+import { runCascade } from "../cascade-runner.ts";
 
 /** The load-balancing strategies an entry's `balance` block may select
  * between — the config grammar's vocabulary (src/config/schema.ts). */
@@ -586,39 +589,68 @@ export function ModelsSection(): ReactNode {
     })();
   };
 
-  /** The delete itself — once the ConfirmModal's confirm button clears the
-   * dialog; `409 resource_in_use` (a client's ACL names the alias) and the
-   * last-entry `400` land as alerts. */
-  const deleteAlias = (entry: ManagedModelAlias): void => {
-    setBusy(true);
+  /** The delete affordance — opens the shared ConfirmModal instead of the
+   * native confirm dialog; Esc / backdrop / Cancel merely dismiss. The
+   * dialog lists every consequence of the cascade the plan computed over a
+   * fresh snapshot of the three collections (ADR-013 D6: the boundary stays
+   * cascade-free; the SPA walks the ordered CRUD steps), and a blocked plan
+   * renders its reasons with the confirm button disabled. */
+  const requestRemove = (entry: ManagedModelAlias): void => {
     setError(null);
     void (async (): Promise<void> => {
+      let plan: CascadePlan;
       try {
-        await deleteModel(entry.alias);
-        // An open editor on the deleted alias is closed by the refresh below
-        // (the row is gone; the editor state resets with the table).
-        await refresh();
+        const [upstreamList, modelList, clientList] = await Promise.all([
+          fetchUpstreams(),
+          fetchModels(),
+          fetchClients(),
+        ]);
+        plan = planCascade(
+          { kind: "model", alias: entry.alias },
+          {
+            upstreams: upstreamList.upstreams,
+            models: modelList.models,
+            clients: clientList.clients,
+          },
+        );
       } catch (cause) {
         setError(cause instanceof Error ? cause.message : String(cause));
-      } finally {
-        setBusy(false);
+        return;
       }
+      const blocked = plan.blocked.length > 0;
+      setDialog({
+        title: "Delete alias",
+        body: (
+          <>
+            <p className="mb-3">
+              Delete alias "{entry.alias}"? The next /llm/v1 request naming it answers 404.
+            </p>
+            <CascadeSummary plan={plan} />
+          </>
+        ),
+        destructive: true,
+        confirmLabel: "Delete",
+        confirmDisabled: blocked,
+        onConfirm: () => {
+          setDialog(null);
+          setBusy(true);
+          setError(null);
+          void (async (): Promise<void> => {
+            try {
+              const result = await runCascade(plan);
+              if (result.failure !== undefined) {
+                setError(result.failure.message);
+              }
+              await refresh();
+            } catch (cause) {
+              setError(cause instanceof Error ? cause.message : String(cause));
+            } finally {
+              setBusy(false);
+            }
+          })();
+        },
+      });
     })();
-  };
-
-  /** The delete affordance — opens the shared ConfirmModal instead of the
-   * native confirm dialog; Esc / backdrop / Cancel merely dismiss. */
-  const requestRemove = (entry: ManagedModelAlias): void => {
-    setDialog({
-      title: "Delete alias",
-      body: <>Delete alias "{entry.alias}"? The next /llm/v1 request naming it answers 404.</>,
-      destructive: true,
-      confirmLabel: "Delete",
-      onConfirm: () => {
-        setDialog(null);
-        deleteAlias(entry);
-      },
-    });
   };
 
   const editing = typeof editor === "string";

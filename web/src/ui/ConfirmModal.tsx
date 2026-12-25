@@ -16,6 +16,12 @@ export type ConfirmDialog = {
   cancelLabel?: string;
   /** Destructive action — the confirm button renders variant="danger". */
   destructive?: boolean;
+  /**
+   * Disables the confirm button while keeping the dialog readable — a
+   * cascade plan that cannot run (blocked reasons) still shows what would
+   * have been touched, so the operator sees why nothing may be confirmed.
+   */
+  confirmDisabled?: boolean;
   onConfirm: () => void;
 };
 
@@ -47,6 +53,7 @@ export function ConfirmModal({
         <Button
           variant={dialog?.destructive === true ? "danger" : "primary"}
           autoFocus
+          disabled={dialog?.confirmDisabled === true}
           onClick={() => dialog?.onConfirm()}
         >
           {dialog?.confirmLabel ?? "Confirm"}
