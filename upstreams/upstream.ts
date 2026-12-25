@@ -4,11 +4,8 @@
  * specs/architecture/layers.md: this module imports shared types only and
  * both the core and every upstream depend on it).
  *
- * `UpstreamConfig` / `UpstreamType` are re-exported (type-only) from the config
- * schema: the configuration domain owns the config-file grammar — validation
- * and normalization live in exactly one place (`src/config/schema.ts`) — and
- * the upstream domain consumes that slice. No runtime dependency on the config
- * loader is created.
+ * UpstreamConfig / UpstreamType re-exported type-only from the config schema:
+ * the grammar lives in exactly one place (src/config/schema.ts).
  */
 import type pino from "pino";
 
@@ -60,17 +57,11 @@ export interface ProxyRequest {
 }
 
 /**
- * One upstream answer handed back from `forward()` — the upstream domain's
- * own type, deliberately not the platform's `Response`: the bytes cross the
- * boundary explicitly (status, header bag, body stream), so the gateway can
- * inspect or transform them on the way through, and the HTTP edge (the
- * dispatch) is the only place that wraps them into a client-facing
- * `Response`. The body is relayed as received — streamed, never buffered
- * whole; an upstream synthesizing a gateway-generated failure envelope
- * (502/504 and their codes — specs/contracts/gateway-upstream.md error
- * propagation) returns one of these too, its bytes as a stream
- * (`byteStream`). The relayed header bag excludes hop-by-hop headers; the
- * upstream keeps its own credentials out of it.
+ * One upstream answer handed back from `forward()` — the domain's own type,
+ * deliberately not the platform Response (ADR-023): status, the relayed
+ * header bag, the bytes as a stream. SSE flows through unbuffered; the
+ * synthesized failure envelopes are ProxyResponse objects too. The dispatch's
+ * HTTP edge is the only place a client-facing Response is built.
  */
 export interface ProxyResponse {
   /** The upstream's status code, relayed unchanged. */
@@ -105,12 +96,8 @@ export function toProxyResponse(response: Response): ProxyResponse {
 export type UpstreamProbe = "ok" | "failed";
 
 /**
- * The outcome of one upstream's one-shot startup probe (`connect()`), as the
- * registry retains it and the management surface serves it (`GET /api/status`,
- * specs/contracts/gateway-management.md). Config identity plus the probe fact
- * only — never credential or config material; `reason` (a log-safe failure
- * fact, the same string the startup warning carries) exists only when
- * `probe` is `"failed"`.
+ * The one-shot startup-probe outcome — retained by the registry, folded in
+ * exactly once (see UpstreamStatus).
  */
 export interface UpstreamStatus {
   /** Config identity: unique routing namespace. */
@@ -122,26 +109,15 @@ export interface UpstreamStatus {
   /** Log-safe failure fact (why the probe failed); absent when `probe` is `"ok"`. */
   readonly reason?: string;
   /**
-   * The model catalog the upstream retained from its own startup probe — a
-   * frozen, immutable snapshot of the provider's model list at startup
-   * (provider-native unprefixed ids, exactly as `listModels()` reports
-   * them). Present only when `probe` is `"ok"` and the upstream retains its
-   * probe result; a failed probe retains no catalog. Never credential or
-   * config material.
-   */
+ * The frozen model catalog retained from the startup probe; present only
+ * on a successful retaining probe.
+ */
   readonly models?: readonly ModelEntry[];
 }
 
 /**
  * The uniform upstream surface (specs/domains/upstreams/upstream-contract.md).
- * `connect()` runs exactly once per upstream at startup, before any
- * `forward()` / `listModels()` call; it resolves when the probe succeeded and
- * rejects with a log-safe reason when it did not — the registry records the
- * outcome (`UpstreamStatus`), logs the warning naming the entry's type and
- * id, and startup continues either way. `forward()` relays status, headers,
- * and body as received and never fabricates a success response. The optional
- * `discover()` re-probes the provider on demand for a fresh model snapshot
- * and never writes the startup snapshot.
+ * connect → serve → dispose; a failed probe is retained data, never fatal.
  */
 export interface Upstream {
   /** Config identity: unique routing namespace. */
@@ -156,24 +132,12 @@ export interface Upstream {
    */
   connect(): Promise<void>;
 
-  /**
-   * The startup snapshot this upstream retained from its own `connect()`
-   * run, when it keeps one. The registry folds it into the status it
-   * retains, consulting it exactly once — right after `connect()` resolved
-   * (the lifecycle guarantees connect ran before anything else). It is
-   * never a second probe and is never consulted again after startup.
-   * Upstreams that retain no snapshot simply leave the method out.
-   */
+  /** The startup snapshot this upstream retained, consulted exactly once by
+   *  the registry right after connect() resolved. */
   status?(): UpstreamStatus | undefined;
 
-  /**
-   * Optional on-demand re-probe: fetch a fresh model snapshot from the
-   * provider right now, re-running the same legs the startup probe ran.
-   * It never writes the startup snapshot (`status()` keeps exactly what
-   * `connect()` retained) and rejects with a log-safe reason when the
-   * probe fails. Implementations that cannot re-probe leave the method
-   * out — callers must treat it as optional.
-   */
+  /** Optional on-demand re-probe: a fresh snapshot, never writing the startup
+   *  one; rejects with a log-safe reason on failure. */
   discover?(): Promise<readonly ModelEntry[]>;
 
   /** Provider-native model list; ids unprefixed — aggregation adds "{id}/". */
@@ -182,18 +146,10 @@ export interface Upstream {
   /** Pure pass-through of one OpenAI-protocol request (incl. SSE streams). */
   forward(request: ProxyRequest): Promise<ProxyResponse>;
 
-  /**
-   * Release what the instance owns that outlives a request — the loopback
-   * listener of a `socks5://` outbound proxy's bridge (ADR-015). Optional:
-   * an upstream without such resources leaves it out. Idempotent and never
-   * throws. The registry calls it when a runtime CRUD write replaces or
-   * removes the instance (ADR-013) and, in config order, on every instance
-   * at shutdown (`UpstreamRegistry.dispose()`, driven by the entry point's
-   * `stop()` before the listener closes) — a `socks5://` upstream's bridge
-   * listener ends with the gateway, taking its in-flight proxied streams
-   * with it; the replacement of a runtime swap already receives new
-   * requests.
-   */
+  /** Release what the instance owns beyond a request — the socks5:// bridge
+   *  listener (ADR-015). Optional; idempotent; never throws. The registry calls
+   *  it on a runtime replace/remove (ADR-013) and, in config order, at shutdown
+   *  before the listener closes. */
   dispose?(): void;
 }
 

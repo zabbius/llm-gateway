@@ -1,74 +1,15 @@
 /**
- * Dispatch handlers for the model-scoped methods of the canonical OpenAI
- * method table (`upstreams/methods.ts`, ADR-019) — the completion pair
- * `POST /llm/v1/chat/completions` and `POST /llm/v1/completions`
- * (specs/domains/routing.md, ADR-008, specs/domains/load-balancing.md): parse
- * the OpenAI request body, resolve its `model` field as a configured alias
- * against the routing table, enforce the per-client alias ACL, then forward
- * through the balance- and health-selected route, rewriting `model` to the
- * selected route's provider-native model — the single body transformation
- * routing makes (D3, unchanged principle) — and relay the upstream's response
- * unchanged (status, headers, body, including SSE streams). The two methods
- * differ only in the forwarded upstream `path`, both from the canonical
- * table itself; the JSON body is re-serialized with the rewritten `model`.
+ * Dispatch handlers for the canonical method table's completion pair
+ * (`upstreams/methods.ts`, ADR-019): parse the JSON body, resolve `model` as
+ * a configured alias, enforce the per-client ACL, forward through the
+ * balance-selected route with `model` rewritten to the route's provider-native
+ * name — the single body transformation — and relay the answer unchanged.
  *
- * Gateway-side failures are answered before any upstream contact:
- * an unparseable or wrong-kind body or a missing/empty `model` → 400
- * `invalid_request_error` (no code); a body over the size cap → 413
- * `request_too_large` (src/httpapi/body.ts); an alias that is not configured
- * → 404 `model_not_found`; a configured alias the authenticated client is not
- * allowed to address → 403 (`modelForbiddenResponse`); an alias whose every
- * route is currently unhealthy → 503 (`serviceUnavailableResponse`,
- * specs/domains/load-balancing.md). Whether the upstream knows the route's
- * model name is the upstream's verdict — the request is forwarded regardless.
- *
- * Failover (specs/domains/load-balancing.md): one upstream per attempt — a
- * pre-first-byte failure (the upstream's synthesized 502/504 envelopes, a
- * relayed 5xx or 429) advances to the next eligible route; when every
- * eligible route was tried in this request, the last upstream failure
- * response is relayed unchanged (upstream bodies pass through untouched).
- * The health semantics split the classes: a relayed 5xx poisons the route's
- * health (three consecutive open the cooldown), a relayed 429 is a
- * quota/rate refusal — the route is reachable, the refusal names the
- * session or budget — so it fails over without touching the health state.
- * Once a response streams, there is no failover — the relayed answer is
- * final. A `forward()` rejection stays a contract violation mapped by the
- * app's error middleware (502 envelope).
- *
- * Routing-pass retry (ADR-021): when the alias's config carries a `retry`
- * block, a routing pass that ends on an error — failover exhaustion (the
- * relayed last upstream failure) or the 503 all-open answer — is followed,
- * after the fixed `intervalMs` pause, by a full repeat pass that re-runs
- * routing exactly like a new request: the tried-set reset, the same
- * affinity key, the health state a new request would see (the policy is
- * read per request through the rebuildable table, so a hot-applied change
- * governs the very next request). A servable answer — a success or a
- * relayed 4xx — is final: no repeat pass follows it, and a streamed answer
- * stays final even when the stream later truncates. After `retries` repeat
- * passes the accumulated error is relayed unchanged — byte-for-byte the
- * answer the single-pass gateway would have given. A client that
- * disconnects between or during passes ends the schedule early: no further
- * pass runs, and the accumulated error is what the dead connection would
- * have received.
- *
- * Session affinity (ADR-009): every attempt of a request carries the same
- * affinity key — `X-Session-Id` header, else the `user` body field — so a
- * keyed request lands on its bound route whenever that route is eligible; a
- * pre-first-byte failure there releases the binding and the request migrates
- * with failover, re-binding wherever it lands. Keyless requests are served by
- * the pure strategy choice. A request without an explicit key is not keyless
- * for long: when neither header nor `user` is present, the key is derived
- * from the chat history — the rolling-chain conversation key of the
- * `messages` array (src/gateway/conversation-key.ts) plus its continuation
- * prefixes, so a grown conversation finds the binding its predecessor turn
- * stored.
- *
- * Header policy at this boundary (specs/contracts/client-gateway.md): the
- * client's `Authorization` is dropped at the edge and hop-by-hop headers are
- * never relayed; everything else is handed to the upstream best-effort, and
- * the upstream enforces the outbound whitelist and attaches its own
- * credentials.
- *
+/** The semantics this module implements are specified, not retold:
+ *  specs/domains/load-balancing.md (failover, health classes, the 429
+ *  quota carve-out), ADR-021 (the routing-pass retry), ADR-009 (the
+ *  affinity keys), specs/contracts/client-gateway.md (the error table,
+ *  the header policy, the size cap).
  */
 import type pino from "pino";
 import { createHash } from "node:crypto";
@@ -89,11 +30,9 @@ import {
 import { BodyLimitError, readRawBody } from "../body.ts";
 
 /**
- * The canonical-table lookup behind every dispatch mount (ADR-019): the
- * forwarded upstream `path` is the table's shared path, and only a POST
- * entry of the table dispatches here — foreign paths route nowhere in this
- * module. Anything else is a programming error at mount time, not a runtime
- * answer.
+/** The canonical-table lookup behind every dispatch mount (ADR-019): the
+ *  forwarded upstream `path` is the table's shared path; a foreign path
+ *  here is a mount-time programming error.
  */
 function jsonMethod(upstreamPath: string): string {
   const method = findOpenAiMethod(upstreamPath, "POST");
@@ -106,10 +45,8 @@ function jsonMethod(upstreamPath: string): string {
 }
 
 /**
- * Client headers never handed to an upstream: the client credential (dropped
- * at the gateway edge — the upstream authenticates with its own config
- * apiKey) and hop-by-hop headers (RFC 9110 §7.6.1). The upstream additionally
- * whitelists what it actually forwards upstream.
+/** Client headers never handed to an upstream: the client credential and
+ *  the hop-by-hop set (RFC 9110 §7.6.1) — the upstream whitelists the rest.
  */
 const DROPPED_REQUEST_HEADERS: readonly string[] = [
   "authorization",
@@ -139,12 +76,8 @@ function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-// --- Trace forensics (specs/domains/observability.md) -----------------------
-//
-// Trace-level request forensics: shapes, sizes and hashes only — never
-// payload content (SECURITY.md: the log stream never carries prompt or
-// completion text). Every helper below reduces a request to counts, byte
-// sizes, sha256-12 identities and structural metadata.
+// --- Trace forensics (specs/domains/observability.md): shapes, sizes and
+// hashes only — never payload content (SECURITY.md). ---
 
 /** 12-hex-char sha256 identity of bytes — stable, log-safe, content-free. */
 function sha12(bytes: Uint8Array | string): string {
@@ -198,11 +131,8 @@ function affinityUser(user: unknown): string | undefined {
 }
 
 /**
- * The session-affinity key (ADR-009): the `X-Session-Id` request header when
- * present and non-empty, else the given `user` fallback (the OpenAI `user`
- * JSON field) when a non-empty string, else undefined — no key, no binding,
- * and selection is the pure balancer choice. Extracted once before the
- * failover loop: every attempt of one request carries the same key.
+/** The session-affinity key (ADR-009): `X-Session-Id`, else the `user` field,
+ *  else undefined — extracted once before the failover loop.
  */
 function affinityKeyFor(headers: Headers, user: unknown): string | undefined {
   const session = headers.get("x-session-id");
@@ -211,11 +141,10 @@ function affinityKeyFor(headers: Headers, user: unknown): string | undefined {
 }
 
 /**
- * One parsed, validated request body plus everything the shared dispatch
- * loop needs from it: the alias to resolve, the ADR-009 affinity key, and
- * the per-attempt upstream build — the re-serialized body bytes with the
- * rewritten model plus the relay headers. Built once per request;
- * `attempt` runs once per failover attempt.
+/** One parsed request body plus what the dispatch loop needs: the alias,
+ *  the ADR-009 affinity key, the per-attempt upstream build (the
+ *  re-serialized body with the rewritten model + relay headers), and the
+ *  trace-only forensics.
  */
 interface RequestBodyPlan {
   /** The client's alias — routing resolution and the per-client ACL read it. */
@@ -227,11 +156,8 @@ interface RequestBodyPlan {
    */
   readonly affinityKey: string | undefined;
   /**
-   * The derived key's continuation candidates: carried only when the key
-   * itself was derived (an explicit header/user key never consults them) and
-   * handed to the routing table, which probes them when no canonical binding
-   * serves — how a grown conversation finds its predecessor turn's binding.
-   */
+/** The derived key's continuation candidates — carried only for derived keys.
+ */
   readonly affinityPrefixes?: readonly string[];
   /** Build one attempt's body bytes and relay headers for the selected route. */
   readonly attempt: (upstreamModel: string) => { body: Uint8Array; headers: Record<string, string> };
@@ -242,10 +168,8 @@ interface RequestBodyPlan {
 }
 
 /**
- * The JSON body plan: read the raw bytes under the cap, parse, validate the
- * OpenAI object shape and its `model`, then re-serialize per attempt with
- * the rewritten model — the only transformation routing makes (D3). Every
- * other field is forwarded as received.
+ * The JSON body plan: read under the cap, parse, validate the object shape
+ * and `model`, re-serialize per attempt with the rewritten model (D3).
  */
 async function jsonPlan(raw: Request, maxBodyBytes: number): Promise<RequestBodyPlan | Response> {
   let bytes: Buffer;
@@ -265,11 +189,9 @@ async function jsonPlan(raw: Request, maxBodyBytes: number): Promise<RequestBody
     return badRequestResponse("you must provide a model parameter");
   }
   const headers = relayedRequestHeaders(raw.headers);
-  // Session affinity (ADR-009): the explicit key — X-Session-Id, else the
-  // body's user — always wins. Only a request without one derives the key
-  // from its chat history (read-only over the parsed body: a body without a
-  // usable `messages` array derives nothing and stays keyless), and only the
-  // derived key carries its continuation prefixes for the table to probe.
+  // Session affinity (ADR-009): the explicit key always wins; only a
+  // keyless request derives from `messages`, and only the derived key
+  // carries its continuation prefixes for the table to probe.
   const explicit = affinityKeyFor(raw.headers, body.user);
   const derived = explicit === undefined ? conversationAffinity(body.messages) : undefined;
   return {
@@ -301,11 +223,8 @@ export type SleepFn = (ms: number) => Promise<void>;
 const defaultSleep: SleepFn = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
- * The fixed pause before a repeat pass (ADR-021), raced against the client's
- * disconnect: resolves `true` when the interval elapsed — or none was due —
- * and the repeat pass may start, `false` when the request's signal aborted,
- * before or during the pause, so the caller ends the schedule instead of
- * contacting upstreams for a client no longer listening.
+/** The fixed pause before a repeat pass (ADR-021), raced against the
+ *  client's disconnect: false = the request aborted, the schedule ends.
  */
 const pauseBeforeRepeatPass = async (
   signal: AbortSignal,
@@ -328,12 +247,10 @@ const pauseBeforeRepeatPass = async (
 };
 
 /**
- * One routing pass's outcome (ADR-021): the response the client receives
- * when no repeat pass follows, and whether the pass ended on a retryable
- * failure — failover exhaustion (the retained last upstream failure) or the
- * 503 all-open answer. A servable answer — a success or a relayed 4xx — is
- * never retryable: once the dispatch can hand the response to the client,
- * it is final.
+/** One routing pass's outcome (ADR-021): the client-facing answer — the
+ *  upstream's ProxyResponse relayed through the HTTP edge, or the
+ *  gateway's own 503 — and whether the pass ended on a retryable failure.
+ *  A servable answer is never retryable.
  */
 interface PassOutcome {
   /**
@@ -347,10 +264,8 @@ interface PassOutcome {
 }
 
 /**
- * The HTTP edge: an upstream's `ProxyResponse` becomes the client-facing
- * `Response` here and nowhere else — the only platform-`Response`
- * construction over relayed bytes. A gateway-fabricated answer (the 503
- * envelope) arrives already built.
+/** The HTTP edge: a ProxyResponse becomes the client-facing Response here
+ *  and nowhere else; a gateway-fabricated answer arrives already built.
  */
 function edgeResponse(answer: Response | ProxyResponse): Response {
   return answer instanceof Response
@@ -377,10 +292,8 @@ export function handleCompletions(
 }
 
 /**
- * The shared resolution path — both table methods differ only in the
- * forwarded upstream `path` (specs/domains/routing.md invariants); the JSON
- * body reads under the configured cap (`server.maxRequestBodyBytes`) and one
- * failover loop serves both.
+/** The shared resolution path — both table methods differ only in the
+ *  forwarded upstream `path`.
  */
 function dispatch(
   table: RoutingTable,
@@ -421,13 +334,9 @@ function dispatch(
       "dispatch — request accepted",
     );
 
-    // The routing-pass retry policy (ADR-021): read per request through the
-    // rebuildable table — a hot-applied policy change governs the very next
-    // request — and only after the 404/403 gates above (an unconfigured
-    // alias has no policy by definition). `retries` counts the repeat
-    // passes AFTER the first; `intervalMs` is the fixed pause before each
-    // repeat pass. Without the block the first pass is the only one —
-    // byte-for-byte the pre-ADR-021 dispatch.
+    // The retry policy (ADR-021): read per request from the rebuildable
+    // table, after the 404/403 gates. `retries` counts the repeat passes
+    // after the first; without the block there is exactly one pass.
     const policy = table.retryPolicy(alias);
     const maxPasses = (policy?.retries ?? 0) + 1;
     const intervalMs = policy?.intervalMs ?? 0;
@@ -436,12 +345,8 @@ function dispatch(
     const affinityPrefixes = plan.affinityPrefixes; // derived keys only: continuation candidates for the table
 
     // One failover pass (specs/domains/load-balancing.md): one upstream per
-    // attempt, advancing through the eligible routes until one answers with
-    // something that is not a pre-first-byte failure. `tried` carries the
-    // route ids this pass already failed on — fresh per pass, so a repeat
-    // pass re-runs selection exactly like a new request (ADR-021); the body
-    // stream is rebuilt per attempt (a consumed ReadableStream cannot be
-    // forwarded twice).
+    // attempt; `tried` is fresh per pass, so a repeat pass (ADR-021) re-runs
+    // selection exactly like a new request.
     const runPass = async (): Promise<PassOutcome> => {
       const tried = new Set<string>();
       let lastFailure: ProxyResponse | undefined;
@@ -450,22 +355,17 @@ function dispatch(
         const selection = table.select(alias, tried, affinityKey, affinityPrefixes);
         if (selection === null) {
           if (lastFailure !== undefined) {
-            // Every eligible route failed within this pass: the last
-            // upstream failure is the pass's answer — relayed unchanged
-            // when no repeat pass follows (ADR-021), exactly as the
-            // single-upstream mapping would have delivered it.
+            // The pass ends on the last upstream failure (ADR-021).
             log.debug(
               { alias, attempts: tried.size, upstreamId: c.get("upstreamId") },
               "every eligible route failed — the pass ends on the last upstream failure",
             );
             return { response: lastFailure, retryable: true };
           }
-          // Nothing was eligible from the start: every route of the alias is
-          // circuit-open (cooldown or half-open probe in flight) — answered
-          // without any upstream contact. On a repeat pass (ADR-021) the
-          // context still carries the previous pass's last resolved
-          // upstream — cleared here so the request-handled line attributes
-          // this no-contact answer to no upstream.
+          // Nothing was eligible from the start: every route circuit-open —
+          // answered without any upstream contact; clear the context's
+          // upstream so the request-handled line attributes this answer to
+          // no upstream.
           c.set("upstreamId", undefined);
           log.warn({ alias }, "no healthy route for the alias — answering 503 without upstream contact");
           log.trace(
@@ -501,11 +401,10 @@ function dispatch(
         let answer: ProxyResponse;
         const attemptStarted = Date.now();
         try {
-          // The upstream never rejects — it answers with a relayed upstream
-          // answer or a synthesized 502/504 envelope
-          // (specs/domains/upstreams/upstream-contract.md). A rejection is a
-          // contract violation: mark the route failed, then let the app's
-          // error middleware map it (the single error-mapping place).
+/**           // The upstream never rejects — it answers with a relayed or
+ *           // synthesized envelope; a throw is a contract violation: mark the
+ *           // route failed, then let the app's error middleware map it.
+ */
           answer = await selection.upstream.forward(request);
         } catch (error) {
           table.report(selection, false, affinityKey, affinityPrefixes);
@@ -532,14 +431,10 @@ function dispatch(
           "upstream attempt completed",
         );
         if (isPreFirstByteFailure(answer)) {
-          // Pre-first-byte failure: the attempt fails over to the next eligible
-          // route. Whether it also poisons the route's health is the failure's
-          // class — a relayed 429 is a quota refusal (the route is reachable;
-          // the refusal names the session or budget), only a 5xx proves the
-          // route broken (specs/domains/load-balancing.md). The failed answer
-          // is retained as the relay candidate for failover exhaustion; the
-          // failure it supersedes is discarded (its body cancelled — the
-          // client would never have seen it).
+          // Fails over; only a 5xx also poisons health — a 429 is a quota
+          // refusal (specs/domains/load-balancing.md). The failed answer is
+          // retained as the relay candidate; the one it supersedes is
+          // discarded (its body cancelled — the client never saw it).
           table.report(selection, false, affinityKey, affinityPrefixes, {
             status: answer.status,
             poisoning: isRoutePoisoningFailure(answer),
@@ -561,27 +456,18 @@ function dispatch(
           continue;
         }
 
-        // A servable answer — final at the pass level too (ADR-021): relay
-        // unchanged; once this crosses to the client (or streams) there is
-        // no failover and no repeat pass.
+        // A servable answer — final at the pass level too (ADR-021).
         table.report(selection, true, affinityKey, affinityPrefixes);
         if (lastFailure !== undefined) void lastFailure.body?.cancel();
         return { response: answer, retryable: false };
       }
     };
 
-    // The routing-pass loop (ADR-021): pass 1 runs exactly like the
-    // pre-ADR-021 dispatch; a failed pass may be followed by up to
-    // `retries` repeat passes, each after the fixed `intervalMs` pause —
-    // the pass failure line and the repeat-pass line carry only log-safe
-    // fields (alias, the relayed status, the pass counters — SECURITY.md:
-    // never bodies, never credentials). The pause races the client's
-    // signal: a request disconnected between or during passes ends the
-    // schedule right there — no further pass contacts upstreams for a
-    // connection nobody reads from — and the accumulated error is relayed
-    // unchanged, exactly the answer the passes run out would have given.
-    // A scheduled repeat pass discards the failed pass's unsent answer
-    // (cancelled after the pause, before the next pass starts fresh).
+/**     // The routing-pass loop (ADR-021): a failed pass is followed by up to
+ *     // `retries` repeat passes after the fixed pause; the pause races the
+ *     // client's signal — a disconnect ends the schedule with the accumulated
+ *     // error — and a scheduled repeat pass discards the failed pass's answer.
+ */
     const signal = c.req.raw.signal;
     for (let pass = 1; ; pass++) {
       const outcome = await runPass();

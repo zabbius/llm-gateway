@@ -1,66 +1,9 @@
 /**
- * The route balancer (specs/domains/load-balancing.md): per-alias route
- * selection with health tracking, consumed by the alias routing table
- * (specs/domains/routing.md, ADR-008) and the completions dispatch handlers.
- *
- * Selection: the entry's `balance.strategy` expands its routes into a
- * rotation schedule — `"round-robin"` keeps config order (one slot per
- * route); `"weighted-round-robin"` repeats each route `weight` times
- * (default 1) so a full cycle is proportional to the weights and
- * deterministic within it. Selection scans forward from the schedule's
- * rotation pointer and skips slots that are already tried in the current
- * request or excluded by the route's health state; the picked slot becomes
- * the new pointer. Nothing eligible → null — the dispatch answers `503`.
- *
- * The `"priority"` strategy sorts the schedule by each route's `priority`
- * (default 0, descending, stable — equal tiers keep config order) and always
- * scans from the top: the highest tier serves until it fails, then the
- * request descends to the next tier through the tried-set; there is no
- * rotation pointer.
- *
- * Per-route error cooldown (config `errorCooldownSeconds`, default 0 — every
- * strategy): a configured value closes the route on the FIRST failed attempt
- * of any pre-first-byte class (a thrown forward, a synthesized envelope, a
- * relayed 5xx or a relayed 429) for exactly that many seconds — stricter
- * than the threshold health below it, which stays the default (0) behavior
- * with the quota refusals poisoning nothing.
- *
- * Health (in-memory, per route = per `(alias, upstream, model)` triple): a
- * pre-first-byte failure — the upstream's synthesized 502/504 envelopes, a
- * relayed 5xx, or a relayed 429, i.e. `status >= 500 || status === 429` —
- * counts as a route failure; any other relayed response counts as success
- * (a client-caused 4xx is not the route's fault, and a 200/SSE response
- * means streaming started — there is no failover past the first byte). N
- * consecutive failures open the route for a cooldown; after the cooldown a
- * single half-open probe decides recovery (success closes it again, failure
- * re-opens it). While a half-open probe is in flight the route takes no
- * further attempts. The thresholds are module constants — not configuration
- * — in the MVP; `now` is injected for deterministic tests.
- *
- * Session affinity (ADR-009, specs/domains/load-balancing.md): requests that
- * carry an affinity key — the `X-Session-Id` header, else the OpenAI `user`
- * field, extracted by the dispatch handler — stick to one route. A
- * key→route binding lives in a memory-only LRU map bounded at
- * `AFFINITY_MAX_ENTRIES` entries and dies with the process. A keyed `select`
- * prefers the bound route when it is eligible (healthy, untried) and falls
- * back to the strategy schedule otherwise; every success re-binds the key,
- * and a pre-first-byte failure on the bound route releases the binding — so
- * a keyed request migrates with failover and re-binds wherever it lands.
- * Without a key, selection is the pure strategy choice.
- *
- * Derived-key prefixes extend the same map: a caller may pass fallback keys
- * (`affinityPrefixes` — e.g. conversation-derived ids minted before a stable
- * session key existed). A keyed `select` probes the canonical composite
- * first, then each prefix composite in order; a prefix hit is an affinity
- * win that pre-binds the canonical key to the hit route, so the session
- * converges on one map entry per dialog — a success re-binds the canonical
- * and drops the consumed prefix composites, while a pre-first-byte failure
- * keeps the existing release-if-matches semantics (the pre-bind is freed by
- * the same branch, the prefixes survive for the retry).
- *
- * Dependencies point downward only (specs/architecture/layers.md): config
- * vocabulary type-only, upstreams exclusively through the interface and the
- * registry; a concrete upstream class never appears here.
+ * The route balancer (specs/domains/load-balancing.md): per-alias strategy
+ * schedules, selection, in-memory per-route health, and the session-affinity
+ * map (ADR-009). Dependencies point downward only
+ * (specs/architecture/layers.md): config vocabulary type-only, upstreams
+ * exclusively through the interface and the registry.
  */
 import type pino from "pino";
 import type { ModelConfig, ModelRouteConfig } from "../config/schema.ts";
@@ -68,22 +11,15 @@ import type { ProxyResponse, Upstream } from "../upstreams/upstream.ts";
 import type { UpstreamRegistry } from "../upstreams/registry.ts";
 import { keyId } from "./conversation-key.ts";
 
-/**
- * Consecutive pre-first-byte failures that open a route for the cooldown.
- * A module constant, not a config key: health tuning is not surface grammar
- * (specs/domains/load-balancing.md, Configuration).
- */
+/** Consecutive pre-first-byte failures that open a route for the cooldown —
+ *  a module constant, not config (specs/domains/load-balancing.md, Configuration). */
 export const ROUTE_FAILURE_THRESHOLD = 3;
 
 /** How long a route stays skipped after opening (ms); a module constant, same rationale. */
 export const ROUTE_COOLDOWN_MS = 30_000;
 
-/**
- * Live session→route bindings the affinity map holds at most (ADR-009) —
- * across all aliases, least-recently-used evicted first, so client-supplied
- * keys (`X-Session-Id`, `user`) cannot grow it without bound. A module
- * constant, same rationale as the health thresholds.
- */
+/** Session→route bindings the affinity map holds at most, LRU-evicted, across
+ *  all aliases (ADR-009) — client-supplied keys cannot grow it without bound. */
 export const AFFINITY_MAX_ENTRIES = 10_000;
 
 /** Injectable knobs — tests pin `now`, the threshold, the cooldown, and the affinity bound. */
@@ -102,67 +38,41 @@ export interface RouteBalancerOptions {
 
 /** One balance- and health-aware pick the dispatch handler forwards to. */
 export interface RouteSelection {
-  /**
-   * Stable route identity (`alias|upstream|model`): the key the dispatch
-   * handler tracks its per-request attempts by and the balancer keys health
-   * with — a route is scoped to its alias entry.
-   */
+  /** Stable route identity `alias|upstream|model` — the health key and the
+   *  per-request tried-set key; a route is scoped to its alias entry. */
   readonly routeId: string;
   /** Registry hit for the route's upstream. */
   readonly upstream: Upstream;
   /** The route's provider-native model id — what upstream receives in `body.model`. */
   readonly upstreamModel: string;
-  /**
-   * How the slot was picked: `affinity`/`prefix` are session-bound — the
-   * session's relay binding lives on this route — `probe` is the half-open
-   * cooldown trial, `rotation` the rotating strategies' schedule scan,
-   * `priority` the priority strategy's tier scan (no rotation pointer —
-   * every scan restarts at the top tier). The traces carry it.
-   */
-  readonly how: "affinity" | "prefix" | "probe" | "rotation" | "priority";
+  /** How the slot was picked — the traces carry it (specs/domains/load-balancing.md). */
+  readonly how:
+    | "affinity" // the session's bound route served
+    | "prefix" // a derived-prefix hit pre-bound the canonical key here
+    | "probe" // the half-open cooldown trial
+    | "rotation" // the rotating strategies' schedule scan
+    | "priority"; // the priority tier scan — no rotation pointer
 }
 
 /** The selection + health surface the routing table exposes to dispatch. */
 export interface RouteBalancer {
-  /**
-   * The alias's usable routes in config order — null when the alias is not
-   * configured or none of its routes' upstreams exist in the registry (the
-   * config loader rejects broken cross-references at startup, so the second
-   * case is defensive only). Pure: reads no state.
-   */
+  /** The alias's usable routes in config order — null → unconfigured, the
+   *  dispatch answers 404; pure, reads no state (specs/domains/load-balancing.md). */
   routesOf(alias: string): readonly ModelRouteConfig[] | null;
-  /**
-   * Pick the next eligible route: a live affinity binding for `affinityKey`
-   * (session affinity, ADR-009) wins when the bound route is eligible — not
-   * tried in this request, healthy per the state machine; otherwise, and
-   * whenever no key is given, the scan runs forward from the rotation
-   * pointer, skipping slots whose routeId is in `tried` (this request
-   * already failed there) or whose health excludes them (open cooldown,
-   * half-open probe in flight). The pointer advances to the picked slot —
-   * an affinity pick is an actual selection like any other. Null → nothing
-   * eligible; the pointer stays untouched and the dispatch answers `503`.
-   *
-   * With `affinityPrefixes` (derived fallback keys, probed in order): when
-   * no canonical binding serves, each prefix composite is probed the same
-   * way — the first eligible prefix hit is an affinity win that pre-binds
-   * `affinityKey` to the hit route before the strategy scan is reached.
-   */
+  /** Pick the next eligible route — an eligible affinity binding (canonical
+   *  key, then prefixes, ADR-009) wins first, else the strategy scan skips
+   *  tried and unhealthy slots; null → nothing eligible, the dispatch answers
+   *  `503` and the rotation pointer stays untouched (load-balancing.md, Flow). */
   select(
     alias: string,
     tried?: ReadonlySet<string>,
     affinityKey?: string,
     affinityPrefixes?: readonly string[],
   ): RouteSelection | null;
-  /**
-   * Record one attempt's outcome — the only state-mutating call. With
-   * `affinityKey`: a success binds the key to the selection's route (re-bound
-   * on every success, LRU-refreshed); a pre-first-byte failure releases the
-   * binding when it names the failed route, so the key migrates with
-   * failover and re-binds wherever the request lands. A success also drops
-   * the consumed `affinityPrefixes` composites of the alias — the canonical
-   * binding carries the session from here on (a failure never clears
-   * prefixes: the retry must not lose the affinity).
-   */
+  /** Record one attempt's outcome — the only state-mutating call: health
+   *  bookkeeping plus the affinity lifecycle (bind/re-bind on success, release
+   *  a binding naming the failed route, drop the consumed prefixes — ADR-009,
+   *  specs/domains/load-balancing.md). */
   report(
     selection: RouteSelection,
     ok: boolean,
@@ -171,33 +81,19 @@ export interface RouteBalancer {
     reason?: FailureReason,
   ): void;
 
-  /**
-   * Trace-only state dump for one alias (specs/domains/observability.md):
-   * every route's health facts plus whether the given affinity key currently
-   * binds to it. Serves the `no healthy route` 503 forensics — the dispatcher
-   * logs the snapshot when selection finds nothing eligible.
-   */
+  /** Trace-only per-route health dump — the `503` forensics line's payload
+   *  (specs/domains/observability.md, trace row). */
   healthSnapshot(alias: string, affinityKey?: string): readonly RouteHealthSnapshot[];
 }
 
-/**
- * The failure classification (specs/domains/load-balancing.md): a response
- * that proves the route failed before its first byte — synthesized
- * 502/504/502-TLS envelopes, a relayed 5xx, or a relayed 429 — fails the
- * route; everything else (including 4xx like 400/404, and 200/SSE) counts
- * the attempt as healthy and is relayed to the client unchanged.
- */
+/** The route failed before its first byte: `status >= 500 || status === 429` —
+ *  everything else is servable and relayed (specs/domains/load-balancing.md). */
 export function isPreFirstByteFailure(response: ProxyResponse): boolean {
   return response.status >= 500 || response.status === 429;
 }
 
-/**
- * The health-poisoning classification: which pre-first-byte failures name
- * the ROUTE as broken. A relayed 5xx (or a synthesized 502/504) proves the
- * route cannot serve; a relayed 429 is a quota/rate refusal — the route is
- * reachable and the refusal names the caller's session or budget, so it
- * fails the attempt over without touching the health state.
- */
+/** The health-poisoning class: a 5xx names the route broken; a 429 quota
+ *  refusal fails over without touching health (specs/domains/load-balancing.md). */
 export function isRoutePoisoningFailure(response: ProxyResponse): boolean {
   return response.status >= 500;
 }
@@ -206,10 +102,8 @@ export function isRoutePoisoningFailure(response: ProxyResponse): boolean {
 export interface FailureReason {
   /** The failing response's HTTP status. */
   status?: number;
-  /**
-   * Whether the failure counts toward the failure streak and the cooldown
-   * (default true — contract rejections and 5xx poison; quota 429s do not).
-   */
+  /** Counts toward the streak and the cooldown (default true — 5xx poisons,
+   *  quota 429s do not). */
   poisoning?: boolean;
 }
 
@@ -223,11 +117,8 @@ interface Schedule {
   readonly slots: readonly ScheduleSlot[];
   /** Index of the next slot the scan starts at (rotation strategies only). */
   next: number;
-  /**
-   * True when the scan rotates from `next` and advances it on a pick. False
-   * for the `priority` strategy: its scan always restarts at the top, so the
-   * tier order — not a rotation — drives every selection.
-   */
+  /** True when a pick advances `next`; false for `priority`, whose scan
+   *  restarts at the top tier on every selection (no pointer). */
   readonly rotating: boolean;
   /** The usable routes in config order — `routesOf`'s existence answer. */
   readonly configOrder: readonly ModelRouteConfig[];
@@ -269,12 +160,9 @@ export interface RouteHealthSnapshot {
 
 /**
  * Build the balancer over the validated `models` block and the upstream
- * registry. Routes whose upstream is missing from the registry are dropped
- * at build time — unreachable through normal startup (the config loader
- * fails on broken cross-references) but fail-closed if a balancer is ever
- * built by hand. An entry left without usable routes contributes nothing:
- * `routesOf` answers null and the dispatch handler treats the alias as
- * unconfigured (404).
+ * registry. Routes whose upstream is missing drop at build time (the config
+ * loader rejects broken cross-references; fail-closed for hand-built
+ * balancers); a route-less alias dispatches as unconfigured (404).
  */
 export function createRouteBalancer(
   models: readonly ModelConfig[],
@@ -291,13 +179,10 @@ export function createRouteBalancer(
   const health = new Map<string, RouteHealth>();
   const facts = new Map<string, RouteFacts>();
 
-  /**
-   * Session affinity (ADR-009): composite key `alias + "\n" + sessionKey` →
-   * routeId, LRU-ordered (Map insertion order; delete+set refreshes recency).
-   * The alias grammar (`^[^\s/]+$`, `src/config/schema.ts`) excludes
-   * whitespace, so the separator makes the composite injective on
-   * (alias, key). Memory-only: dies with the process.
-   */
+  /** Composite key `alias + "\n" + key` → routeId, LRU-ordered (delete+set
+   *  refreshes recency); the alias grammar excludes whitespace, so the
+   *  separator keeps the composite injective. Memory-only, dies with the
+   *  process. */
   const affinity = new Map<string, string>();
 
   /** Bind (or re-bind) key → routeId, evicting the least-recently-used entries past the bound. */
@@ -323,9 +208,8 @@ export function createRouteBalancer(
     if (entry.balance.strategy === "weighted-round-robin") {
       expanded = usable.flatMap((route) => Array.from({ length: route.weight ?? 1 }, () => route));
     } else if (entry.balance.strategy === "priority") {
-      // Highest priority serves first (default 0); equal tiers keep config
-      // order — the stable sort makes the "any of them" tie-break the
-      // deterministic config order.
+      // Highest priority serves first (default 0); the stable sort keeps
+      // equal tiers in config order (specs/domains/load-balancing.md).
       expanded = [...usable].sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
     } else {
       expanded = usable;
@@ -368,14 +252,10 @@ export function createRouteBalancer(
     return true;
   }
 
-  /**
-   * Serve the route bound under `composite` when it is eligible — not tried
-   * in this request, healthy per the state machine, live in the registry. A
-   * served hit refreshes the composite's LRU recency, advances the rotation
-   * pointer, and may occupy the half-open probe slot. Null → unbound or the
-   * bound route is ineligible; the binding itself is not dropped here —
-   * only report() releases bindings.
-   */
+  /** Serve the composite's bound route when eligible (untried, healthy, live
+   *  in the registry); a served hit refreshes the LRU recency, advances the
+   *  rotation pointer and may occupy the half-open probe. Null → unbound or
+   *  ineligible — only report() releases a binding, never this probe. */
   function affinityPick(
     schedule: Schedule,
     at: number,
@@ -421,10 +301,8 @@ export function createRouteBalancer(
       const count = schedule.slots.length;
 
       // Session affinity (ADR-009): a live binding naming an eligible slot
-      // wins before the strategy scan — the canonical composite first, then
-      // each derived-key prefix in order. An ineligible bound route (tried
-      // here, open, half-open-occupied) falls through without dropping the
-      // binding — only a failure of the bound route itself releases it.
+      // wins before the strategy scan — canonical composite, then prefixes.
+      // An ineligible bound route falls through without dropping the binding.
       if (keyIsUsable(affinityKey) && affinityLimit > 0) {
         const canonical = affinityPick(schedule, at, tried, `${alias}\n${affinityKey}`);
         if (canonical !== null) {
@@ -434,12 +312,8 @@ export function createRouteBalancer(
           );
           return { ...canonical, how: "affinity" };
         }
-        // Derived-key prefixes: the first eligible prefix composite hit is
-        // an affinity win for the whole session — the canonical key is
-        // pre-bound to the hit route so this request's report() sees a live
-        // binding either way (a failure releases it through the same
-        // release-if-matches branch; a success re-binds and consumes the
-        // prefixes).
+        // The first eligible prefix hit is an affinity win: it pre-binds the
+        // canonical key to the hit route (specs/domains/load-balancing.md).
         for (const prefix of affinityPrefixes ?? []) {
           if (!keyIsUsable(prefix)) continue;
           const viaPrefix = affinityPick(schedule, at, tried, `${alias}\n${prefix}`);
@@ -503,11 +377,9 @@ export function createRouteBalancer(
       affinityPrefixes?: readonly string[],
       reason?: FailureReason,
     ): void {
-      // Session affinity bookkeeping (ADR-009): the alias comes from the
-      // balancer's own route facts (never parsed out of the routeId — aliases
-      // may contain any non-whitespace character). Bind on success; on
-      // failure release only a binding that names the failed route, so a
-      // schedule-scanned attempt does not evict a stale-but-unfailed binding.
+      // The alias comes from the route facts — never parsed out of the
+      // routeId (aliases may contain any non-whitespace character). Bind on
+      // success; on failure release only a binding naming the failed route.
       const boundAlias = facts.get(selection.routeId)?.alias;
       if (keyIsUsable(affinityKey) && affinityLimit > 0 && boundAlias !== undefined) {
         const composite = `${boundAlias}\n${affinityKey}`;
@@ -517,9 +389,8 @@ export function createRouteBalancer(
             { alias: boundAlias, key: keyId(affinityKey), routeId: selection.routeId },
             "affinity — key bound to the serving route",
           );
-          // Consumed prefixes: the canonical binding now carries the
-          // session — the alias's prefix composites consulted for this
-          // request are dropped, keeping ~one map entry per live dialog.
+          // Consumed prefixes: the canonical binding carries the session —
+          // drop the prefix composites consulted for this request.
           for (const prefix of affinityPrefixes ?? []) {
             if (keyIsUsable(prefix)) affinity.delete(`${boundAlias}\n${prefix}`);
           }
@@ -548,12 +419,10 @@ export function createRouteBalancer(
         return;
       }
       const at = now();
-      // The per-route error cooldown (config `errorCooldownSeconds`, default
-      // 0): when configured, EVERY failed attempt — a thrown forward, a
-      // synthesized 502/504 envelope, a relayed 5xx AND a relayed 429 —
-      // closes the route for exactly that long, on the first failure, before
-      // any threshold logic. 0 falls through to the built-in threshold
-      // health, where the quota refusals poison nothing.
+      // Per-route error cooldown (ADR-020, config `errorCooldownSeconds`):
+      // EVERY failed attempt closes the route on the FIRST failure for the
+      // interval, before any threshold logic; 0 falls through to the built-in
+      // threshold health, where quota refusals poison nothing.
       const markMs = facts.get(selection.routeId)?.markMs ?? 0;
       if (markMs > 0) {
         const fresh = state.openUntil <= at;
@@ -574,10 +443,8 @@ export function createRouteBalancer(
       }
       const wasOpen = state.openUntil > at;
       // Quota-class refusals (429) poison nothing (specs/domains/load-balancing.md):
-      // the route is reachable — the refusal names the caller's session or
-      // budget, not the route's health. The failure streak counts only the
-      // hard classes (5xx and worse); a quota answer still releases the
-      // half-open probe slot (the route demonstrably answers).
+      // the route demonstrably answers — the streak counts only the hard
+      // classes; a quota answer still releases the half-open probe slot.
       const poisoning = reason?.poisoning ?? true;
       if (!poisoning) {
         state.probeInFlight = false;
