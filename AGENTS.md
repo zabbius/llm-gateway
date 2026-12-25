@@ -11,6 +11,7 @@ Detailed system specs live in `specs/`. Before making structural changes, read t
 
 - Start with `specs/INDEX.md` to find the right document for your task.
 - `specs/META.md` defines spec formats and update rules.
+- `specs/CODING_STANDARDS.md` defines the coding standards (the comment policy, ADR-022) — read it before writing or editing any code.
 
 ## Code map
 

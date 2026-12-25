@@ -28,6 +28,7 @@ Navigation for the specification system. One glance to find the right document f
 | Touch credentials, key handling, or log redaction | [architecture/security-model.md](./architecture/security-model.md) | [domains/observability.md](./domains/observability.md), [contracts/gateway-upstream.md](./contracts/gateway-upstream.md) (Authorization policy) |
 | Work on the frontend (SPA) | [domains/frontend.md](./domains/frontend.md) | [decisions/gateway-surface-namespace.md](./decisions/gateway-surface-namespace.md) (`/ui/*` mount, client-side routing), [decisions/adopt-react-bootstrap.md](./decisions/adopt-react-bootstrap.md) (the `react-bootstrap` component layer), [contracts/gateway-management.md](./contracts/gateway-management.md) (the management API the UI consumes) |
 | Decide whether a change needs an ADR, or record one | [META.md](./META.md) (Update Protocol → ADR bar) | [decisions/_template.md](./decisions/_template.md), existing ADRs in `decisions/` |
+| Write or edit code (comment classification, de-duplication passes) | [CODING_STANDARDS.md](./CODING_STANDARDS.md), [decisions/022-comment-policy.md](./decisions/022-comment-policy.md) | [META.md](./META.md) (update rules), this INDEX |
 | Create or restructure a spec document | [META.md](./META.md) (formats, update rules) | this INDEX (keep the listing current) |
 
 ## Layer Dependency Graph
@@ -86,6 +87,7 @@ Related cross-layer boundaries: [contracts/client-gateway.md](./contracts/client
 ```
 specs/
 ├── META.md                                      spec formats and update rules
+├── CODING_STANDARDS.md                          coding standards: the comment policy (the A–D classifier, manifest-first de-duplication passes), adopted by ADR-022
 ├── INDEX.md                                     this file
 │
 ├── architecture/
@@ -133,7 +135,8 @@ specs/
     ├── per-type-upstream-configs.md          per-type upstream configs: `GatewayUpstreamModule` bundles ({ type, descriptor, factory }), the config engine + descriptor field classes, descriptor-projected masking, root `upstreams/` domain with src shims, submodule mount → shim → register (ADR-018)
     ├── full-openai-method-surface.md         the full OpenAI method surface: the canonical method table (`upstreams/methods.ts`), groups A+B+D adopted / C deferred, SSE semantics (no injected stream:false, no parsed SSE), the multipart model-part rewrite, catalog-only `GET /models/{alias}` (ADR-019)
     ├── 020-priority-balance-error-cooldown.md the priority balance strategy (tier order, config-order ties) and the per-route `errorCooldownSeconds` — first-failure mark including quota refusals, half-open recovery (ADR-020)
-    └── 021-model-retry-policy.md             per-model routing-retry policy: the optional `models[].retry` block (`retries` 1–10 repeat routing passes after the first, `intervalMs` 0–60000 fixed pause before each repeat pass), absent block = feature off; accepted — FILE grammar, management surface and the dispatch repeat pass (error-ending passes only, servable answers final) all landed (ADR-021)
+    ├── 021-model-retry-policy.md             per-model routing-retry policy: the optional `models[].retry` block (`retries` 1–10 repeat routing passes after the first, `intervalMs` 0–60000 fixed pause before each repeat pass), absent block = feature off; accepted — FILE grammar, management surface and the dispatch repeat pass (error-ending passes only, servable answers final) all landed (ADR-021)
+    └── 022-comment-policy.md                 the coding standards document and its comment policy: the A–D classifier, the manifest-first pass mechanics, scope over `src/`, `upstreams/` and `web/src/` (ADR-022)
 ```
 
-All 37 spec files (3 architecture + 10 domain + 3 contracts + 21 ADRs) are listed above, alongside META.md, this INDEX, and the ADR template. After adding or removing a spec file, update this listing — see [META.md](./META.md), Update Protocol.
+All 38 spec files (3 architecture + 10 domain + 3 contracts + 22 ADRs) are listed above, alongside META.md, this INDEX, and the ADR template. After adding or removing a spec file, update this listing — see [META.md](./META.md), Update Protocol.
