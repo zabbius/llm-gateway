@@ -7,7 +7,7 @@
 import { useCallback, useRef, useState } from "react";
 import { fetchClients, fetchModels, fetchUpstreams } from "../api.ts";
 import { planCascade, type CascadePlan, type CascadeTarget } from "../cascade.ts";
-import { cascadeFailureMessage, combineFailureMessages, runCascade } from "../cascade-runner.ts";
+import { runCascadeThenRefresh } from "../cascade-runner.ts";
 
 /** The section-owned state the cascade flow rides on. */
 export interface CascadeDeleteDeps {
@@ -42,6 +42,7 @@ export interface CascadeDelete {
 export function useCascadeDelete({ refresh, setError, setBusy }: CascadeDeleteDeps): CascadeDelete {
   const [pending, setPending] = useState<CascadePending | null>(null);
   const preparingRef = useRef(false);
+  const runningRef = useRef(false);
 
   const requestRemove = useCallback(
     (target: CascadeTarget): void => {
@@ -76,21 +77,21 @@ export function useCascadeDelete({ refresh, setError, setBusy }: CascadeDeleteDe
   );
 
   const confirm = useCallback((): void => {
-    if (pending === null) return;
+    // Same re-entry guard as requestRemove: a proxied double click must not
+    // start a second run (specs/domains/frontend.md).
+    if (runningRef.current || pending === null) return;
+    runningRef.current = true;
     const { plan } = pending;
     setPending(null);
     setBusy(true);
     setError(null);
     void (async (): Promise<void> => {
       try {
-        const result = await runCascade(plan);
-        // refresh clears the alert first, so the combined outcome lands after
-        // it — and a failed re-read is never overwritten by the cascade text.
-        const refreshFailure = await refresh();
-        setError(combineFailureMessages(refreshFailure, cascadeFailureMessage(plan, result)));
+        setError(await runCascadeThenRefresh(plan, refresh));
       } catch (cause) {
         setError(cause instanceof Error ? cause.message : String(cause));
       } finally {
+        runningRef.current = false;
         setBusy(false);
       }
     })();

@@ -4,6 +4,7 @@ import {
   cascadeFailureMessage,
   combineFailureMessages,
   runCascade,
+  runCascadeThenRefresh,
   type CascadeExecutor,
 } from "./cascade-runner.ts";
 import type { ManagedClient, ManagedModelAlias, ManagedUpstream } from "./api.ts";
@@ -192,5 +193,70 @@ describe("combineFailureMessages", () => {
     );
     expect(combined).toContain("GET /api/models failed");
     expect(combined).toContain("Applied 1 of 3 steps, then failed: 4xx");
+  });
+});
+
+describe("runCascadeThenRefresh", () => {
+  test("a clean run re-reads the section only after the whole cascade and reports null", async () => {
+    const plan = clientThenModelPlan();
+    const { executor, calls } = recorder();
+    let refreshSawCalls = -1;
+    const refresh = async (): Promise<string | null> => {
+      refreshSawCalls = calls.length;
+      return null;
+    };
+    expect(await runCascadeThenRefresh(plan, refresh, executor)).toBeNull();
+    expect(refreshSawCalls).toBe(plan.steps.length);
+  });
+
+  test("a failed cascade reaches the alert; the re-read does not erase it", async () => {
+    const plan = clientThenModelPlan();
+    const refresh = async (): Promise<string | null> => null;
+    expect(await runCascadeThenRefresh(plan, refresh, recorder(1).executor)).toBe(
+      "Applied 1 of 2 steps, then failed: 409 resource_in_use",
+    );
+  });
+
+  test("a failed re-read survives a clean cascade", async () => {
+    const plan = clientThenModelPlan();
+    const refresh = async (): Promise<string | null> => "GET /api/models failed";
+    expect(await runCascadeThenRefresh(plan, refresh, recorder().executor)).toBe(
+      "GET /api/models failed",
+    );
+  });
+
+  test("both failures survive on one line", async () => {
+    const plan = clientThenModelPlan();
+    const refresh = async (): Promise<string | null> => "GET /api/models failed";
+    const message = await runCascadeThenRefresh(plan, refresh, recorder(1).executor);
+    expect(message).toContain("GET /api/models failed");
+    expect(message).toContain("Applied 1 of 2 steps, then failed: 409 resource_in_use");
+    expect(message).toContain("not re-read");
+  });
+
+  test("a blocked plan still reports its blocker and still re-reads", async () => {
+    const plan = planCascade(
+      { kind: "model", alias: "m" },
+      snapshot([upstream("up-a")], [model("m", ["up-a"])]),
+    );
+    const { executor, calls } = recorder();
+    let refreshed = false;
+    const refresh = async (): Promise<string | null> => {
+      refreshed = true;
+      return null;
+    };
+    expect(await runCascadeThenRefresh(plan, refresh, executor)).toContain("nothing was applied");
+    expect(calls).toEqual([]);
+    expect(refreshed).toBe(true);
+  });
+
+  test("a throwing re-read propagates after the cascade ran", async () => {
+    const plan = clientThenModelPlan();
+    const { executor, calls } = recorder();
+    const refresh = async (): Promise<string | null> => {
+      throw new Error("boom");
+    };
+    await expect(runCascadeThenRefresh(plan, refresh, executor)).rejects.toThrow("boom");
+    expect(calls).toHaveLength(2);
   });
 });

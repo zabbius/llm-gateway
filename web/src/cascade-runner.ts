@@ -91,6 +91,20 @@ export function combineFailureMessages(
   return `${refreshFailure} — the listing was not re-read after the cascade: ${cascadeFailure}`;
 }
 
+/** Confirm's outcome: run the plan, then re-read the section, and return one
+ * alert message. The re-read runs after the cascade so the section's
+ * alert-clearing lands before the combined message — and a failed re-read is
+ * never overwritten by the cascade text. A throwing re-read propagates. */
+export async function runCascadeThenRefresh(
+  plan: CascadePlan,
+  refresh: () => Promise<string | null>,
+  executor: CascadeExecutor = API_EXECUTOR,
+): Promise<string | null> {
+  const result = await runCascade(plan, executor);
+  const refreshFailure = await refresh();
+  return combineFailureMessages(refreshFailure, cascadeFailureMessage(plan, result));
+}
+
 async function runStep(step: CascadeStep, executor: CascadeExecutor): Promise<void> {
   switch (step.kind) {
     case "update-client":
