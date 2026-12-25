@@ -43,15 +43,14 @@ export interface ProxyRequest {
   /**
    * Upstream path relative to baseUrl — one of the canonical method table's
    * shared paths (`upstreams/methods.ts`, ADR-019): "chat/completions",
-   * "completions", "embeddings", … The provider-native model travels inside
-   * the body, never in this path.
+   * "completions". The provider-native model travels inside the body, never
+   * in this path.
    */
   path: string;
   /**
-   * The full OpenAI client-surface verb union (ADR-019). The surface the
-   * gateway generates today is POST-only; the union is the whole OpenAI verb
-   * space so a deferred non-POST method extends the method table, not this
-   * contract again.
+   * The canonical table's verb (ADR-019): POST — the surface the gateway
+   * serves today. A future non-POST method extends the table's verb set, not
+   * this contract again.
    */
   method: OpenAiHttpMethod;
   /** Client body relayed as received — streamed, never buffered whole. */

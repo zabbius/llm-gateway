@@ -17,21 +17,12 @@
  *                           codes (layers.md structural invariant): anything
  *                           uncaught maps to a 502 upstream_error envelope
  *                           and is logged at error level.
- *   [4] route mounting    — GET /llm/v1/models, GET /llm/v1/models/:alias,
- *                           POST /llm/v1/chat/completions,
- *                           POST /llm/v1/completions and the canonical
- *                           method table's remaining surface (ADR-019):
- *                           the JSON methods POST /llm/v1/embeddings,
- *                           /llm/v1/moderations, /llm/v1/images/generations,
- *                           /llm/v1/audio/speech, /llm/v1/responses,
- *                           /llm/v1/reasoning and the
- *                           multipart methods POST /llm/v1/images/edits,
- *                           /llm/v1/images/variations,
- *                           /llm/v1/audio/transcriptions,
- *                           /llm/v1/audio/translations (a single OpenAI
- *                           surface —
- *                           never provider-specific routes) plus the
- *                           management surface: GET /api/status, the
+ *   [4] route mounting    — GET /llm/v1/models, GET /llm/v1/models/:alias
+ *                           and the canonical method table's POST surface
+ *                           (ADR-019): POST /llm/v1/chat/completions and
+ *                           POST /llm/v1/completions (a single OpenAI
+ *                           surface — never provider-specific routes) plus
+ *                           the management surface: GET /api/status, the
  *                           operator-triggered GET /api/upstreams/:id/models
  *                           (ADR-005, ADR-010), the operator-triggered
  *                           POST /api/tls-fingerprint (ADR-017), and — when the
@@ -93,8 +84,6 @@ import {
   type SleepFn,
   handleChatCompletions,
   handleCompletions,
-  handleModelScopedJsonMethod,
-  handleModelScopedMultipartMethod,
 } from "./handlers/completions.ts";
 import { createAuthGate } from "./auth.ts";
 import { createClientAuthGate } from "./client-auth.ts";
@@ -383,7 +372,12 @@ export function createApp(
   );
   // The completions handlers read their bodies under the configured cap
   // (`server.maxRequestBodyBytes` — flows in through the redacted view, as
-  // the auth gate's login cap does above).
+  // the auth gate's login cap does above). The canonical method table's
+  // whole POST surface (ADR-019): the completion pair through the shared
+  // model-scoped dispatch — alias resolution, per-client ACL,
+  // balancing/failover, session affinity and the model rewrite are shared;
+  // the forwarded upstream path is the table's shared path and the client
+  // route mirrors it under /llm/v1 (specs/domains/routing.md endpoint map).
   app.post(
     "/llm/v1/chat/completions",
     handleChatCompletions(routing, logger, configuration.server.maxRequestBodyBytes, options.sleep),
@@ -391,59 +385,6 @@ export function createApp(
   app.post(
     "/llm/v1/completions",
     handleCompletions(routing, logger, configuration.server.maxRequestBodyBytes, options.sleep),
-  );
-  // The canonical method table's other JSON surface (ADR-019): six more
-  // POST methods through the same model-scoped dispatch — alias resolution,
-  // per-client ACL, balancing/failover, session affinity and the model
-  // rewrite are shared; the forwarded upstream path is the table's shared
-  // path and the client route mirrors it under /llm/v1 (specs/domains/
-  // routing.md endpoint map).
-  app.post(
-    "/llm/v1/embeddings",
-    handleModelScopedJsonMethod("embeddings", routing, logger, configuration.server.maxRequestBodyBytes, options.sleep),
-  );
-  app.post(
-    "/llm/v1/moderations",
-    handleModelScopedJsonMethod("moderations", routing, logger, configuration.server.maxRequestBodyBytes, options.sleep),
-  );
-  app.post(
-    "/llm/v1/images/generations",
-    handleModelScopedJsonMethod("images/generations", routing, logger, configuration.server.maxRequestBodyBytes, options.sleep),
-  );
-  app.post(
-    "/llm/v1/audio/speech",
-    handleModelScopedJsonMethod("audio/speech", routing, logger, configuration.server.maxRequestBodyBytes, options.sleep),
-  );
-  app.post(
-    "/llm/v1/responses",
-    handleModelScopedJsonMethod("responses", routing, logger, configuration.server.maxRequestBodyBytes, options.sleep),
-  );
-  app.post(
-    "/llm/v1/reasoning",
-    handleModelScopedJsonMethod("reasoning", routing, logger, configuration.server.maxRequestBodyBytes, options.sleep),
-  );
-  // The canonical method table's multipart surface (ADR-019 D6): four more
-  // POST methods through the same shared dispatch — the body is a
-  // multipart/form-data form, buffered whole under the same configured cap
-  // (413 before any upstream contact), its `model` part rewritten per
-  // failover attempt and the form rebuilt at a fresh gateway boundary with
-  // every other part preserved byte-for-byte; the forwarded upstream path is
-  // the table's shared path, exactly as for the JSON methods.
-  app.post(
-    "/llm/v1/images/edits",
-    handleModelScopedMultipartMethod("images/edits", routing, logger, configuration.server.maxRequestBodyBytes, options.sleep),
-  );
-  app.post(
-    "/llm/v1/images/variations",
-    handleModelScopedMultipartMethod("images/variations", routing, logger, configuration.server.maxRequestBodyBytes, options.sleep),
-  );
-  app.post(
-    "/llm/v1/audio/transcriptions",
-    handleModelScopedMultipartMethod("audio/transcriptions", routing, logger, configuration.server.maxRequestBodyBytes, options.sleep),
-  );
-  app.post(
-    "/llm/v1/audio/translations",
-    handleModelScopedMultipartMethod("audio/translations", routing, logger, configuration.server.maxRequestBodyBytes, options.sleep),
   );
 
   // [4b] Management surface (ADR-005, specs/contracts/gateway-management.md)

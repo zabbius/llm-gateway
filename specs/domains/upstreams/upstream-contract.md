@@ -73,13 +73,10 @@ interface ProxyRequest {
       canonical method table (upstreams/methods.ts, ADR-019); the model
       travels inside the body, never in this path. */
   path: string;
-  method: "GET" | "POST" | "PUT" | "DELETE";
-  // ↑ the full OpenAI verb union (ADR-019); the surface the gateway
-  //   generates today is POST-only. The client body arrives as received —
-  //   for a table method with bodyKind "multipart" the dispatch has already
-  //   buffered it under the request-body cap and rebuilt it with the model
-  //   part rewritten (per failover attempt), but what crosses this boundary
-  //   is relayed as received, streamed, never buffered again.
+  method: OpenAiHttpMethod;
+  // ↑ the canonical table's verb (ADR-019): POST — the surface the gateway
+  //   serves today. The client body arrives as received — streamed, never
+  //   buffered again.
   /** Client body relayed as received — streamed, never buffered whole. */
   body?: ReadableStream<Uint8Array>;
   /** Relay headers (Content-Type, Accept, …); the upstream attaches its own credentials. */
@@ -106,7 +103,7 @@ interface UpstreamStatus {
 
 ### The canonical OpenAI method table (ADR-019)
 
-`upstreams/methods.ts` declares the gateway's whole OpenAI client surface — one frozen table entry per method: the `path` shared by the client route (under `/llm/v1`) and the upstream leg (appended to `baseUrl`), the HTTP verb, the `bodyKind` (`"json" | "multipart"`), and `modelScoped` (whether the dispatch resolves and rewrites a `model` field). The adopted set is groups A+B+D of [ADR-019](../../decisions/full-openai-method-surface.md): chat/completions, completions, embeddings, moderations, responses, reasoning (JSON); images/generations (JSON), images/edits, images/variations (multipart); audio/speech (JSON), audio/transcriptions, audio/translations (multipart). Group C — files, fine-tuning, batches — is deferred and absent; nothing outside the table is routed, so such paths answer the envelope 404. Every adopted method crosses the full pipeline — client Bearer gate, alias/ACL resolution, balancing/failover with session affinity, the model rewrite, `forward()`. Per-upstream capability declaration is deferred: an upstream that does not implement a table method answers its own 4xx, relayed unchanged. `GET /llm/v1/models/{alias}` is served from the alias catalog only — it is never an upstream call (ADR-019 D7).
+`upstreams/methods.ts` declares the gateway's whole OpenAI client surface — one frozen table entry per method: the `path` shared by the client route (under `/llm/v1`) and the upstream leg (appended to `baseUrl`), and the HTTP verb. The adopted set is the completion pair of [ADR-019](../../decisions/019-full-openai-method-surface.md): chat/completions and completions, both POST, both JSON bodies carrying a required `model`. Everything outside the table — the unadopted OpenAI methods (embeddings, moderations, responses, reasoning, images, audio) and the deferred group-C management objects (files, fine-tuning, batches) — is not routed and answers the envelope 404. Every adopted method crosses the full pipeline — client Bearer gate, alias/ACL resolution, balancing/failover with session affinity, the model rewrite, `forward()`. Per-upstream capability declaration is deferred: an upstream that does not implement a table method answers its own 4xx, relayed unchanged. `GET /llm/v1/models/{alias}` is served from the alias catalog only — it is never an upstream call (ADR-019 D6).
 
 ### The module bundle (ADR-018)
 
@@ -188,6 +185,6 @@ Beside the config grammar a type folder carries `ui.ts` — the type's **UI desc
 
 - [Upstreams](./README.md) — domain overview: registry, factory
 - [OpenAI-compatible upstream](./openai-compatible.md) — header policy, SSE pass-through, timeouts
-- [ADR-019](../../decisions/full-openai-method-surface.md) — the canonical method table, the verb union, the SSE-conversion and multipart-rewrite decisions
+- [ADR-019](../../decisions/019-full-openai-method-surface.md) — the canonical method table, the verb, the SSE-conversion decision
 - [Routing](../routing.md) — how requests select an upstream and reach `forward()`
 - [Configuration](../configuration.md) — the config entries upstreams are built from

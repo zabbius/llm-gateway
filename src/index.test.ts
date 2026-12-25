@@ -791,41 +791,23 @@ describe("startGateway (subprocess, real process)", () => {
       expect(unknown.status).toBe(404);
       expect(((await unknown.json()) as { error: { code: string } }).error.code).toBe("model_not_found");
 
-      // The canonical method surface end to end (ADR-019): POST
-      // /llm/v1/embeddings rides the same dispatch — alias resolution, the
-      // model rewrite, the relay — differing only in the forwarded path.
-      const embeddings = await fetch(`${base}/llm/v1/embeddings`, {
-        method: "POST",
-        headers: bearer(CLIENT_KEY),
-        body: JSON.stringify({ model: "smoke-alias", input: "hello" }),
-      });
-      expect(embeddings.status).toBe(200);
-      const embedded = (await embeddings.json()) as { data: Array<{ embedding: number[] }> };
-      expect(embedded.data[0]?.embedding).toEqual([0.1, 0.2, 0.3]);
-      const embeddingsSeen = [...upstreamA.seen, ...upstreamB.seen].filter((s) => s.path === "/v1/embeddings");
-      expect(embeddingsSeen).toHaveLength(1);
-      expect(embeddingsSeen[0]?.model).toBe("test-model");
-
-      // The multipart surface end to end (ADR-019 D6): POST
-      // /llm/v1/audio/transcriptions rides the same dispatch as a
-      // multipart/form-data form — the `model` part resolved as the alias and
-      // rewritten to the route's provider-native model, the file part
-      // forwarded untouched.
-      const form = new FormData();
-      form.set("model", "smoke-alias");
-      form.set("file", new Blob([new Uint8Array([1, 2, 3, 4])], { type: "audio/wav" }), "clip.wav");
-      const transcription = await fetch(`${base}/llm/v1/audio/transcriptions`, {
-        method: "POST",
-        // the credential only — the multipart boundary content-type is the
-        // client agent's own fact and must not be overridden here
-        headers: { authorization: `Bearer ${CLIENT_KEY}` },
-        body: form,
-      });
-      expect(transcription.status).toBe(200);
-      expect(((await transcription.json()) as { text: string }).text).toBe("transcribed: pong");
-      const transcriptionSeen = [...upstreamA.seen, ...upstreamB.seen].filter((s) => s.path === "/v1/audio/transcriptions");
-      expect(transcriptionSeen).toHaveLength(1);
-      expect(transcriptionSeen[0]?.model).toBe("test-model");
+      // The canonical method surface end to end (ADR-019): the completion
+      // pair is the whole POST surface — the unadopted methods and the
+      // deferred group-C paths answer the envelope 404 without any upstream
+      // contact.
+      for (const foreign of ["/llm/v1/embeddings", "/llm/v1/audio/transcriptions", "/llm/v1/files"]) {
+        const foreignResponse = await fetch(`${base}${foreign}`, {
+          method: "POST",
+          headers: bearer(CLIENT_KEY),
+          body: JSON.stringify({ model: "smoke-alias" }),
+        });
+        expect(foreignResponse.status).toBe(404);
+        expect(((await foreignResponse.json()) as { error: { code: string } }).error.code).toBeUndefined();
+      }
+      const removedPaths = ["/v1/embeddings", "/v1/audio/transcriptions", "/v1/files"];
+      expect(
+        [...upstreamA.seen, ...upstreamB.seen].filter((s) => removedPaths.some((p) => s.path.startsWith(p))),
+      ).toHaveLength(0);
 
       // The management surface stays behind the cookie gate (ADR-007) — the
       // flow unchanged — and the two credential classes stay separate: the
