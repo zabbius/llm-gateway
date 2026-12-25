@@ -8,16 +8,16 @@ Accepted
 
 The gateway has grown from a single-purpose OpenAI proxy into a host with three distinct HTTP surfaces: the LLM OpenAI protocol, a management API (upstream status, sanitized configuration — see [gateway-management.md](../contracts/gateway-management.md)), and the SPA ([frontend.md](../domains/frontend.md)). The MVP serves them interleaved at the root: LLM paths at `/v1/*`, the SPA at `/`. Nothing in that flat root namespace says which prefix speaks which protocol, the management API has no namespace of its own, and the SPA occupies `/` so it cannot own a route subtree for client-side navigation.
 
-The path layout is effectively irreversible once clients depend on it: an OpenAI client's `baseURL` is baked into every deployment that uses the gateway (the same permanence that makes model ids semi-stable — [ADR-008](./alias-table-routing.md)). The gateway is pre-release with no users, so a clean cut of the namespace is possible now and will never be cheaper. Per the frontend rule ([frontend.md](../domains/frontend.md)), the API spec leads and the UI follows — this ADR fixes the server namespaces first; the SPA's routing scheme follows it.
+The path layout is effectively irreversible once clients depend on it: an OpenAI client's `baseURL` is baked into every deployment that uses the gateway (the same permanence that makes model ids semi-stable — [ADR-008](./008-alias-table-routing.md)). The gateway is pre-release with no users, so a clean cut of the namespace is possible now and will never be cheaper. Per the frontend rule ([frontend.md](../domains/frontend.md)), the API spec leads and the UI follows — this ADR fixes the server namespaces first; the SPA's routing scheme follows it.
 
-The decision is scoped to the URL namespace only. The model-id scheme (the configured aliases of [ADR-008](./alias-table-routing.md)) is orthogonal and unchanged.
+The decision is scoped to the URL namespace only. The model-id scheme (the configured aliases of [ADR-008](./008-alias-table-routing.md)) is orthogonal and unchanged.
 
 ## Decision
 
 One top-level prefix per surface, mounted on the Hono app (`src/httpapi/app.ts`):
 
 - **LLM OpenAI surface: `/llm/v1/*`.** Clients set their baseURL to `<host>/llm/v1`; the endpoints are `GET /llm/v1/models`, `POST /llm/v1/chat/completions`, `POST /llm/v1/completions` ([client-gateway.md](../contracts/client-gateway.md)).
-- **Management API: `/api/*`** at the root prefix — the status probe, the runtime CRUD over upstreams, models, and clients, the live model listing (with its `discover=1` metadata swap, [ADR-010](./management-live-model-listing.md)), and the auth actions ([gateway-management.md](../contracts/gateway-management.md)). Plain JSON: consumable by the SPA and equally by alternative non-browser clients.
+- **Management API: `/api/*`** at the root prefix — the status probe, the runtime CRUD over upstreams, models, and clients, the live model listing (with its `discover=1` metadata swap, [ADR-010](./010-management-live-model-listing.md)), and the auth actions ([gateway-management.md](../contracts/gateway-management.md)). Plain JSON: consumable by the SPA and equally by alternative non-browser clients.
 - **SPA: `/ui/*` only.** Static assets mount under `/ui`; routes beyond `/ui/*` do not exist server-side — they are handled client-side by React. The root `/` serves a `302` redirect to `/ui`.
 
 The cut is clean: no aliases, no compatibility shims, no redirects from the old `/v1/*` paths. Existing contracts are edited in place — pre-release, with owner approval — so no supersede chains are created, and [client-gateway.md](../contracts/client-gateway.md) documents the new paths directly.

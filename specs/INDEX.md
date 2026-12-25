@@ -114,30 +114,30 @@ specs/
 │   └── gateway-upstream.md                      gateway upstreams <-> upstream provider APIs
 │
 └── decisions/
-    ├── _template.md                             ADR template
-    ├── upstream-per-provider-type.md        upstream per provider connection, common interface
-    ├── hono-http-framework.md               Hono on Bun, edge-only handlers
-    ├── pino-stderr-logging.md               pino, JSON lines to stderr, no file logger
-    ├── per-upstream-tls-pinning.md          per-upstream TLS SPKI pinning via `tlsFingerprint`
-    ├── gateway-surface-namespace.md         surface namespace: LLM /llm/v1, management /api, SPA /ui
-    ├── tls-listener-server-block.md         listener under a `server` block, explicit TLS
-    ├── gateway-auth.md                       gateway auth: one stage, two credential classes — cookie sessions for the management surface, client Bearer keys for the LLM surface (ADR-007)
-    ├── alias-table-routing.md               model id = configured alias, per-client ACL, balance
-    ├── session-affinity.md                  session affinity on the completion surface: key priority (explicit + derived), binding lifecycle
-    ├── management-live-model-listing.md     operator-triggered live model listing, `discover=1` folds the metadata swap in (ADR-010)
-    ├── alias-model-metadata.md              alias model metadata: c0wrk detector port, discovery at start + on demand, min-rule limits, capability-AND (ADR-011)
-    ├── openapi-docs-surface.md              the /docs documentation surface: build-time-generated OpenAPI artifact + Swagger UI shell, ungated static metadata (ADR-012)
-    ├── runtime-management-crud.md           runtime management CRUD on /api: config.json write-back (tmp + atomic rename), hot apply, `meta` on the models read, the mutation ADR (ADR-013)
-    ├── adopt-react-bootstrap.md             react-bootstrap as the SPA's component layer over the Bootstrap CSS, the shared ConfirmModal (ADR-014)
-    ├── per-upstream-outbound-proxy.md       per-upstream outbound proxy: the optional `proxy` field (http:/socks5: URL, explicit port, no userinfo), Bun 1.4.5 fetch facts (ADR-015)
-    ├── uniform-optional-value-write-policy.md the uniform keep / clear / reject grammar for `apiKey` / `tlsFingerprint` / `proxy` on the file and the wire — absent / `null` / `""` = no value, whitespace-only refused, a required credential cannot be cleared (ADR-016)
-    ├── management-tls-fingerprint-probe.md   the TLS fingerprint probe `POST /api/tls-fingerprint` — bare handshake, https-only, direct; the pin served verbatim, empty-means-clear (ADR-017)
-    ├── per-type-upstream-configs.md          per-type upstream configs: `GatewayUpstreamModule` bundles ({ type, descriptor, factory }), the config engine + descriptor field classes, descriptor-projected masking, root `upstreams/` domain with src shims, submodule mount → shim → register (ADR-018)
-    ├── full-openai-method-surface.md         the canonical method surface: the completion pair through the shared pipeline — the method table (`upstreams/methods.ts`), SSE semantics (no injected stream:false, no parsed SSE), catalog-only `GET /models/{alias}` (ADR-019)
-    ├── 020-priority-balance-error-cooldown.md the priority balance strategy (tier order, config-order ties) and the per-route `errorCooldownSeconds` — first-failure mark including quota refusals, half-open recovery (ADR-020)
-    ├── 021-model-retry-policy.md             per-model routing-retry policy: the optional `models[].retry` block (`retries` 1–10 repeat routing passes after the first, `intervalMs` 0–60000 fixed pause before each repeat pass), absent block = feature off; accepted — FILE grammar, management surface and the dispatch repeat pass (error-ending passes only, servable answers final) all landed (ADR-021)
-    ├── 022-comment-policy.md                 the coding standards document and its comment policy: the A–D classifier, the manifest-first pass mechanics, scope over `src/`, `upstreams/` and `web/src/` (ADR-022)
-    └── 023-upstream-response-contract.md     the upstream response boundary: `forward()` returns the domain's own `ProxyResponse` (status/headers/body stream), the dispatch's HTTP edge is the only platform-`Response` construction (ADR-023)
+    ├── _template.md                                ADR template
+    ├── 001-upstream-per-provider-type.md           upstream per provider connection, common interface
+    ├── 002-hono-http-framework.md                  Hono on Bun, edge-only handlers
+    ├── 003-pino-stderr-logging.md                  pino, JSON lines to stderr, no file logger
+    ├── 004-per-upstream-tls-pinning.md             per-upstream TLS SPKI pinning via `tlsFingerprint`
+    ├── 005-gateway-surface-namespace.md            surface namespace: LLM /llm/v1, management /api, SPA /ui
+    ├── 006-tls-listener-server-block.md            listener under a `server` block, explicit TLS
+    ├── 007-gateway-auth.md                         gateway auth: one stage, two credential classes — cookie sessions for the management surface, client Bearer keys for the LLM surface (ADR-007)
+    ├── 008-alias-table-routing.md                  model id = configured alias, per-client ACL, balance
+    ├── 009-session-affinity.md                     session affinity on the completion surface: key priority (explicit + derived), binding lifecycle
+    ├── 010-management-live-model-listing.md        operator-triggered live model listing, `discover=1` folds the metadata swap in (ADR-010)
+    ├── 011-alias-model-metadata.md                 alias model metadata: c0wrk detector port, discovery at start + on demand, min-rule limits, capability-AND (ADR-011)
+    ├── 012-openapi-docs-surface.md                 the /docs documentation surface: build-time-generated OpenAPI artifact + Swagger UI shell, ungated static metadata (ADR-012)
+    ├── 013-runtime-management-crud.md              runtime management CRUD on /api: config.json write-back (tmp + atomic rename), hot apply, `meta` on the models read, the mutation ADR (ADR-013)
+    ├── 014-adopt-react-bootstrap.md                react-bootstrap as the SPA's component layer over the Bootstrap CSS, the shared ConfirmModal (ADR-014)
+    ├── 015-per-upstream-outbound-proxy.md          per-upstream outbound proxy: the optional `proxy` field (http:/socks5: URL, explicit port, no userinfo), Bun 1.4.5 fetch facts (ADR-015)
+    ├── 016-uniform-optional-value-write-policy.md  the uniform keep / clear / reject grammar for `apiKey` / `tlsFingerprint` / `proxy` on the file and the wire — absent / `null` / `""` = no value, whitespace-only refused, a required credential cannot be cleared (ADR-016)
+    ├── 017-management-tls-fingerprint-probe.md     the TLS fingerprint probe `POST /api/tls-fingerprint` — bare handshake, https-only, direct; the pin served verbatim, empty-means-clear (ADR-017)
+    ├── 018-per-type-upstream-configs.md            per-type upstream configs: `GatewayUpstreamModule` bundles ({ type, descriptor, factory }), the config engine + descriptor field classes, descriptor-projected masking, root `upstreams/` domain with src shims, submodule mount → shim → register (ADR-018)
+    ├── 019-full-openai-method-surface.md           the canonical method surface: the completion pair through the shared pipeline — the method table (`upstreams/methods.ts`), SSE semantics (no injected stream:false, no parsed SSE), catalog-only `GET /models/{alias}` (ADR-019)
+    ├── 020-priority-balance-error-cooldown.md      the priority balance strategy (tier order, config-order ties) and the per-route `errorCooldownSeconds` — first-failure mark including quota refusals, half-open recovery (ADR-020)
+    ├── 021-model-retry-policy.md                   per-model routing-retry policy: the optional `models[].retry` block (`retries` 1–10 repeat routing passes after the first, `intervalMs` 0–60000 fixed pause before each repeat pass), absent block = feature off; accepted — FILE grammar, management surface and the dispatch repeat pass (error-ending passes only, servable answers final) all landed (ADR-021)
+    ├── 022-comment-policy.md                       the coding standards document and its comment policy: the A–D classifier, the manifest-first pass mechanics, scope over `src/`, `upstreams/` and `web/src/` (ADR-022)
+    └── 023-upstream-response-contract.md           the upstream response boundary: `forward()` returns the domain's own `ProxyResponse` (status/headers/body stream), the dispatch's HTTP edge is the only platform-`Response` construction (ADR-023)
 ```
 
 All 39 spec files (3 architecture + 10 domain + 3 contracts + 23 ADRs) are listed above, alongside META.md, this INDEX, and the ADR template. After adding or removing a spec file, update this listing — see [META.md](./META.md), Update Protocol.

@@ -46,7 +46,7 @@ Negative:
 ## Related
 
 - [configuration.md](../domains/configuration.md) — the engine and descriptor contract this ADR installs
-- [ADR-016](./uniform-optional-value-write-policy.md) — the keep / clear / reject table the field classes implement per type
-- [ADR-013](./runtime-management-crud.md) — the runtime CRUD whose upstream writes now go through `validateUpstreamWrite`
-- [ADR-017](./management-tls-fingerprint-probe.md) — the verbatim masking the pin-like fields declare
+- [ADR-016](./016-uniform-optional-value-write-policy.md) — the keep / clear / reject table the field classes implement per type
+- [ADR-013](./013-runtime-management-crud.md) — the runtime CRUD whose upstream writes now go through `validateUpstreamWrite`
+- [ADR-017](./017-management-tls-fingerprint-probe.md) — the verbatim masking the pin-like fields declare
 - [layers.md](../architecture/layers.md) — the dependency rule the generic factory slot enforces

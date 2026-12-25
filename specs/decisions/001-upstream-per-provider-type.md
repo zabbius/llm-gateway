@@ -14,7 +14,7 @@ This decision is cross-cutting: it shapes the gateway core, every provider integ
 
 Each configured provider connection is served by its own upstream, and every upstream implements one shared base interface. The core depends only on the base interface, never on concrete upstreams. The first concrete upstream is the OpenAI-compatible upstream (configurable base URL + API key, pure pass-through proxying). Adding a provider type means adding a new upstream that implements the base interface plus a config entry — no core changes.
 
-Which upstream handles a given request is decided by alias-table routing ([ADR-008](./alias-table-routing.md)): the client's model id is a configured alias, resolved to one of the alias's balanced routes.
+Which upstream handles a given request is decided by alias-table routing ([ADR-008](./008-alias-table-routing.md)): the client's model id is a configured alias, resolved to one of the alias's balanced routes.
 
 Vocabulary: an *upstream* is one configured provider connection — a config entry plus its `Upstream` instance in `src/upstreams/`; the *provider (API)* is the remote LLM service an upstream connects to.
 

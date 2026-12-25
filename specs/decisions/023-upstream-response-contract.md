@@ -39,4 +39,4 @@ Negative:
 - [upstream-contract.md](../domains/upstreams/upstream-contract.md) — the interface this ADR reshapes
 - [gateway-upstream.md](../contracts/gateway-upstream.md) — the mirrored boundary contract
 - [ADR-019](./019-full-openai-method-surface.md) — the SSE semantics that stay byte-for-byte through the new type
-- [ADR-018](./per-type-upstream-configs.md) — the submodule mount the boundary change had to reach
+- [ADR-018](./018-per-type-upstream-configs.md) — the submodule mount the boundary change had to reach

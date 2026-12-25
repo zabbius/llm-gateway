@@ -6,7 +6,7 @@ Accepted
 
 ## Context
 
-With alias-table routing ([ADR-008](./alias-table-routing.md)) and the route balancer ([load-balancing.md](../domains/load-balancing.md)), consecutive requests for one alias rotate across its routes. Some upstream workloads are session-shaped: conversation context cached at a provider, per-route warm state, or paid session establishment. Clients cannot get continuity from a rotation that changes routes per request, but sticky routing must coexist with the health machinery (a session is never pinned to a failing route) and the OpenAI surface gains no new response fields, endpoints, or body transformations.
+With alias-table routing ([ADR-008](./008-alias-table-routing.md)) and the route balancer ([load-balancing.md](../domains/load-balancing.md)), consecutive requests for one alias rotate across its routes. Some upstream workloads are session-shaped: conversation context cached at a provider, per-route warm state, or paid session establishment. Clients cannot get continuity from a rotation that changes routes per request, but sticky routing must coexist with the health machinery (a session is never pinned to a failing route) and the OpenAI surface gains no new response fields, endpoints, or body transformations.
 
 The two explicit key carriers — the `X-Session-Id` request header and the OpenAI `user` body field — leave the dominant workload unserved: a stock OpenAI client sends plain `messages` with neither, and every turn of one dialog rotates. The chat surface itself already carries the session identity: `messages` grows turn-over-turn and stays prefix-stable, because clients append turns and earlier entries remain byte-identical. A content-derived key recovers the session from the history the protocol already sends, with no client cooperation at all.
 
@@ -31,7 +31,7 @@ The request's canonical key is the last chain digest namespaced as `conv:<hex64>
 
 ### Binding lifecycle
 
-Bindings are composite `alias + "\n" + key` → routeId (the alias grammar excludes whitespace, so the composite is injective), live only in memory, in an LRU map bounded at `AFFINITY_MAX_ENTRIES = 10_000` entries across all aliases (module constant in `src/gateway/balancer.ts`) — client-supplied keys cannot grow it without bound — and die on restart; a routing-table rebuild (a runtime models mutation, [ADR-013](./runtime-management-crud.md) D9) drops them with the old build's health state. Affinity is a best-effort optimization, never a guarantee, and the gateway advertises no session semantics beyond sticky-while-possible.
+Bindings are composite `alias + "\n" + key` → routeId (the alias grammar excludes whitespace, so the composite is injective), live only in memory, in an LRU map bounded at `AFFINITY_MAX_ENTRIES = 10_000` entries across all aliases (module constant in `src/gateway/balancer.ts`) — client-supplied keys cannot grow it without bound — and die on restart; a routing-table rebuild (a runtime models mutation, [ADR-013](./013-runtime-management-crud.md) D9) drops them with the old build's health state. Affinity is a best-effort optimization, never a guarantee, and the gateway advertises no session semantics beyond sticky-while-possible.
 
 - **Pre-bind**: selection probes the canonical composite first, then each continuation-prefix composite in order; the first eligible hit is an affinity win for the whole session. On a prefix hit the canonical key is bound to the hit route before the strategy scan is reached, so the request's outcome always lands on a live binding.
 - **Migration** — the rule for every key source alike (header, `user`, derived): a pre-first-byte failure of the route a binding names releases the binding; the request continues down the failover list, and its success re-binds the key wherever it lands — the session continues on the new upstream. A schedule-scanned attempt (the bound route was ineligible) keeps the binding: only a failure of the bound route itself releases it.
@@ -62,7 +62,7 @@ Negative:
 - **Config-driven key fields (list of headers/fields to try)** — rejected for the MVP: no demonstrated need beyond the OpenAI-native candidates plus the derived key; the fixed priority keeps the surface grammar stable. Promoting it to config later is a deliberate contract change (see Extension Points in [load-balancing.md](../domains/load-balancing.md)).
 - **Content-blind hashes over the raw request** — rejected: hashing the raw bytes (or any fixed fingerprint of the body) is not prefix-stable — an appended turn, reformatted JSON, or a different key order all change the hash, so every turn of every dialog would look like a new session. The rolling chain over recursively canonicalized messages is the design point.
 - **Gateway-minted session id echoed in a response header/field** — rejected: it is a response transformation on the OpenAI surface, which [client-gateway.md](../contracts/client-gateway.md) forbids outside its documented shape.
-- **Cookie-based affinity (`Set-Cookie`)** — rejected: same response-transformation objection, and it would split affinity between the LLM and management surfaces ([ADR-007](./gateway-auth.md) covers management auth only).
+- **Cookie-based affinity (`Set-Cookie`)** — rejected: same response-transformation objection, and it would split affinity between the LLM and management surfaces ([ADR-007](./007-gateway-auth.md) covers management auth only).
 - **Client-IP hashing** — rejected: NAT/proxy setups collapse many clients into one address (over-stickiness) and mobile clients change addresses (false misses); the IP is also not something the OpenAI protocol exposes as a session concept.
 - **Consistent-hash ring over sessions** — rejected: it distributes keys across routes without honoring the balancer's health state, and the MVP has a single process; per-key LRU binding achieves stickiness with simpler failure semantics.
 
@@ -70,4 +70,4 @@ Negative:
 
 - [Load balancing](../domains/load-balancing.md) — the balancer's affinity map, the selection order (canonical → prefixes → schedule), and the invariants
 - [Client ↔ Gateway contract](../contracts/client-gateway.md) — the recognized keys on the completion surface and the client-side history expectation
-- [ADR-008](./alias-table-routing.md) — the alias table whose routes the bindings point at
+- [ADR-008](./008-alias-table-routing.md) — the alias table whose routes the bindings point at
