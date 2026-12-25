@@ -21,7 +21,7 @@ The module is a type folder in the domain home (ADR-018), shipping the complete 
 
 - `baseUrl` — absolute `http(s)` URL including the API root with `/v1` (e.g. `https://api.openai.com/v1`); a single trailing slash is stripped at config load.
 - Upstream URL = `baseUrl + "/" + ProxyRequest.path` (`chat/completions`, `completions`, `models`).
-- `listModels()` calls `GET {baseUrl}/models` and returns provider-native entries with unprefixed ids, verbatim; the client-facing model namespace is the gateway's alias catalog ([ADR-008](../../decisions/alias-table-routing.md)), so these entries surface only through the startup probe and the ADR-010 operator listing.
+- `listModels()` calls `GET {baseUrl}/models` and returns provider-native entries with unprefixed ids, verbatim; the client-facing model namespace is the gateway's alias catalog ([ADR-008](../../decisions/008-alias-table-routing.md)), so these entries surface only through the startup probe and the ADR-010 operator listing.
 
 ### The two-leg model probe (`connect()` / `discover()`)
 
@@ -57,7 +57,7 @@ When the upstream response has `Content-Type: text/event-stream`:
 
 ### TLS pinning (`tlsFingerprint`) — ADR-004
 
-A non-empty `tlsFingerprint` on the config entry switches the upstream's only upstream fetch (`upstreamFetch` — shared by `forward()` and `fetchModels()`) to the pinned path; `http` baseUrls and absent / `null` / `""` pins keep the plain fetch (the config grammar normalizes `null` and `""` to absent and refuses whitespace-only — [ADR-016](../../decisions/uniform-optional-value-write-policy.md); a normalized entry carries either a full pin or no key, [Configuration](../configuration.md); the module keeps its own non-empty guard, so a directly constructed entry with `""` is unpinned as well):
+A non-empty `tlsFingerprint` on the config entry switches the upstream's only upstream fetch (`upstreamFetch` — shared by `forward()` and `fetchModels()`) to the pinned path; `http` baseUrls and absent / `null` / `""` pins keep the plain fetch (the config grammar normalizes `null` and `""` to absent and refuses whitespace-only — [ADR-016](../../decisions/016-uniform-optional-value-write-policy.md); a normalized entry carries either a full pin or no key, [Configuration](../configuration.md); the module keeps its own non-empty guard, so a directly constructed entry with `""` is unpinned as well):
 
 ```
 upstreamFetch on a pinned upstream (https baseUrl) — pinnedUpstreamRequest:
@@ -88,7 +88,7 @@ Properties that hold on this path:
 
 ### Outbound proxy (`proxy`) — ADR-015
 
-A configured `proxy` — `http://host:port` or `socks5://host:port`, [ADR-015](../../decisions/per-upstream-outbound-proxy.md) — carries **every** outbound call of the upstream through that proxy: `forward()`, both probe legs of `connect()` / `discover()`, and `listModels()`, on the pinned and the unpinned path alike. `null` / absent means a direct connection — the pre-existing behavior, byte for byte. The proxy URL never carries credentials (the config grammar rejects userinfo), so nothing about it is secret.
+A configured `proxy` — `http://host:port` or `socks5://host:port`, [ADR-015](../../decisions/015-per-upstream-outbound-proxy.md) — carries **every** outbound call of the upstream through that proxy: `forward()`, both probe legs of `connect()` / `discover()`, and `listModels()`, on the pinned and the unpinned path alike. `null` / absent means a direct connection — the pre-existing behavior, byte for byte. The proxy URL never carries credentials (the config grammar rejects userinfo), so nothing about it is secret.
 
 **Resolution — lazy.** The constructor only reads `config.proxy`. The transport is resolved on the first outbound call (`resolveProxyTransport`, `upstreams/proxy.ts`) and retained:
 
@@ -97,7 +97,7 @@ A configured `proxy` — `http://host:port` or `socks5://host:port`, [ADR-015](.
 | `http://` | Bun's native proxy support | the proxy URL itself — `fetch(url, { ...init, proxy })` |
 | `socks5://` | a per-upstream loopback HTTP→SOCKS5 bridge (`upstreams/socks-bridge.ts`, `Bun.listen` on `127.0.0.1:0`) started at resolution | the bridge's `http://127.0.0.1:<port>` — the bridge dials the SOCKS5 server (RFC 1928, no-auth) for every request |
 
-The bridge starts with the first request, never at construction — an upstream whose provider is never contacted never listens — and stops with the instance (`dispose()`), which the registry calls when a runtime CRUD write replaces or removes it ([ADR-013](../../decisions/runtime-management-crud.md)) and, in config order, on every instance at shutdown. A `proxy` value that fails its defensive re-parse rejects that call with `UpstreamProxyError` (the config grammar already refused every such value at startup — this is the second gate, not a second grammar).
+The bridge starts with the first request, never at construction — an upstream whose provider is never contacted never listens — and stops with the instance (`dispose()`), which the registry calls when a runtime CRUD write replaces or removes it ([ADR-013](../../decisions/013-runtime-management-crud.md)) and, in config order, on every instance at shutdown. A `proxy` value that fails its defensive re-parse rejects that call with `UpstreamProxyError` (the config grammar already refused every such value at startup — this is the second gate, not a second grammar).
 
 **Bridge relay semantics.** The bridge applies no idle cutoff of its own — and Bun 1.4.5 applies none either: its documented socket idle timeout only fires a `timeout` handler (which the bridge does not define) and never closes the socket by itself. A tunnel therefore sits idle exactly as long as both ends hold it open — an SSE stall is bounded by the relay's own budgets, not the bridge, and an idle keep-alive tunnel in fetch's pool stays reusable across requests. Every teardown has an explicit cause: a client that goes away (a cancelled generation, a finished request) ends the origin leg too — the origin never streams into a dead tunnel; an origin leg ending hands the client its un-accepted tail via `end(tail)` so no bytes are lost in the close. Relay writes go through a per-direction queue (`TunnelWriter`), because Bun's `socket.write()` does not buffer — it accepts what fits and silently drops the rest (verified on Bun 1.4.5) — and a peer that has stopped reading for good is cut when its queued tail crosses `BRIDGE_PENDING_LIMIT_BYTES` (8 MiB).
 
@@ -151,7 +151,7 @@ Forward timeout expiry maps to the upstream-unreachable error path (`504`, `code
 
 - Upstream answered with a non-JSON, empty, or HTML error body — the upstream synthesizes `502` with `type: "api_error"`, `code: "upstream_error"`, since the payload is not a relayable OpenAI error.
 
-- Upstream TLS verification failure on a pinned upstream (`tlsFingerprint` configured) — the upstream synthesizes `502` with `type: "api_error"`, `code: "upstream_tls_error"` ([ADR-004](../../decisions/per-upstream-tls-pinning.md)):
+- Upstream TLS verification failure on a pinned upstream (`tlsFingerprint` configured) — the upstream synthesizes `502` with `type: "api_error"`, `code: "upstream_tls_error"` ([ADR-004](../../decisions/004-per-upstream-tls-pinning.md)):
 
 ```json
 { "error": { "message": "upstream \"lan\" TLS certificate does not match the configured tlsFingerprint pin",
@@ -161,7 +161,7 @@ Forward timeout expiry maps to the upstream-unreachable error path (`504`, `code
 
   The message states the fact of the pin mismatch and never certificate bytes, subject, or DNS names; the failure is logged at error level (code + reason). Without a pin, a TLS failure keeps the pre-existing mapping — unreachable upstream, `504 upstream_timeout`.
 
-- The configured outbound proxy refused or failed the connection ([ADR-015](../../decisions/per-upstream-outbound-proxy.md)) — a refused `CONNECT` (Bun's `ERR_PROXY_TUNNEL` on the fetch path, the upstream's own CONNECT on the pinned path), a SOCKS dial that could not reach the upstream (the bridge's marked `502`), or an unusable proxy URL — the upstream synthesizes `502` with `type: "api_error"`, `code: "upstream_proxy_error"`:
+- The configured outbound proxy refused or failed the connection ([ADR-015](../../decisions/015-per-upstream-outbound-proxy.md)) — a refused `CONNECT` (Bun's `ERR_PROXY_TUNNEL` on the fetch path, the upstream's own CONNECT on the pinned path), a SOCKS dial that could not reach the upstream (the bridge's marked `502`), or an unusable proxy URL — the upstream synthesizes `502` with `type: "api_error"`, `code: "upstream_proxy_error"`:
 
 ```json
 { "error": { "message": "upstream \"openai\" is unreachable through its configured proxy",
@@ -179,10 +179,10 @@ Forward timeout expiry maps to the upstream-unreachable error path (`504`, `code
 - `apiKey` never appears in logs or in any response returned to a client.
 - SSE bodies reach the client byte-for-byte in arrival order; a streaming response never waits for the full body before relaying its first byte.
 - Upstream error responses are relayed with their original status code.
-- A configured `tlsFingerprint` always fails closed: a pin mismatch — checked on every pinned connection before any request byte is written — surfaces as `502 upstream_tls_error` and never as a relayed response or a degraded-verification success ([ADR-004](../../decisions/per-upstream-tls-pinning.md)).
+- A configured `tlsFingerprint` always fails closed: a pin mismatch — checked on every pinned connection before any request byte is written — surfaces as `502 upstream_tls_error` and never as a relayed response or a degraded-verification success ([ADR-004](../../decisions/004-per-upstream-tls-pinning.md)).
 - At most one upstream attempt happens per client request.
 - The LM Studio native probe leg is best-effort: any of its failures silently skips the leg (debug), and only the standard leg can fail `connect()` or `discover()`; `discover()` never writes the startup snapshot.
-- A configured `proxy` carries every outbound call of the upstream — forwards, both probe legs, listings — on the pinned and the unpinned path alike; a proxy URL never carries credentials, and no `Proxy-Authorization` is ever sent ([ADR-015](../../decisions/per-upstream-outbound-proxy.md)).
+- A configured `proxy` carries every outbound call of the upstream — forwards, both probe legs, listings — on the pinned and the unpinned path alike; a proxy URL never carries credentials, and no `Proxy-Authorization` is ever sent ([ADR-015](../../decisions/015-per-upstream-outbound-proxy.md)).
 - Through a proxy the pin check still precedes every request byte: the CONNECT tunnel supplies only the TCP socket, the TLS handshake and the pin decision happen over it, so a mismatching upstream never receives a byte of the request.
 - A proxy failure is reported as what it is — `502 upstream_proxy_error` — never as a relayed upstream verdict, a timeout, or a pin decision; an unreachable or timed-out `http://` proxy, or a dead target behind a live tunnel, stays `504 upstream_timeout`, while a `socks5://` proxy the bridge could not dial is the marked `502` — this very code.
 - A `socks5://` bridge listens on loopback only, starts with the first outbound call, and stops with its instance (`dispose()`).
@@ -193,5 +193,5 @@ Forward timeout expiry maps to the upstream-unreachable error path (`504`, `code
 - [Upstream contract](./upstream-contract.md) — interface and lifecycle this module implements
 - [Configuration](../configuration.md) — `baseUrl` / `apiKey` / `tlsFingerprint` / `proxy` validation rules
 - [Observability](../observability.md) — what this upstream logs per level (never secrets)
-- [ADR-004: per-upstream TLS SPKI pinning](../../decisions/per-upstream-tls-pinning.md) — the decision behind the pinned path this module implements
-- [ADR-015: per-upstream outbound proxy](../../decisions/per-upstream-outbound-proxy.md) — the `proxy` field and the transport this module honors it with
+- [ADR-004: per-upstream TLS SPKI pinning](../../decisions/004-per-upstream-tls-pinning.md) — the decision behind the pinned path this module implements
+- [ADR-015: per-upstream outbound proxy](../../decisions/015-per-upstream-outbound-proxy.md) — the `proxy` field and the transport this module honors it with

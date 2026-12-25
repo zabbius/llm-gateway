@@ -76,8 +76,8 @@ Notes:
 - After construction every upstream runs a one-shot startup probe (`connect()` → `listModels()`, 10-second budget, through the entry's configured `proxy` when there is one — ADR-015): the outcome is logged (a failure logs a warning naming the upstream id), and startup continues — the gateway comes up even with unreachable upstreams; their unavailability surfaces per request. The probe outcome is retained by the registry (`status()`) as a startup fact — the metadata seed and the route inventory consume it, and it is logged; no HTTP surface carries it (`GET /api/status` is the fixed `{ status, authenticated }` pair, [gateway-management.md](../contracts/gateway-management.md)).
 - The route inventory ([5b], [routing.md](../domains/routing.md)) runs after every probe finished, purely in memory: each configured route's model is compared against its upstream's retained catalog — a verified-missing model warns once per route, a route without a comparable catalog stays silent, and the counts land on an info line. Findings never abort startup and stay log-only: the verdicts are computed once here, logged on the info line, and carried by no HTTP surface.
 - The listener starts only after every probe finished (ok or logged).
-- The entry point constructs the runtime configuration store ([ADR-013](../decisions/runtime-management-crud.md)) over the normalized config and the path it was loaded from, and hands it to the app: the store's presence mounts the management CRUD blocks and generalizes the client Bearer gate (seeded from the store's current clients — an empty registry answers `401` fail-closed until the CRUD creates the first client). The metadata store's construction and seeding ("discovery at start") ride the same wiring.
-- When TLS is enabled ([ADR-006](../decisions/tls-listener-server-block.md)), both PEM files are read right before the bind — after validation and app wiring, before any port is bound: a missing or unreadable file is a fatal startup error, so a TLS-enabled gateway never falls back to plain HTTP.
+- The entry point constructs the runtime configuration store ([ADR-013](../decisions/013-runtime-management-crud.md)) over the normalized config and the path it was loaded from, and hands it to the app: the store's presence mounts the management CRUD blocks and generalizes the client Bearer gate (seeded from the store's current clients — an empty registry answers `401` fail-closed until the CRUD creates the first client). The metadata store's construction and seeding ("discovery at start") ride the same wiring.
+- When TLS is enabled ([ADR-006](../decisions/006-tls-listener-server-block.md)), both PEM files are read right before the bind — after validation and app wiring, before any port is bound: a missing or unreadable file is a fatal startup error, so a TLS-enabled gateway never falls back to plain HTTP.
 
 ## Shutdown Flow
 
@@ -101,7 +101,7 @@ exit
 
 Notes:
 
-- Dispose runs before the listener stops: an owned resource never outlives the gateway, and a `socks5://` proxy's bridge listener is gone by the time the listener closes. The same release happens on a runtime `replace`/`remove` ([ADR-013](../decisions/runtime-management-crud.md)): replacing or removing a SOCKS-proxied upstream ends its in-flight proxied streams — the replacement is already registered and receives the new requests.
+- Dispose runs before the listener stops: an owned resource never outlives the gateway, and a `socks5://` proxy's bridge listener is gone by the time the listener closes. The same release happens on a runtime `replace`/`remove` ([ADR-013](../decisions/013-runtime-management-crud.md)): replacing or removing a SOCKS-proxied upstream ends its in-flight proxied streams — the replacement is already registered and receives the new requests.
 - `dispose()` is idempotent and never throws, so a repeated stop (the `finally` of a test, a second signal) stays harmless.
 
 ## Request Lifecycle: Chat Completion (one shared dispatch behind every canonical-table model-scoped method, ADR-019)
@@ -239,7 +239,7 @@ flat client-scoped catalog in the OpenAI list shape -> client
 
 ## Request Lifecycle: Management Mutation
 
-The runtime CRUD's write path ([ADR-013](../decisions/runtime-management-crud.md)) — one synchronous sequence per mutating request, behind the session gate like every `/api/*` request:
+The runtime CRUD's write path ([ADR-013](../decisions/013-runtime-management-crud.md)) — one synchronous sequence per mutating request, behind the session gate like every `/api/*` request:
 
 ```
 client
@@ -279,7 +279,7 @@ client
    (referenced deletes answer 409 resource_in_use at step [2] before anything moves)
 ```
 
-The ADR-010 listing carries the on-demand discovery in its `discover=1` query parameter ([ADR-010](../decisions/management-live-model-listing.md) — the folded former discover mount): same gate, same probe budget, one `listModels()` — a success swaps the metadata slice wholesale before the answer, a failure or expired budget leaves it serving (retain-last-good) and surfaces as the listing's `502` envelope.
+The ADR-010 listing carries the on-demand discovery in its `discover=1` query parameter ([ADR-010](../decisions/010-management-live-model-listing.md) — the folded former discover mount): same gate, same probe budget, one `listModels()` — a success swaps the metadata slice wholesale before the answer, a failure or expired budget leaves it serving (retain-last-good) and surfaces as the listing's `502` envelope.
 
 ## Errors Along the Flow
 
@@ -293,15 +293,15 @@ The ADR-010 listing carries the on-demand discovery in its `discover=1` query pa
 ## Invariants
 
 - Startup order is fixed: config → upstreams → registry → app → listen; the listener never accepts traffic before the registry is populated.
-- Shutdown order is fixed too: `registry.dispose()` — every upstream's optional `dispose()`, in config order — runs before `server.stop(true)` closes the listener; a runtime `replace`/`remove` disposes the instance it retires ([ADR-013](../decisions/runtime-management-crud.md)), ending a SOCKS-proxied upstream's in-flight proxied streams while the replacement already receives new requests.
-- Every proxied chat request resolves its upstream through the alias table; no path leads from an HTTP handler to an upstream without an alias resolution ([ADR-008](../decisions/alias-table-routing.md)).
+- Shutdown order is fixed too: `registry.dispose()` — every upstream's optional `dispose()`, in config order — runs before `server.stop(true)` closes the listener; a runtime `replace`/`remove` disposes the instance it retires ([ADR-013](../decisions/013-runtime-management-crud.md)), ending a SOCKS-proxied upstream's in-flight proxied streams while the replacement already receives new requests.
+- Every proxied chat request resolves its upstream through the alias table; no path leads from an HTTP handler to an upstream without an alias resolution ([ADR-008](../decisions/008-alias-table-routing.md)).
 - The alias is resolved once per request by the routing table (exact lookup, balance-selected route); rewriting `body.model` to the selected route's model is the router's single body transformation — the dispatch re-serializes the parsed JSON after it (byte layout normalized, [gateway-upstream.md](../contracts/gateway-upstream.md)) — and upstreams relay the bytes they receive untouched.
 - A chat-completion attempt touches exactly one upstream; a pre-first-byte failure advances the request to the entry's next eligible route ([load-balancing.md](../domains/load-balancing.md)), and once a response streams the answer is final — no failover past the first byte. With a `retry` block ([ADR-021](../decisions/021-model-retry-policy.md)) an error-ending pass — failover exhaustion or the all-open `503` — repeats after the fixed `intervalMs` pause, at most `retries` repeat passes per request; a servable answer stays final, so no pass ever follows a response the client can already read.
 - Streaming responses are forwarded incrementally; the gateway never buffers a full SSE stream before answering the client.
-- The auth stage precedes routing and upstream invocation; when auth is enabled it gates `/api/*` with the session check ([ADR-007](../decisions/gateway-auth.md)), when auth is off it stays a no-op placeholder — no code path skips it.
+- The auth stage precedes routing and upstream invocation; when auth is enabled it gates `/api/*` with the session check ([ADR-007](../decisions/007-gateway-auth.md)), when auth is off it stays a no-op placeholder — no code path skips it.
 - Request handling is logged to stderr — the request-handled summary at debug, failures at warning or error; nothing below the configured level is emitted.
-- A management mutation touches the config file before it touches memory: validate → persist (sibling temp file + atomic rename) → apply → hot-apply ([ADR-013](../decisions/runtime-management-crud.md) D1; invariant 15 of [security-model.md](./security-model.md)) — a failed validation or write leaves both disk and memory untouched, and `config.json` stays the single source of truth a restart reconstructs everything from.
-- Every outbound call of an upstream — forwards, both probe legs, listings, pinned or not — rides that entry's configured `proxy` when there is one, and nothing else chooses the egress path (no process-wide switch, no environment variable); the proxy URL never carries credentials, and the pin decision precedes every request byte through the tunnel ([ADR-015](../decisions/per-upstream-outbound-proxy.md); [security-model.md](./security-model.md) invariants 16–18).
+- A management mutation touches the config file before it touches memory: validate → persist (sibling temp file + atomic rename) → apply → hot-apply ([ADR-013](../decisions/013-runtime-management-crud.md) D1; invariant 15 of [security-model.md](./security-model.md)) — a failed validation or write leaves both disk and memory untouched, and `config.json` stays the single source of truth a restart reconstructs everything from.
+- Every outbound call of an upstream — forwards, both probe legs, listings, pinned or not — rides that entry's configured `proxy` when there is one, and nothing else chooses the egress path (no process-wide switch, no environment variable); the proxy URL never carries credentials, and the pin decision precedes every request byte through the tunnel ([ADR-015](../decisions/015-per-upstream-outbound-proxy.md); [security-model.md](./security-model.md) invariants 16–18).
 
 ## Anti-Patterns
 
@@ -311,6 +311,6 @@ The ADR-010 listing carries the on-demand discovery in its `discover=1` query pa
 - Fuzzy or first-match alias resolution ("gpt" matching "gpt-4o-fast") — an alias matches exactly or not at all; fuzzy matching silently routes requests to the wrong model.
 - Answering 200 with an error payload after an upstream failure — failures surface as HTTP status codes at the app boundary.
 - Retrying a request after its response started streaming — a servable response is final; failover is a pre-first-byte concern only, and the ADR-021 repeat pass is bounded to error-ending passes, so no retry ever follows an answer the client can already read ([load-balancing.md](../domains/load-balancing.md)).
-- Constructing upstreams per request from config — upstreams are constructed at startup, and the runtime CRUD's probe-and-swap is the one exception ([ADR-013](../decisions/runtime-management-crud.md)): a management mutation constructs exactly one fresh instance per mutation, never per request.
-- Routing egress through a process-wide switch (`HTTP_PROXY`, a `server.proxy` block) instead of the entry's `proxy` — egress is a property of the connection, not the process; one gateway fronts providers that need different paths, and Bun's `fetch` does not honor the environment variable anyway ([ADR-015](../decisions/per-upstream-outbound-proxy.md)).
-- Treating a proxy refusal as an upstream answer — relaying the proxy's `502`/`407` body as if the provider had replied hides where the request stopped; a proxy failure is `502 upstream_proxy_error`, an unreachable `http://` proxy is `504 upstream_timeout` ([ADR-015](../decisions/per-upstream-outbound-proxy.md)).
+- Constructing upstreams per request from config — upstreams are constructed at startup, and the runtime CRUD's probe-and-swap is the one exception ([ADR-013](../decisions/013-runtime-management-crud.md)): a management mutation constructs exactly one fresh instance per mutation, never per request.
+- Routing egress through a process-wide switch (`HTTP_PROXY`, a `server.proxy` block) instead of the entry's `proxy` — egress is a property of the connection, not the process; one gateway fronts providers that need different paths, and Bun's `fetch` does not honor the environment variable anyway ([ADR-015](../decisions/015-per-upstream-outbound-proxy.md)).
+- Treating a proxy refusal as an upstream answer — relaying the proxy's `502`/`407` body as if the provider had replied hides where the request stopped; a proxy failure is `502 upstream_proxy_error`, an unreachable `http://` proxy is `504 upstream_timeout` ([ADR-015](../decisions/015-per-upstream-outbound-proxy.md)).

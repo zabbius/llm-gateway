@@ -115,7 +115,7 @@ config.json ──► UpstreamRegistry.create()
                     └─► upstreams.set(id, upstream)
 ```
 
-Serving — pass-through dispatch ([ADR-008](../../decisions/alias-table-routing.md)):
+Serving — pass-through dispatch ([ADR-008](../../decisions/008-alias-table-routing.md)):
 
 ```
 POST /llm/v1/chat/completions   (body.model = "gpt-4o-fast", an alias)
@@ -151,14 +151,14 @@ stop() (SIGINT/SIGTERM, a test, an embedding host)
 - Every upstream instance corresponds to exactly one config entry and reports that entry's `type` and `id`.
 - Upstream ids are unique across the entire config, independent of `type`; duplicates fail startup.
 - The registry resolves upstreams by id; the `(type, id)` pair is the config identity validated at load time.
-- Every upstream's `connect()` probe runs during startup, before the gateway starts listening; a failed probe is logged and never blocks startup. The registry retains every outcome (ok, or failed with its log-safe reason) in config order — a startup log fact that seeds the metadata store and the route inventory ([routing.md](../routing.md)) — carrying no credential or config material. After startup the registry accepts exactly three runtime writes, the management CRUD's hot-apply ([ADR-013](../../decisions/runtime-management-crud.md)): `add` (a created entry, probed within the startup budget — the outcome is data in the CRUD answer), `replace` (an updated one, same probe-and-land semantics — the retired instance is `dispose()`d) and `remove` (a deleted one, disposed the same way, so an owned resource such as a proxy's bridge listener ends with its instance).
+- Every upstream's `connect()` probe runs during startup, before the gateway starts listening; a failed probe is logged and never blocks startup. The registry retains every outcome (ok, or failed with its log-safe reason) in config order — a startup log fact that seeds the metadata store and the route inventory ([routing.md](../routing.md)) — carrying no credential or config material. After startup the registry accepts exactly three runtime writes, the management CRUD's hot-apply ([ADR-013](../../decisions/013-runtime-management-crud.md)): `add` (a created entry, probed within the startup budget — the outcome is data in the CRUD answer), `replace` (an updated one, same probe-and-land semantics — the retired instance is `dispose()`d) and `remove` (a deleted one, disposed the same way, so an owned resource such as a proxy's bridge listener ends with its instance).
 - `dispose()` is optional, idempotent, and never throws. The registry calls it on the instance a runtime `replace`/`remove` retires and, in config order, on every instance when the entry point stops the gateway — before the listener closes. Replacing or removing a SOCKS-proxied upstream therefore ends its in-flight proxied streams, the replacement already receiving new requests.
 - Upstreams relay requests and responses without interpreting or transforming payload bytes (the `model` rewrite lives in routing).
 - `listModels()` exposes only models of its own upstream, with provider-native unprefixed ids; the client-facing model namespace (aliases, ADR-008) never touches upstream entries.
 
 ## Configuration
 
-Provided entirely by the `upstreams` array of the gateway config — one entry per upstream with `type`, `id`, `baseUrl`, `apiKey`, the optional `tlsFingerprint` TLS SPKI pin (enforced fail closed by the upstream module; see [ADR-004](../../decisions/per-upstream-tls-pinning.md)), and the optional `proxy` outbound proxy (`http://` or `socks5://`, explicit port, never credentials; carried by every outbound call of the upstream — see [ADR-015](../../decisions/per-upstream-outbound-proxy.md) and the outbound-proxy section of [openai-compatible.md](./openai-compatible.md)). See [Configuration](../configuration.md) for the schema, validation rules, and file location.
+Provided entirely by the `upstreams` array of the gateway config — one entry per upstream with `type`, `id`, `baseUrl`, `apiKey`, the optional `tlsFingerprint` TLS SPKI pin (enforced fail closed by the upstream module; see [ADR-004](../../decisions/004-per-upstream-tls-pinning.md)), and the optional `proxy` outbound proxy (`http://` or `socks5://`, explicit port, never credentials; carried by every outbound call of the upstream — see [ADR-015](../../decisions/015-per-upstream-outbound-proxy.md) and the outbound-proxy section of [openai-compatible.md](./openai-compatible.md)). See [Configuration](../configuration.md) for the schema, validation rules, and file location.
 
 ## Extension Points
 
@@ -171,7 +171,7 @@ Provided entirely by the `upstreams` array of the gateway config — one entry p
 
 - [Upstream contract](./upstream-contract.md) — the interface and connect→serve lifecycle every upstream implements
 - [OpenAI-compatible upstream](./openai-compatible.md) — the MVP provider implementation
-- [Routing](../routing.md) — consumes the registry to resolve the routes aliases select ([ADR-008](../../decisions/alias-table-routing.md))
+- [Routing](../routing.md) — consumes the registry to resolve the routes aliases select ([ADR-008](../../decisions/008-alias-table-routing.md))
 - [Configuration](../configuration.md) — where `(type, id, baseUrl, apiKey, tlsFingerprint?, proxy?)` entries come from
-- [ADR-004: per-upstream TLS SPKI pinning](../../decisions/per-upstream-tls-pinning.md) — the `tlsFingerprint` semantics shared by this domain
-- [ADR-015: per-upstream outbound proxy](../../decisions/per-upstream-outbound-proxy.md) — the `proxy` field and the transport every outbound call honors it with
+- [ADR-004: per-upstream TLS SPKI pinning](../../decisions/004-per-upstream-tls-pinning.md) — the `tlsFingerprint` semantics shared by this domain
+- [ADR-015: per-upstream outbound proxy](../../decisions/015-per-upstream-outbound-proxy.md) — the `proxy` field and the transport every outbound call honors it with
