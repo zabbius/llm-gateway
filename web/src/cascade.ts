@@ -1,38 +1,8 @@
 /**
- * The SPA's client-side cascade planner for destructive deletes.
- *
- * The management API stays exactly as it is: a `DELETE` whose target live
- * configuration still references answers `409 resource_in_use` (ADR-013 D6,
- * `specs/contracts/gateway-management.md`) — no server-side cascades. This
- * module is the presentation-side half of that decision: given a snapshot
- * of the three management collections and a delete target (an upstream or a
- * model alias), it builds the ordered list of ordinary CRUD calls the SPA
- * can run so the operator's single confirmed delete actually lands.
- *
- * The plan is built over the *ordinary* routes — `DELETE /api/upstreams/:id`,
- * `DELETE /api/models/:alias`, `PUT /api/models/:alias`,
- * `PUT /api/clients/:name` — so every step is validated by the store's own
- * write grammar (the same grammar the startup loader applies), and the only
- * thing the SPA adds is the order:
- *
- *   clients (trim the alias ACL)  →  models (drop the routes; delete a
- *   model that runs out of routes)  →  the target itself
- *
- * Three store invariants bound the cascade, and the planner reports each as
- * a blocking reason instead of trying to work around it:
- *
- *   - a client's `models` array must keep at least one alias — a client
- *     losing its last alias is blocked (the operator can re-point or delete
- *     the client themselves);
- *   - a model's `routes` array must keep at least one route — a model that
- *     loses its last route is DELETED whole (the "empty model" rule);
- *   - a present `upstreams` / `models` / `clients` block keeps at least one
- *     entry — a cascade that would empty a block is blocked.
- *
- * The module is pure: it never fetches, never touches React. The caller
- * supplies a fresh snapshot (the sections re-read the three collections
- * right before the confirm dialog), and the runner in
- * `web/src/cascade-runner.ts` executes the steps.
+ * The SPA's client-side cascade planner for destructive deletes
+ * (specs/decisions/024-spa-cascade-delete.md): pure — builds the ordered
+ * ordinary-CRUD steps, blockers and summary over a snapshot; caller supplies
+ * the snapshot, `web/src/cascade-runner.ts` executes the steps.
  */
 import type {
   ClientWriteRequest,

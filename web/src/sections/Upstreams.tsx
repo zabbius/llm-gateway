@@ -54,8 +54,6 @@ import { Copy, Download, Fingerprint, Pencil, Plus, RefreshCw, Trash2 } from "lu
 import { Alert, Badge, Button, Card, Form, Spinner, Table } from "react-bootstrap";
 import {
   createUpstream,
-  fetchClients,
-  fetchModels,
   fetchUpstreamModels,
   fetchUpstreams,
   probeTlsFingerprint,
@@ -76,11 +74,9 @@ import {
   type UpstreamUiModule,
   type UpstreamType,
 } from "../upstreams/index.ts";
-import { ConfirmModal, type ConfirmDialog } from "../ui/ConfirmModal.tsx";
-import { CascadeSummary } from "../ui/CascadeSummary.tsx";
+import { ConfirmModal } from "../ui/ConfirmModal.tsx";
+import { useCascadeDelete } from "../ui/useCascadeDelete.tsx";
 import { EditorModal } from "../ui/EditorModal.tsx";
-import { planCascade, type CascadePlan } from "../cascade.ts";
-import { runCascade } from "../cascade-runner.ts";
 
 /**
  * The form key the descriptor's `tlsProbe` affordance probes (ADR-017):
@@ -496,8 +492,6 @@ export function UpstreamsSection(): ReactNode {
   /** Per-upstream live listing state ("Load models", ADR-010 as amended by
    * ADR-010 — the fetch carries `?discover=1` and refreshes the slice). */
   const [listings, setListings] = useState<Record<string, Listing>>({});
-  /** The pending delete confirmation — open exactly while non-null (ConfirmModal). */
-  const [dialog, setDialog] = useState<ConfirmDialog | null>(null);
 
   const refresh = useCallback(async (): Promise<void> => {
     setLoading(true);
@@ -514,6 +508,8 @@ export function UpstreamsSection(): ReactNode {
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  const cascade = useCascadeDelete({ refresh, setError, setBusy });
 
   const openCreate = (): void => {
     setProbe(null);
@@ -602,69 +598,6 @@ export function UpstreamsSection(): ReactNode {
       } finally {
         setBusy(false);
       }
-    })();
-  };
-
-  /** The delete confirmation — a cascade plan over a fresh snapshot of all
-   * three collections (ADR-013 D6: the boundary stays cascade-free; the SPA
-   * walks the ordered CRUD steps the plan names). The dialog lists every
-   * consequence before the confirm button; a blocked plan renders its
-   * reasons with the confirm button disabled. */
-  const remove = (upstream: ManagedUpstream): void => {
-    setError(null);
-    void (async (): Promise<void> => {
-      let plan: CascadePlan;
-      try {
-        const [upstreamList, modelList, clientList] = await Promise.all([
-          fetchUpstreams(),
-          fetchModels(),
-          fetchClients(),
-        ]);
-        plan = planCascade(
-          { kind: "upstream", id: upstream.id },
-          {
-            upstreams: upstreamList.upstreams,
-            models: modelList.models,
-            clients: clientList.clients,
-          },
-        );
-      } catch (cause) {
-        setError(cause instanceof Error ? cause.message : String(cause));
-        return;
-      }
-      const blocked = plan.blocked.length > 0;
-      setDialog({
-        title: "Delete upstream",
-        body: (
-          <>
-            <p className="mb-3">
-              Delete upstream <code>{upstream.id}</code>?
-            </p>
-            <CascadeSummary plan={plan} />
-          </>
-        ),
-        confirmLabel: "Delete",
-        destructive: true,
-        confirmDisabled: blocked,
-        onConfirm: () => {
-          setDialog(null);
-          setBusy(true);
-          setError(null);
-          void (async (): Promise<void> => {
-            try {
-              const result = await runCascade(plan);
-              if (result.failure !== undefined) {
-                setError(result.failure.message);
-              }
-              await refresh();
-            } catch (cause) {
-              setError(cause instanceof Error ? cause.message : String(cause));
-            } finally {
-              setBusy(false);
-            }
-          })();
-        },
-      });
     })();
   };
 
@@ -819,7 +752,7 @@ export function UpstreamsSection(): ReactNode {
                           variant="outline-danger"
                           size="sm"
                           className="d-inline-flex align-items-center gap-1"
-                          onClick={() => remove(upstream)}
+                          onClick={() => cascade.requestRemove({ kind: "upstream", id: upstream.id })}
                           disabled={busy || editor !== null}
                         >
                           <Trash2 aria-hidden="true" size={14} />
@@ -909,7 +842,7 @@ export function UpstreamsSection(): ReactNode {
           </p>
       </EditorModal>
 
-      <ConfirmModal dialog={dialog} onDismiss={() => setDialog(null)} />
+      <ConfirmModal dialog={cascade.dialog} onDismiss={cascade.dismiss} />
     </section>
   );
 }

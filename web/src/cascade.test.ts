@@ -179,3 +179,100 @@ describe("planCascade — model", () => {
     expect(plan.blocked.some((line) => line.includes("c1"))).toBe(true);
   });
 });
+
+describe("write-body reconstruction (update-model step)", () => {
+  function richModel(
+    alias: string,
+    overrides: Partial<ManagedModelAlias>,
+  ): ManagedModelAlias {
+    return {
+      alias,
+      routes: [
+        { upstream: "up-a", model: "p", weight: null, priority: null, errorCooldownSeconds: null },
+        { upstream: "up-b", model: "p", weight: null, priority: null, errorCooldownSeconds: null },
+      ],
+      balance: { strategy: "round-robin" },
+      limits: null,
+      retry: null,
+      meta: { contextWindow: null, outputLimit: null, capabilities: null },
+      ...overrides,
+    };
+  }
+
+  function updateStepBody(model: ManagedModelAlias) {
+    const plan = planCascade(
+      { kind: "upstream", id: "up-a" },
+      snapshot([upstream("up-a"), upstream("up-b")], [model]),
+    );
+    expect(plan.blocked).toEqual([]);
+    const step = plan.steps.find((candidate) => candidate.kind === "update-model");
+    if (step === undefined || step.kind !== "update-model") throw new Error("no update-model step");
+    return step.body;
+  }
+
+  test("a weighted model carries the surviving route's weight and no priority key", () => {
+    const body = updateStepBody(
+      richModel("m", {
+        routes: [
+          { upstream: "up-a", model: "p", weight: 1, priority: null, errorCooldownSeconds: null },
+          { upstream: "up-b", model: "p", weight: 3, priority: null, errorCooldownSeconds: 7 },
+        ],
+        balance: { strategy: "weighted-round-robin" },
+      }),
+    );
+    expect(body.balance).toEqual({ strategy: "weighted-round-robin" });
+    expect(body.routes).toEqual([
+      { upstream: "up-b", model: "p", weight: 3, errorCooldownSeconds: 7 },
+    ]);
+    expect("priority" in (body.routes[0] as object)).toBe(false);
+  });
+
+  test("a priority model carries priority and no weight key", () => {
+    const body = updateStepBody(
+      richModel("m", {
+        routes: [
+          { upstream: "up-a", model: "p", weight: null, priority: 1, errorCooldownSeconds: null },
+          { upstream: "up-b", model: "p", weight: null, priority: 5, errorCooldownSeconds: null },
+        ],
+        balance: { strategy: "priority" },
+      }),
+    );
+    expect(body.routes).toEqual([{ upstream: "up-b", model: "p", priority: 5 }]);
+    expect("weight" in (body.routes[0] as object)).toBe(false);
+  });
+
+  test("limits travel only when they carry a value", () => {
+    const both = updateStepBody(
+      richModel("m", { limits: { context: 1000, output: 500 }, retry: null }),
+    );
+    expect(both.limits).toEqual({ context: 1000, output: 500 });
+
+    const contextOnly = updateStepBody(
+      richModel("m", { limits: { context: 1000, output: null }, retry: null }),
+    );
+    expect(contextOnly.limits).toEqual({ context: 1000 });
+
+    const empty = updateStepBody(
+      richModel("m", { limits: { context: null, output: null }, retry: null }),
+    );
+    expect("limits" in (empty as object)).toBe(false);
+  });
+
+  test("retry is sent as stored, intervalMs only when set", () => {
+    const plain = updateStepBody(
+      richModel("m", { retry: { retries: 3, intervalMs: null } }),
+    );
+    expect(plain.retry).toEqual({ retries: 3 });
+    expect("intervalMs" in (plain.retry as object)).toBe(false);
+
+    const interval = updateStepBody(
+      richModel("m", { retry: { retries: 2, intervalMs: 500 } }),
+    );
+    expect(interval.retry).toEqual({ retries: 2, intervalMs: 500 });
+  });
+
+  test("the alias is omitted from the write body (the path parameter owns it)", () => {
+    const body = updateStepBody(richModel("m", {}));
+    expect("alias" in (body as object)).toBe(false);
+  });
+});

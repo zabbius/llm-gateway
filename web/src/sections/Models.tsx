@@ -33,7 +33,6 @@ import { Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { Alert, Badge, Button, Form, Spinner, Table } from "react-bootstrap";
 import {
   createModel,
-  fetchClients,
   fetchModels,
   fetchUpstreamModels,
   fetchUpstreams,
@@ -44,11 +43,9 @@ import {
   type ModelAliasWriteRequest,
   type UpstreamModel,
 } from "../api.ts";
-import { ConfirmModal, type ConfirmDialog } from "../ui/ConfirmModal.tsx";
-import { CascadeSummary } from "../ui/CascadeSummary.tsx";
+import { ConfirmModal } from "../ui/ConfirmModal.tsx";
 import { EditorModal } from "../ui/EditorModal.tsx";
-import { planCascade, type CascadePlan } from "../cascade.ts";
-import { runCascade } from "../cascade-runner.ts";
+import { useCascadeDelete } from "../ui/useCascadeDelete.tsx";
 
 /** The load-balancing strategies an entry's `balance` block may select
  * between — the config grammar's vocabulary (src/config/schema.ts). */
@@ -427,8 +424,6 @@ export function ModelsSection(): ReactNode {
   const [editor, setEditor] = useState<null | typeof NEW_ALIAS | string>(null);
   const [form, setForm] = useState<FormState>(EMPTY_FORM);
   const [busy, setBusy] = useState(false);
-  /** The one pending delete confirmation; open exactly while non-null. */
-  const [dialog, setDialog] = useState<ConfirmDialog | null>(null);
   /** Per-upstream live-catalog state within this editor visit (ADR-010). */
   const [catalogs, setCatalogs] = useState<Record<string, Catalog>>({});
   /** Synchronous snapshot of `catalogs` for the open-gesture guard, and the
@@ -589,69 +584,11 @@ export function ModelsSection(): ReactNode {
     })();
   };
 
-  /** The delete affordance — opens the shared ConfirmModal instead of the
-   * native confirm dialog; Esc / backdrop / Cancel merely dismiss. The
-   * dialog lists every consequence of the cascade the plan computed over a
-   * fresh snapshot of the three collections (ADR-013 D6: the boundary stays
-   * cascade-free; the SPA walks the ordered CRUD steps), and a blocked plan
-   * renders its reasons with the confirm button disabled. */
-  const requestRemove = (entry: ManagedModelAlias): void => {
-    setError(null);
-    void (async (): Promise<void> => {
-      let plan: CascadePlan;
-      try {
-        const [upstreamList, modelList, clientList] = await Promise.all([
-          fetchUpstreams(),
-          fetchModels(),
-          fetchClients(),
-        ]);
-        plan = planCascade(
-          { kind: "model", alias: entry.alias },
-          {
-            upstreams: upstreamList.upstreams,
-            models: modelList.models,
-            clients: clientList.clients,
-          },
-        );
-      } catch (cause) {
-        setError(cause instanceof Error ? cause.message : String(cause));
-        return;
-      }
-      const blocked = plan.blocked.length > 0;
-      setDialog({
-        title: "Delete alias",
-        body: (
-          <>
-            <p className="mb-3">
-              Delete alias "{entry.alias}"? The next /llm/v1 request naming it answers 404.
-            </p>
-            <CascadeSummary plan={plan} />
-          </>
-        ),
-        destructive: true,
-        confirmLabel: "Delete",
-        confirmDisabled: blocked,
-        onConfirm: () => {
-          setDialog(null);
-          setBusy(true);
-          setError(null);
-          void (async (): Promise<void> => {
-            try {
-              const result = await runCascade(plan);
-              if (result.failure !== undefined) {
-                setError(result.failure.message);
-              }
-              await refresh();
-            } catch (cause) {
-              setError(cause instanceof Error ? cause.message : String(cause));
-            } finally {
-              setBusy(false);
-            }
-          })();
-        },
-      });
-    })();
-  };
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  const cascade = useCascadeDelete({ refresh, setError, setBusy });
 
   const editing = typeof editor === "string";
   const weighted = form.strategy === "weighted-round-robin";
@@ -710,7 +647,12 @@ export function ModelsSection(): ReactNode {
         models.length === 0 ? (
           <p className="text-body-secondary">No aliases configured — add the first one.</p>
         ) : (
-          <AliasTable models={models} onEdit={openEdit} onDelete={requestRemove} locked={editor !== null || busy} />
+          <AliasTable
+            models={models}
+            onEdit={openEdit}
+            onDelete={(entry) => cascade.requestRemove({ kind: "model", alias: entry.alias })}
+            locked={editor !== null || busy}
+          />
         )
       )}
 
@@ -974,7 +916,7 @@ export function ModelsSection(): ReactNode {
           </p>
       </EditorModal>
 
-      <ConfirmModal dialog={dialog} onDismiss={() => setDialog(null)} />
+      <ConfirmModal dialog={cascade.dialog} onDismiss={cascade.dismiss} />
     </section>
   );
 }

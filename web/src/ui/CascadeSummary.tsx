@@ -34,9 +34,9 @@ export function CascadeSummary({ plan }: { plan: CascadePlan }): ReactNode {
             ))}
           </ol>
         </>
-      ) : (
+      ) : plan.blocked.length === 0 ? (
         <p className="mb-0">Nothing else references this entry.</p>
-      )}
+      ) : null}
     </>
   );
 }

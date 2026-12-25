@@ -1,19 +1,8 @@
 /**
- * The executor for a cascade plan (`web/src/cascade.ts`): walks the ordered
- * steps and runs each as an ordinary management CRUD call from
- * `web/src/api.ts`.
- *
- * The runner is deliberately dumb and sequential:
- *
- *   - a blocked plan (non-empty `blocked`) never sends anything — it comes
- *     back with the reasons unchanged, so the dialog can render them;
- *   - a step that throws stops the walk — the result carries the steps that
- *     already applied and the failure's message (the OpenAI envelope's
- *     `message`, via `ApiFetchError`, when the gateway produced one);
- *   - it never retries: a refusal is a state the operator has to see, and
- *     the sections re-read the three collections after the run anyway.
- *
- * The runner owns no React state and no snapshot — the plan is the input.
+ * The executor for a cascade plan (`web/src/cascade.ts`; see
+ * specs/decisions/024-spa-cascade-delete.md): walks the steps in order as
+ * ordinary management calls — a blocked plan sends nothing, a throwing step
+ * stops the walk and leaves the applied prefix in the result.
  */
 import {
   deleteModel,
@@ -21,7 +10,18 @@ import {
   updateClient,
   updateModel,
 } from "./api.ts";
+import type { ClientWriteRequest, ModelAliasWriteRequest } from "./api.ts";
 import type { CascadePlan, CascadeStep } from "./cascade.ts";
+
+/** The management calls a cascade step maps to — the tests inject a fake. */
+export interface CascadeExecutor {
+  updateClient(name: string, body: ClientWriteRequest): Promise<unknown>;
+  updateModel(alias: string, body: ModelAliasWriteRequest): Promise<unknown>;
+  deleteModel(alias: string): Promise<unknown>;
+  deleteUpstream(id: string): Promise<unknown>;
+}
+
+const API_EXECUTOR: CascadeExecutor = { updateClient, updateModel, deleteModel, deleteUpstream };
 
 /** The outcome of one cascade run — what landed, and where it stopped. */
 export interface CascadeRunResult {
@@ -32,14 +32,17 @@ export interface CascadeRunResult {
 }
 
 /** Run one plan. Never throws: every failure is returned in the result. */
-export async function runCascade(plan: CascadePlan): Promise<CascadeRunResult> {
+export async function runCascade(
+  plan: CascadePlan,
+  executor: CascadeExecutor = API_EXECUTOR,
+): Promise<CascadeRunResult> {
   if (plan.blocked.length > 0) {
     return { applied: [] };
   }
   const applied: CascadeStep[] = [];
   for (const step of plan.steps) {
     try {
-      await runStep(step);
+      await runStep(step, executor);
       applied.push(step);
     } catch (cause) {
       return {
@@ -51,19 +54,29 @@ export async function runCascade(plan: CascadePlan): Promise<CascadeRunResult> {
   return { applied };
 }
 
-async function runStep(step: CascadeStep): Promise<void> {
+/** The alert text for a failed run: how much already applied, then the
+ * failure's envelope message (specs/decisions/024-spa-cascade-delete.md D5). */
+export function cascadeFailureMessage(plan: CascadePlan, result: CascadeRunResult): string | null {
+  if (result.failure === undefined) return null;
+  const total = plan.steps.length;
+  return result.applied.length === 0
+    ? result.failure.message
+    : `Applied ${result.applied.length} of ${total} steps, then failed: ${result.failure.message}`;
+}
+
+async function runStep(step: CascadeStep, executor: CascadeExecutor): Promise<void> {
   switch (step.kind) {
     case "update-client":
-      await updateClient(step.name, step.body);
+      await executor.updateClient(step.name, step.body);
       return;
     case "update-model":
-      await updateModel(step.alias, step.body);
+      await executor.updateModel(step.alias, step.body);
       return;
     case "delete-model":
-      await deleteModel(step.alias);
+      await executor.deleteModel(step.alias);
       return;
     case "delete-upstream":
-      await deleteUpstream(step.id);
+      await executor.deleteUpstream(step.id);
       return;
   }
 }
