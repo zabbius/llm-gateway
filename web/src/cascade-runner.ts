@@ -11,7 +11,7 @@ import {
   updateModel,
 } from "./api.ts";
 import type { ClientWriteRequest, ModelAliasWriteRequest } from "./api.ts";
-import type { CascadePlan, CascadeStep } from "./cascade.ts";
+import type { CascadePlan, CascadeSnapshot, CascadeStep } from "./cascade.ts";
 
 /** The management calls a cascade step maps to — the tests inject a fake. */
 export interface CascadeExecutor {
@@ -72,11 +72,11 @@ export function cascadeFailureMessage(plan: CascadePlan, result: CascadeRunResul
 }
 
 /** The failure text for a run stopped before anything applied because the
- * plan was blocked — the first blocker, so a confirm that slips past the
- * disabled button still reports instead of silently doing nothing
- * (specs/decisions/024-spa-cascade-delete.md D4/D5). */
+ * plan was blocked — every blocker, "; "-joined, so a confirm that slips
+ * past the disabled button reports the whole refusal instead of silently
+ * doing nothing (specs/decisions/024-spa-cascade-delete.md D4/D5). */
 function blockedFailureMessage(plan: CascadePlan): string {
-  return `Delete is blocked, nothing was applied: ${plan.blocked[0]}`;
+  return `Delete is blocked, nothing was applied: ${plan.blocked.join("; ")}`;
 }
 
 /** The alert text after a confirm: the section re-read (`refresh`) and the
@@ -103,6 +103,32 @@ export async function runCascadeThenRefresh(
   const result = await runCascade(plan, executor);
   const refreshFailure = await refresh();
   return combineFailureMessages(refreshFailure, cascadeFailureMessage(plan, result));
+}
+
+/** The alert text when the configuration changed between the previewed
+ * snapshot and the confirm — the shown plan is stale, so nothing may run
+ * (ADR-024 D2). */
+const STALE_PREVIEW_MESSAGE =
+  "The configuration changed while the dialog was open — the preview is stale, nothing was applied. Reopen the delete dialog to review the current plan.";
+
+/** Confirm's pre-flight (ADR-024 D2): re-read the three-collection snapshot
+ * and compare it with the one the preview was built over — any divergence
+ * means the confirmed list no longer matches the configuration, so nothing
+ * runs and the stale-preview line is the alert. An unchanged snapshot runs
+ * the previewed plan and re-reads the section (runCascadeThenRefresh). A
+ * throwing re-read propagates — the comparison precedes the first call, so
+ * a failed pre-flight has sent nothing. */
+export async function confirmCascadePlan(
+  preview: { readonly snapshot: CascadeSnapshot; readonly plan: CascadePlan },
+  readSnapshot: () => Promise<CascadeSnapshot>,
+  refresh: () => Promise<string | null>,
+  executor: CascadeExecutor = API_EXECUTOR,
+): Promise<string | null> {
+  const fresh = await readSnapshot();
+  if (JSON.stringify(fresh) !== JSON.stringify(preview.snapshot)) {
+    return STALE_PREVIEW_MESSAGE;
+  }
+  return runCascadeThenRefresh(preview.plan, refresh, executor);
 }
 
 async function runStep(step: CascadeStep, executor: CascadeExecutor): Promise<void> {

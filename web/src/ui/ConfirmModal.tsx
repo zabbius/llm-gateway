@@ -14,7 +14,9 @@ export type ConfirmDialog = {
   confirmLabel?: string;
   /** The cancel button's label; defaults to "Cancel". */
   cancelLabel?: string;
-  /** Destructive action — the confirm button renders variant="danger". */
+  /** Destructive action — the confirm button renders variant="danger", and
+   * the focus rests on Cancel, so Enter is not one keypress from the
+   * confirmed action. */
   destructive?: boolean;
   /**
    * Disables the confirm button while keeping the dialog readable — a
@@ -31,7 +33,9 @@ export type ConfirmDialog = {
  * styled. Esc, the backdrop and the header close button all cancel
  * (react-bootstrap routes them to `onHide`), so the only way through is the
  * action button; a destructive action's confirm button carries variant
- * "danger" for the visual weight the native dialog could never convey.
+ * "danger" for the visual weight the native dialog could never convey, and
+ * the focus rests on Cancel — Enter must not sit one keypress from a
+ * confirmed destructive chain.
  */
 export function ConfirmModal({
   dialog,
@@ -47,12 +51,16 @@ export function ConfirmModal({
       </Modal.Header>
       <Modal.Body>{dialog?.body}</Modal.Body>
       <Modal.Footer>
-        <Button variant="outline-secondary" onClick={onDismiss}>
+        <Button
+          variant="outline-secondary"
+          onClick={onDismiss}
+          autoFocus={dialog?.destructive === true}
+        >
           {dialog?.cancelLabel ?? "Cancel"}
         </Button>
         <Button
           variant={dialog?.destructive === true ? "danger" : "primary"}
-          autoFocus
+          autoFocus={dialog?.destructive !== true}
           disabled={dialog?.confirmDisabled === true}
           onClick={() => dialog?.onConfirm()}
         >

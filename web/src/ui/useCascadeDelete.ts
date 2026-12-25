@@ -1,13 +1,19 @@
 /**
  * The cascade-delete flow shared by the Models and Upstreams sections
- * (specs/decisions/024-spa-cascade-delete.md): reads a fresh snapshot, exposes
- * the pending plan for the section's ConfirmModal, runs it on confirm and
- * reports the outcome.
+ * (specs/decisions/024-spa-cascade-delete.md D2): reads a fresh
+ * snapshot, exposes the pending plan for the section's ConfirmModal, and on
+ * confirm re-checks the snapshot before running — the previewed plan only
+ * ever runs over the configuration it previewed.
  */
 import { useCallback, useRef, useState } from "react";
 import { fetchClients, fetchModels, fetchUpstreams } from "../api.ts";
-import { planCascade, type CascadePlan, type CascadeTarget } from "../cascade.ts";
-import { runCascadeThenRefresh } from "../cascade-runner.ts";
+import {
+  planCascade,
+  type CascadePlan,
+  type CascadeSnapshot,
+  type CascadeTarget,
+} from "../cascade.ts";
+import { confirmCascadePlan } from "../cascade-runner.ts";
 
 /** The section-owned state the cascade flow rides on. */
 export interface CascadeDeleteDeps {
@@ -23,9 +29,13 @@ export interface CascadeDeleteDeps {
   readonly setBusy: (busy: boolean) => void;
 }
 
-/** The plan awaiting the operator's confirmation, with the target it was built for. */
+/** The plan awaiting the operator's confirmation: the target it was built
+ * for, the plan, and the snapshot both were computed over — the confirm
+ * re-reads and refuses to run when the live configuration has moved on
+ * (ADR-024 D2). */
 export interface CascadePending {
   readonly target: CascadeTarget;
+  readonly snapshot: CascadeSnapshot;
   readonly plan: CascadePlan;
 }
 
@@ -37,6 +47,21 @@ export interface CascadeDelete {
   /** Run the pending plan; wire to the ConfirmDialog's onConfirm. */
   readonly confirm: () => void;
   readonly dismiss: () => void;
+}
+
+/** The fresh three-collection snapshot — the planner's input and the
+ * confirm's comparison basis (ADR-024 D2). */
+async function readSnapshot(): Promise<CascadeSnapshot> {
+  const [upstreamList, modelList, clientList] = await Promise.all([
+    fetchUpstreams(),
+    fetchModels(),
+    fetchClients(),
+  ]);
+  return {
+    upstreams: upstreamList.upstreams,
+    models: modelList.models,
+    clients: clientList.clients,
+  };
 }
 
 export function useCascadeDelete({ refresh, setError, setBusy }: CascadeDeleteDeps): CascadeDelete {
@@ -51,18 +76,9 @@ export function useCascadeDelete({ refresh, setError, setBusy }: CascadeDeleteDe
       setBusy(true);
       setError(null);
       void (async (): Promise<void> => {
-        let plan: CascadePlan;
+        let snapshot: CascadeSnapshot;
         try {
-          const [upstreamList, modelList, clientList] = await Promise.all([
-            fetchUpstreams(),
-            fetchModels(),
-            fetchClients(),
-          ]);
-          plan = planCascade(target, {
-            upstreams: upstreamList.upstreams,
-            models: modelList.models,
-            clients: clientList.clients,
-          });
+          snapshot = await readSnapshot();
         } catch (cause) {
           setError(cause instanceof Error ? cause.message : String(cause));
           return;
@@ -70,7 +86,7 @@ export function useCascadeDelete({ refresh, setError, setBusy }: CascadeDeleteDe
           preparingRef.current = false;
           setBusy(false);
         }
-        setPending({ target, plan });
+        setPending({ target, snapshot, plan: planCascade(target, snapshot) });
       })();
     },
     [pending, setError, setBusy],
@@ -81,13 +97,13 @@ export function useCascadeDelete({ refresh, setError, setBusy }: CascadeDeleteDe
     // start a second run (specs/domains/frontend.md).
     if (runningRef.current || pending === null) return;
     runningRef.current = true;
-    const { plan } = pending;
+    const { snapshot, plan } = pending;
     setPending(null);
     setBusy(true);
     setError(null);
     void (async (): Promise<void> => {
       try {
-        setError(await runCascadeThenRefresh(plan, refresh));
+        setError(await confirmCascadePlan({ snapshot, plan }, readSnapshot, refresh));
       } catch (cause) {
         setError(cause instanceof Error ? cause.message : String(cause));
       } finally {

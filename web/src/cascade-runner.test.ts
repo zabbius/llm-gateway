@@ -3,6 +3,7 @@ import { planCascade, type CascadePlan, type CascadeSnapshot } from "./cascade.t
 import {
   cascadeFailureMessage,
   combineFailureMessages,
+  confirmCascadePlan,
   runCascade,
   runCascadeThenRefresh,
   type CascadeExecutor,
@@ -84,7 +85,7 @@ function clientThenModelPlan(): CascadePlan {
 }
 
 describe("runCascade", () => {
-  test("a blocked plan sends nothing and reports the first blocker", async () => {
+  test("a blocked plan sends nothing and reports its blockers", async () => {
     const plan = planCascade(
       { kind: "model", alias: "m" },
       snapshot([upstream("up-a")], [model("m", ["up-a"])]),
@@ -97,6 +98,23 @@ describe("runCascade", () => {
     expect(result.failure?.step).toBeUndefined();
     expect(result.failure?.message).toContain(plan.blocked[0]);
     expect(result.failure?.message).toContain("nothing was applied");
+  });
+
+  test("a blocked plan reports every blocker, '; '-joined", async () => {
+    // The alias is the models block's last entry AND client "c1"'s last —
+    // two independent blockers.
+    const plan = planCascade(
+      { kind: "model", alias: "m" },
+      snapshot([upstream("up-a")], [model("m", ["up-a"])], [client("c1", ["m"])]),
+    );
+    expect(plan.blocked.length).toBeGreaterThan(1);
+    const { executor, calls } = recorder();
+    const result = await runCascade(plan, executor);
+    expect(calls).toEqual([]);
+    expect(result.applied).toEqual([]);
+    expect(result.failure?.message).toBe(
+      `Delete is blocked, nothing was applied: ${plan.blocked.join("; ")}`,
+    );
   });
 
   test("an upstream cascade that would empty the models block sends nothing", async () => {
@@ -136,6 +154,60 @@ describe("runCascade", () => {
     expect(result.applied).toEqual([plan.steps[0]]);
     expect(result.failure?.step).toEqual(plan.steps[1]);
     expect(result.failure?.message).toBe("409 resource_in_use");
+  });
+});
+
+describe("confirmCascadePlan", () => {
+  /** A previewed model cascade — alias "m" trimmed from client "c1", then
+   * deleted — with the snapshot it was computed over. */
+  function previewed(): { snapshot: CascadeSnapshot; plan: CascadePlan } {
+    const snap = snapshot(
+      [upstream("up-a")],
+      [model("m", ["up-a"]), model("n", ["up-a"])],
+      [client("c1", ["m", "n"])],
+    );
+    return { snapshot: snap, plan: planCascade({ kind: "model", alias: "m" }, snap) };
+  }
+
+  test("an unchanged snapshot runs the previewed plan and re-reads", async () => {
+    const { snapshot, plan } = previewed();
+    const { executor, calls } = recorder();
+    let refreshed = false;
+    const refresh = async (): Promise<string | null> => {
+      refreshed = true;
+      return null;
+    };
+    // The confirm's re-read parses fresh JSON — a value-equal copy, not the
+    // object the preview held.
+    const read = async (): Promise<CascadeSnapshot> => JSON.parse(JSON.stringify(snapshot));
+    expect(await confirmCascadePlan({ snapshot, plan }, read, refresh, executor)).toBeNull();
+    expect(calls).toEqual([
+      { method: "updateClient", key: "c1" },
+      { method: "deleteModel", key: "m" },
+    ]);
+    expect(refreshed).toBe(true);
+  });
+
+  test("a diverging snapshot refuses before the first call and before the re-read", async () => {
+    const { snapshot: shown, plan } = previewed();
+    const { executor, calls } = recorder();
+    let refreshed = false;
+    const refresh = async (): Promise<string | null> => {
+      refreshed = true;
+      return null;
+    };
+    // A concurrent edit since the preview: alias "o" appeared.
+    const read = async (): Promise<CascadeSnapshot> =>
+      snapshot(
+        [upstream("up-a")],
+        [model("m", ["up-a"]), model("n", ["up-a"]), model("o", ["up-a"])],
+        [client("c1", ["m", "n"])],
+      );
+    const message = await confirmCascadePlan({ snapshot: shown, plan }, read, refresh, executor);
+    expect(message).toContain("stale");
+    expect(message).toContain("nothing was applied");
+    expect(calls).toEqual([]);
+    expect(refreshed).toBe(false);
   });
 });
 

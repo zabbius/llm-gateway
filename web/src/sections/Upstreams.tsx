@@ -670,7 +670,7 @@ export function UpstreamsSection(): ReactNode {
             size="sm"
             className="d-inline-flex align-items-center gap-1"
             onClick={openCreate}
-            disabled={editor !== null}
+            disabled={editor !== null || busy}
           >
             <Plus aria-hidden="true" size={14} />
             Add upstream
