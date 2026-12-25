@@ -25,8 +25,12 @@ export function CascadeSummary({ plan }: { plan: CascadePlan }): ReactNode {
       ) : null}
       {plan.summary.length > 0 ? (
         <>
+          {/* A blocked plan keeps its steps visible (D4) — the lead-in only
+           * stops claiming that confirming will perform them. */}
           <p className="mb-2">
-            Confirming removes or rewrites the following, in this order:
+            {plan.blocked.length > 0
+              ? "If the blockers were resolved, confirming would remove or rewrite the following, in this order:"
+              : "Confirming removes or rewrites the following, in this order:"}
           </p>
           <ol className="mb-0">
             {plan.summary.map((line, index) => (

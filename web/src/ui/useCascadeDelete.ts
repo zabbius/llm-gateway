@@ -7,12 +7,17 @@
 import { useCallback, useRef, useState } from "react";
 import { fetchClients, fetchModels, fetchUpstreams } from "../api.ts";
 import { planCascade, type CascadePlan, type CascadeTarget } from "../cascade.ts";
-import { cascadeFailureMessage, runCascade } from "../cascade-runner.ts";
+import { cascadeFailureMessage, combineFailureMessages, runCascade } from "../cascade-runner.ts";
 
 /** The section-owned state the cascade flow rides on. */
 export interface CascadeDeleteDeps {
-  /** Re-reads the section's data after a run (it clears the section's alert). */
-  readonly refresh: () => Promise<void>;
+  /**
+   * Re-reads the section's data after a run (it clears the section's alert).
+   * Returns the failure it reported — null when the re-read succeeded — so the
+   * confirm flow can combine it with the cascade outcome instead of clobbering
+   * it.
+   */
+  readonly refresh: () => Promise<string | null>;
   readonly setError: (message: string | null) => void;
   /** Raised while the snapshot is read and while the steps run. */
   readonly setBusy: (busy: boolean) => void;
@@ -79,10 +84,10 @@ export function useCascadeDelete({ refresh, setError, setBusy }: CascadeDeleteDe
     void (async (): Promise<void> => {
       try {
         const result = await runCascade(plan);
-        // refresh clears the alert first, so the failure message lands after it.
-        await refresh();
-        const message = cascadeFailureMessage(plan, result);
-        if (message !== null) setError(message);
+        // refresh clears the alert first, so the combined outcome lands after
+        // it — and a failed re-read is never overwritten by the cascade text.
+        const refreshFailure = await refresh();
+        setError(combineFailureMessages(refreshFailure, cascadeFailureMessage(plan, result)));
       } catch (cause) {
         setError(cause instanceof Error ? cause.message : String(cause));
       } finally {

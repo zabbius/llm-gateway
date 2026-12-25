@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { planCascade, type CascadePlan, type CascadeSnapshot } from "./cascade.ts";
 import {
   cascadeFailureMessage,
+  combineFailureMessages,
   runCascade,
   type CascadeExecutor,
 } from "./cascade-runner.ts";
@@ -82,7 +83,7 @@ function clientThenModelPlan(): CascadePlan {
 }
 
 describe("runCascade", () => {
-  test("a blocked plan sends nothing", async () => {
+  test("a blocked plan sends nothing and reports the first blocker", async () => {
     const plan = planCascade(
       { kind: "model", alias: "m" },
       snapshot([upstream("up-a")], [model("m", ["up-a"])]),
@@ -92,7 +93,9 @@ describe("runCascade", () => {
     const result = await runCascade(plan, executor);
     expect(calls).toEqual([]);
     expect(result.applied).toEqual([]);
-    expect(result.failure).toBeUndefined();
+    expect(result.failure?.step).toBeUndefined();
+    expect(result.failure?.message).toContain(plan.blocked[0]);
+    expect(result.failure?.message).toContain("nothing was applied");
   });
 
   test("an upstream cascade that would empty the models block sends nothing", async () => {
@@ -108,7 +111,8 @@ describe("runCascade", () => {
     const result = await runCascade(plan, executor);
     expect(calls).toEqual([]);
     expect(result.applied).toEqual([]);
-    expect(result.failure).toBeUndefined();
+    expect(result.failure?.step).toBeUndefined();
+    expect(result.failure?.message).toContain("models block");
   });
 
   test("a clean plan runs every step in order and reports them applied", async () => {
@@ -153,5 +157,40 @@ describe("cascadeFailureMessage", () => {
     expect(cascadeFailureMessage(plan, result)).toBe(
       "Applied 1 of 2 steps, then failed: 409 resource_in_use",
     );
+  });
+
+  test("a blocked plan surfaces its blocker as the bare message", async () => {
+    const plan = planCascade(
+      { kind: "model", alias: "m" },
+      snapshot([upstream("up-a")], [model("m", ["up-a"])]),
+    );
+    const result = await runCascade(plan, recorder().executor);
+    expect(result.failure).toBeDefined();
+    expect(cascadeFailureMessage(plan, result)).toBe(result.failure?.message ?? null);
+  });
+});
+
+describe("combineFailureMessages", () => {
+  test("null when neither the re-read nor the cascade failed", () => {
+    expect(combineFailureMessages(null, null)).toBeNull();
+  });
+
+  test("the refresh failure alone when the cascade succeeded", () => {
+    expect(combineFailureMessages("GET /api/models failed", null)).toBe("GET /api/models failed");
+  });
+
+  test("the cascade message alone when the re-read succeeded", () => {
+    expect(combineFailureMessages(null, "Applied 1 of 3 steps, then failed: 4xx")).toBe(
+      "Applied 1 of 3 steps, then failed: 4xx",
+    );
+  });
+
+  test("both facts survive when both failed", () => {
+    const combined = combineFailureMessages(
+      "GET /api/models failed",
+      "Applied 1 of 3 steps, then failed: 4xx",
+    );
+    expect(combined).toContain("GET /api/models failed");
+    expect(combined).toContain("Applied 1 of 3 steps, then failed: 4xx");
   });
 });

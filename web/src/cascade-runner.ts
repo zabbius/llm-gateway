@@ -27,8 +27,12 @@ const API_EXECUTOR: CascadeExecutor = { updateClient, updateModel, deleteModel, 
 export interface CascadeRunResult {
   /** The steps that applied, in cascade order. */
   readonly applied: readonly CascadeStep[];
-  /** Present when a step threw; the run stopped right before it. */
-  readonly failure?: { readonly step: CascadeStep; readonly message: string };
+  /**
+   * Present when the run stopped before completing: a step threw (`step`
+   * names it) or the plan was blocked before the first call (`step` absent —
+   * nothing was attempted).
+   */
+  readonly failure?: { readonly step?: CascadeStep; readonly message: string };
 }
 
 /** Run one plan. Never throws: every failure is returned in the result. */
@@ -36,8 +40,11 @@ export async function runCascade(
   plan: CascadePlan,
   executor: CascadeExecutor = API_EXECUTOR,
 ): Promise<CascadeRunResult> {
+  // A blocked plan sends nothing (ADR-024 D3), but the outcome still says why:
+  // the confirm button's disabled state is UI-only and must not be the only
+  // thing standing between a blocked plan and a silent no-op run (D5).
   if (plan.blocked.length > 0) {
-    return { applied: [] };
+    return { applied: [], failure: { message: blockedFailureMessage(plan) } };
   }
   const applied: CascadeStep[] = [];
   for (const step of plan.steps) {
@@ -64,6 +71,26 @@ export function cascadeFailureMessage(plan: CascadePlan, result: CascadeRunResul
     : `Applied ${result.applied.length} of ${total} steps, then failed: ${result.failure.message}`;
 }
 
+/** The failure text for a run stopped before anything applied because the
+ * plan was blocked — the first blocker, so a confirm that slips past the
+ * disabled button still reports instead of silently doing nothing
+ * (specs/decisions/024-spa-cascade-delete.md D4/D5). */
+function blockedFailureMessage(plan: CascadePlan): string {
+  return `Delete is blocked, nothing was applied: ${plan.blocked[0]}`;
+}
+
+/** The alert text after a confirm: the section re-read (`refresh`) and the
+ * cascade each fail independently, and the later message must not clobber the
+ * earlier one — the operator needs both facts on one line. */
+export function combineFailureMessages(
+  refreshFailure: string | null,
+  cascadeFailure: string | null,
+): string | null {
+  if (refreshFailure === null) return cascadeFailure;
+  if (cascadeFailure === null) return refreshFailure;
+  return `${refreshFailure} — the listing was not re-read after the cascade: ${cascadeFailure}`;
+}
+
 async function runStep(step: CascadeStep, executor: CascadeExecutor): Promise<void> {
   switch (step.kind) {
     case "update-client":
@@ -78,5 +105,12 @@ async function runStep(step: CascadeStep, executor: CascadeExecutor): Promise<vo
     case "delete-upstream":
       await executor.deleteUpstream(step.id);
       return;
+    default: {
+      // Exhaustiveness guard: a new CascadeStep variant must map to its
+      // management call here — a silent fall-through would apply nothing
+      // while the caller still counts the step as applied.
+      const unhandled: never = step;
+      throw new Error(`unhandled cascade step kind: ${JSON.stringify(unhandled)}`);
+    }
   }
 }

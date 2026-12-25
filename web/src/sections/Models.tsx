@@ -435,7 +435,7 @@ export function ModelsSection(): ReactNode {
     catalogsRef.current = catalogs;
   }, [catalogs]);
 
-  const refresh = useCallback(async (): Promise<void> => {
+  const refresh = useCallback(async (): Promise<string | null> => {
     setLoading(true);
     setError(null);
     try {
@@ -444,10 +444,15 @@ export function ModelsSection(): ReactNode {
       setModels(aliasList.models);
       setUpstreams(upstreamList.upstreams);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      // The message doubles as the return value so the cascade flow can keep
+      // it visible alongside its own outcome (useCascadeDelete's contract).
+      const message = cause instanceof Error ? cause.message : String(cause);
+      setError(message);
+      return message;
     } finally {
       setLoading(false);
     }
+    return null;
   }, []);
 
   useEffect(() => {
