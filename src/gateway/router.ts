@@ -20,7 +20,11 @@
  * (specs/architecture/layers.md invariant 4); the registry type is imported
  * type-only.
  */
-import type { ModelConfig, ModelRouteConfig } from "../config/schema.ts";
+import type {
+  ModelConfig,
+  ModelRetryConfig,
+  ModelRouteConfig,
+} from "../config/schema.ts";
 import type { UpstreamRegistry } from "../upstreams/registry.ts";
 import {
   createRouteBalancer,
@@ -82,6 +86,17 @@ export interface RoutingTable {
    */
   routes(alias: string): readonly ModelRouteConfig[] | null;
   /**
+   * The alias's routing-retry policy (ADR-021): the entry's `retry` block —
+   * `retries` repeat passes after the first, each preceded by `intervalMs` —
+   * when the alias is configured and the block is set; null for an
+   * unconfigured alias and for a configured entry without the block. A pure
+   * config lookup like `routes` — no balancer state, no upstream contact.
+   * Through the rebuildable holder it reads the current build at call time,
+   * so a runtime models mutation (ADR-013) changes the answer for the next
+   * request without a restart.
+   */
+  retryPolicy(alias: string): ModelRetryConfig | null;
+  /**
    * Balance- and health-aware route selection (specs/domains/load-balancing.md):
    * with `affinityKey` (session affinity, ADR-009) the bound route wins when
    * eligible; with `affinityPrefixes` each derived-key composite is probed
@@ -140,6 +155,8 @@ export function createRoutingTable(
     aliases: () => models.filter((entry) => balancer.routesOf(entry.alias) !== null).map((entry) => entry.alias),
 
     routes: (alias: string) => balancer.routesOf(alias),
+
+    retryPolicy: (alias: string) => models.find((entry) => entry.alias === alias)?.retry ?? null,
 
     select: (alias: string, tried?: ReadonlySet<string>, affinityKey?: string, affinityPrefixes?: readonly string[]) =>
       balancer.select(alias, tried, affinityKey, affinityPrefixes),
@@ -206,6 +223,7 @@ export function createRebuildableRoutingTable(
     table: {
       aliases: () => current.aliases(),
       routes: (alias: string) => current.routes(alias),
+      retryPolicy: (alias: string) => current.retryPolicy(alias),
       select: (alias: string, tried?: ReadonlySet<string>, affinityKey?: string, affinityPrefixes?: readonly string[]) =>
         current.select(alias, tried, affinityKey, affinityPrefixes),
       report: (

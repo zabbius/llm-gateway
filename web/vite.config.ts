@@ -8,7 +8,7 @@ import { defineConfig } from "vite";
  * (src/httpapi/app.ts: the /ui prefix is a namespace, not a directory level),
  * and the vite dev server hosts the app under /ui/ the same way.
  *
- * The per-type UI descriptors (ADR-021) live outside `web/` — the type
+ * The per-type UI descriptors (ADR-018) live outside `web/` — the type
  * folders `upstreams/<type>/ui.ts` at the repository root — so the dev
  * server's filesystem allowance must cover the repo root or the imports
  * refuse to serve; `vite build` needs no allowance (it inlines the imports).

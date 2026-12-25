@@ -90,6 +90,7 @@ import { upstreamManagementHandlers } from "./handlers/upstreams.ts";
 import { modelAliasManagementHandlers } from "./handlers/model-aliases.ts";
 import { clientManagementHandlers } from "./handlers/clients.ts";
 import {
+  type SleepFn,
   handleChatCompletions,
   handleCompletions,
   handleModelScopedJsonMethod,
@@ -172,6 +173,13 @@ export interface UiServingOptions {
    * probe budget (10 s). Injectable so tests can shrink the budget.
    */
   probeBudgetMs?: number;
+  /**
+   * The pause injection between repeat routing passes (ADR-021): the
+   * dispatch handlers default to the `setTimeout` sleep; tests substitute
+   * a recording fake so the fixed `intervalMs` pause is asserted rather
+   * than awaited. Carries no secrets — a plain millisecond pause function.
+   */
+  sleep?: SleepFn;
 }
 
 /** Build the gateway app: routes mounted, middleware ordered, errors mapped.
@@ -378,11 +386,11 @@ export function createApp(
   // the auth gate's login cap does above).
   app.post(
     "/llm/v1/chat/completions",
-    handleChatCompletions(routing, logger, configuration.server.maxRequestBodyBytes),
+    handleChatCompletions(routing, logger, configuration.server.maxRequestBodyBytes, options.sleep),
   );
   app.post(
     "/llm/v1/completions",
-    handleCompletions(routing, logger, configuration.server.maxRequestBodyBytes),
+    handleCompletions(routing, logger, configuration.server.maxRequestBodyBytes, options.sleep),
   );
   // The canonical method table's other JSON surface (ADR-019): six more
   // POST methods through the same model-scoped dispatch — alias resolution,
@@ -392,27 +400,27 @@ export function createApp(
   // routing.md endpoint map).
   app.post(
     "/llm/v1/embeddings",
-    handleModelScopedJsonMethod("embeddings", routing, logger, configuration.server.maxRequestBodyBytes),
+    handleModelScopedJsonMethod("embeddings", routing, logger, configuration.server.maxRequestBodyBytes, options.sleep),
   );
   app.post(
     "/llm/v1/moderations",
-    handleModelScopedJsonMethod("moderations", routing, logger, configuration.server.maxRequestBodyBytes),
+    handleModelScopedJsonMethod("moderations", routing, logger, configuration.server.maxRequestBodyBytes, options.sleep),
   );
   app.post(
     "/llm/v1/images/generations",
-    handleModelScopedJsonMethod("images/generations", routing, logger, configuration.server.maxRequestBodyBytes),
+    handleModelScopedJsonMethod("images/generations", routing, logger, configuration.server.maxRequestBodyBytes, options.sleep),
   );
   app.post(
     "/llm/v1/audio/speech",
-    handleModelScopedJsonMethod("audio/speech", routing, logger, configuration.server.maxRequestBodyBytes),
+    handleModelScopedJsonMethod("audio/speech", routing, logger, configuration.server.maxRequestBodyBytes, options.sleep),
   );
   app.post(
     "/llm/v1/responses",
-    handleModelScopedJsonMethod("responses", routing, logger, configuration.server.maxRequestBodyBytes),
+    handleModelScopedJsonMethod("responses", routing, logger, configuration.server.maxRequestBodyBytes, options.sleep),
   );
   app.post(
     "/llm/v1/reasoning",
-    handleModelScopedJsonMethod("reasoning", routing, logger, configuration.server.maxRequestBodyBytes),
+    handleModelScopedJsonMethod("reasoning", routing, logger, configuration.server.maxRequestBodyBytes, options.sleep),
   );
   // The canonical method table's multipart surface (ADR-019 D6): four more
   // POST methods through the same shared dispatch — the body is a
@@ -423,19 +431,19 @@ export function createApp(
   // the table's shared path, exactly as for the JSON methods.
   app.post(
     "/llm/v1/images/edits",
-    handleModelScopedMultipartMethod("images/edits", routing, logger, configuration.server.maxRequestBodyBytes),
+    handleModelScopedMultipartMethod("images/edits", routing, logger, configuration.server.maxRequestBodyBytes, options.sleep),
   );
   app.post(
     "/llm/v1/images/variations",
-    handleModelScopedMultipartMethod("images/variations", routing, logger, configuration.server.maxRequestBodyBytes),
+    handleModelScopedMultipartMethod("images/variations", routing, logger, configuration.server.maxRequestBodyBytes, options.sleep),
   );
   app.post(
     "/llm/v1/audio/transcriptions",
-    handleModelScopedMultipartMethod("audio/transcriptions", routing, logger, configuration.server.maxRequestBodyBytes),
+    handleModelScopedMultipartMethod("audio/transcriptions", routing, logger, configuration.server.maxRequestBodyBytes, options.sleep),
   );
   app.post(
     "/llm/v1/audio/translations",
-    handleModelScopedMultipartMethod("audio/translations", routing, logger, configuration.server.maxRequestBodyBytes),
+    handleModelScopedMultipartMethod("audio/translations", routing, logger, configuration.server.maxRequestBodyBytes, options.sleep),
   );
 
   // [4b] Management surface (ADR-005, specs/contracts/gateway-management.md)

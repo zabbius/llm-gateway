@@ -21,6 +21,9 @@ import { type MultipartPart, findPart, multipartBoundary, parseMultipartBody, pa
 import { writeOpenApiArtifact } from "./generate-openapi.ts";
 import { redactedConfigView as redactedViewWithModules } from "../config/redact.ts";
 import { openaiCompatibleModule } from "../../upstreams/openai-compatible/index.ts";
+import { Hono } from "hono";
+import { type GatewayEnv, createRebuildableRoutingTable } from "../gateway/router.ts";
+import { handleChatCompletions } from "./handlers/completions.ts";
 
 /** The descriptor bundle threaded through every view the tests build (ADR-018). */
 const MODULES = [openaiCompatibleModule];
@@ -2307,5 +2310,256 @@ describe("cross-cutting middleware", () => {
       expect(body.error.type).toBe("invalid_request_error");
       expect(body.error.code).toBeUndefined();
     }
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* routing-pass retry (ADR-021)                                        */
+/* ------------------------------------------------------------------ */
+
+describe("routing-pass retry (ADR-021)", () => {
+  /** A fake pause: records every interval instead of awaiting it. */
+  function recordingSleep(): { sleep: (ms: number) => Promise<void>; pauses: number[] } {
+    const pauses: number[] = [];
+    return {
+      pauses,
+      sleep: async (ms: number) => {
+        pauses.push(ms);
+      },
+    };
+  }
+
+  test("a relayed 500 exhausts the first pass; the repeat pass succeeds — the client sees only the 200", async () => {
+    const { logger, lines } = fakeLogger();
+    const { sleep, pauses } = recordingSleep();
+    let calls = 0;
+    const respond: Responder = () => {
+      calls += 1;
+      return calls === 1
+        ? jsonResponse({ error: { message: "transient" } }, 500)
+        : jsonResponse({ object: "chat.completion", answer: 42 });
+    };
+    const { app, upstreams } = await gateway([{ id: "solo", respond }], logger, { sleep }, [
+      aliasTo("smart", "solo", "gpt-x", { retry: { retries: 3, intervalMs: 25 } }),
+    ]);
+
+    const response = await app.request("/llm/v1/chat/completions", completionRequest("smart"));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ object: "chat.completion", answer: 42 }); // no error signs
+    // pass 1 contacted the upstream once (failover exhausted), the repeat pass once more
+    expect(upstreams.get("solo")?.received).toHaveLength(2);
+    // exactly one pause, exactly the configured interval
+    expect(pauses).toEqual([25]);
+    // the failed pass logged warn with log-safe fields only (alias + status)
+    const warnLine = lines.find((line) => line.msg === "routing pass failed — repeat pass scheduled");
+    expect(warnLine?.level).toBe("warn");
+    expect(warnLine?.obj).toMatchObject({ alias: "smart", status: 500 });
+    // the repeat pass announced at info with the pass counters and the interval
+    const startLine = lines.find((line) => line.msg === "retry routing pass starting");
+    expect(startLine?.level).toBe("info");
+    expect(startLine?.obj).toMatchObject({ alias: "smart", pass: 2, maxPasses: 4, intervalMs: 25 });
+  });
+
+  test("every pass fails — the last upstream failure is relayed byte-for-byte after retries + 1 passes", async () => {
+    const { logger, lines } = fakeLogger();
+    const { sleep, pauses } = recordingSleep();
+    const upstreamBody = JSON.stringify({ error: { message: "no capacity" } });
+    const respond: Responder = () => jsonResponse({ error: { message: "no capacity" } }, 503);
+    const { app, upstreams } = await gateway([{ id: "solo", respond }], logger, { sleep }, [
+      aliasTo("smart", "solo", "gpt-x", { retry: { retries: 2, intervalMs: 7 } }),
+    ]);
+
+    const response = await app.request("/llm/v1/chat/completions", completionRequest("smart"));
+    expect(response.status).toBe(503); // the upstream's own 503
+    expect(await response.text()).toBe(upstreamBody); // byte-for-byte, NOT the gateway envelope
+    expect(upstreams.get("solo")?.received).toHaveLength(3); // retries + 1 full passes
+    expect(pauses).toEqual([7, 7]); // one pause before each repeat pass
+    // a contacted exhaustion keeps its attribution — the final pass's last upstream
+    const handled = lines.find((line) => line.msg === "request handled");
+    expect(handled?.obj).toMatchObject({ path: "/llm/v1/chat/completions", status: 503, upstreamId: "solo" });
+  });
+
+  test("a relayed 429 triggers the repeat pass — the client sees the successful answer", async () => {
+    const { logger } = fakeLogger();
+    const { sleep, pauses } = recordingSleep();
+    let calls = 0;
+    const respond: Responder = () => {
+      calls += 1;
+      return calls === 1
+        ? jsonResponse({ error: { message: "quota" } }, 429, { "retry-after": "1" })
+        : jsonResponse({ object: "chat.completion" });
+    };
+    const { app, upstreams } = await gateway([{ id: "solo", respond }], logger, { sleep }, [
+      aliasTo("smart", "solo", "gpt-x", { retry: { retries: 2, intervalMs: 0 } }),
+    ]);
+
+    const response = await app.request("/llm/v1/chat/completions", completionRequest("smart"));
+    expect(response.status).toBe(200);
+    expect(upstreams.get("solo")?.received).toHaveLength(2);
+    expect(pauses).toEqual([]); // intervalMs 0 → the repeat pass starts immediately
+  });
+
+  test("a relayed 4xx is final — answered in a single pass even with a retry policy", async () => {
+    const { logger, lines } = fakeLogger();
+    const { sleep, pauses } = recordingSleep();
+    const respond: Responder = () => jsonResponse({ error: { message: "the client's own fault" } }, 400);
+    const { app, upstreams } = await gateway([{ id: "solo", respond }], logger, { sleep }, [
+      aliasTo("smart", "solo", "gpt-x", { retry: { retries: 3, intervalMs: 9 } }),
+    ]);
+
+    const response = await app.request("/llm/v1/chat/completions", completionRequest("smart"));
+    expect(response.status).toBe(400);
+    const body = (await response.json()) as { error: { message: string } };
+    expect(body.error.message).toBe("the client's own fault");
+    expect(upstreams.get("solo")?.received).toHaveLength(1); // one pass, answered immediately
+    expect(pauses).toEqual([]);
+    expect(lines.some((line) => line.msg === "retry routing pass starting")).toBe(false);
+  });
+
+  test("the 503 all-open answer is retried; while the route stays open the final pass still 503s", async () => {
+    // ROUTE_FAILURE_THRESHOLD = 3 (src/gateway/balancer.ts): passes 1–3 contact
+    // the upstream and each 500 poisons the route, the third opens it — the
+    // same arithmetic as the failover tests above; passes 4–6 answer the
+    // all-open 503 without any upstream contact, and the accumulated 503 is
+    // the client's final answer.
+    const { logger, lines } = fakeLogger();
+    const { sleep, pauses } = recordingSleep();
+    const respond: Responder = () => jsonResponse({ error: { message: "solo is down" } }, 500);
+    const { app, upstreams } = await gateway([{ id: "solo", respond }], logger, { sleep }, [
+      aliasTo("smart", "solo", "gpt-x", { retry: { retries: 5, intervalMs: 1 } }),
+    ]);
+
+    const response = await app.request("/llm/v1/chat/completions", completionRequest("smart"));
+    expect(response.status).toBe(503);
+    const body = (await response.json()) as { error: { code?: string } };
+    expect(body.error.code).toBe("upstream_unavailable"); // the gateway envelope, not the relayed 500
+    expect(upstreams.get("solo")?.received).toHaveLength(3); // only the pre-open passes contacted
+    expect(pauses).toEqual([1, 1, 1, 1, 1]); // retries + 1 passes → five pauses
+    // The answering pass contacted no upstream: the access line names none,
+    // even though the pre-open passes resolved one (cleared at the 503).
+    const handled = lines.find((line) => line.msg === "request handled");
+    expect(handled?.obj).toMatchObject({ path: "/llm/v1/chat/completions", status: 503 });
+    expect((handled?.obj as { upstreamId?: string })?.upstreamId).toBeUndefined();
+  });
+
+  test("a client gone between passes ends the schedule — no pause, no repeat pass", async () => {
+    const { logger, lines } = fakeLogger();
+    const { sleep, pauses } = recordingSleep();
+    const upstreamBody = JSON.stringify({ error: { message: "solo is down" } });
+    const controller = new AbortController();
+    // The client hangs up while pass 1 is still in flight: the abort lands
+    // before the schedule's pause decision.
+    const respond: Responder = () => {
+      controller.abort();
+      return jsonResponse({ error: { message: "solo is down" } }, 500);
+    };
+    const { app, upstreams } = await gateway([{ id: "solo", respond }], logger, { sleep }, [
+      aliasTo("smart", "solo", "gpt-x", { retry: { retries: 3, intervalMs: 25 } }),
+    ]);
+
+    const response = await app.request("/llm/v1/chat/completions", {
+      ...completionRequest("smart"),
+      signal: controller.signal,
+    });
+    expect(response.status).toBe(500);
+    expect(await response.text()).toBe(upstreamBody); // the accumulated error, relayed unchanged
+    expect(upstreams.get("solo")?.received).toHaveLength(1); // exactly one pass contacted
+    expect(pauses).toEqual([]); // no pause ran after the disconnect
+    expect(lines.some((line) => line.msg === "retry routing pass starting")).toBe(false);
+    const ended = lines.find((line) => line.msg.startsWith("client disconnected"));
+    expect(ended?.level).toBe("info");
+    expect(ended?.obj).toMatchObject({ alias: "smart", pass: 1, maxPasses: 4 });
+  });
+
+  test("a client aborting during the pause ends the schedule — the pending repeat pass never runs", async () => {
+    const { logger, lines } = fakeLogger();
+    const upstreamBody = JSON.stringify({ error: { message: "solo is down" } });
+    const controller = new AbortController();
+    const pauses: number[] = [];
+    // This pause ends only when the client aborts — the abort lands while
+    // the schedule is holding the interval between the passes.
+    const aborted = new Promise<void>((resolve) =>
+      controller.signal.addEventListener("abort", () => resolve(), { once: true }),
+    );
+    const sleep = async (ms: number) => {
+      pauses.push(ms);
+      await aborted;
+    };
+    const respond: Responder = () => {
+      // The abort is queued as a macrotask: pass 1's synchronous wrap-up and
+      // the schedule decision run first, the disconnect lands mid-pause.
+      setTimeout(() => controller.abort(), 0);
+      return jsonResponse({ error: { message: "solo is down" } }, 500);
+    };
+    const { app, upstreams } = await gateway([{ id: "solo", respond }], logger, { sleep }, [
+      aliasTo("smart", "solo", "gpt-x", { retry: { retries: 3, intervalMs: 25 } }),
+    ]);
+
+    const response = await app.request("/llm/v1/chat/completions", {
+      ...completionRequest("smart"),
+      signal: controller.signal,
+    });
+    expect(response.status).toBe(500);
+    expect(await response.text()).toBe(upstreamBody); // relayed unchanged, body never cancelled
+    expect(upstreams.get("solo")?.received).toHaveLength(1); // the pending repeat pass never ran
+    expect(pauses).toEqual([25]); // the pause was held and cut short by the abort
+    expect(lines.some((line) => line.msg === "retry routing pass starting")).toBe(false);
+    expect(lines.some((line) => line.msg.startsWith("client disconnected"))).toBe(true);
+  });
+
+  test("a 200 stream is final — no repeat pass even when the stream truncates mid-flight", async () => {
+    const { logger } = fakeLogger();
+    const { sleep, pauses } = recordingSleep();
+    const encoder = new TextEncoder();
+    const streamer: Responder = () => {
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode("data: first\n\n"));
+          controller.close(); // stream starts, then dies without [DONE]
+        },
+      });
+      return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
+    };
+    const { app, upstreams } = await gateway([{ id: "solo", respond: streamer }], logger, { sleep }, [
+      aliasTo("smart", "solo", "gpt-x", { retry: { retries: 3, intervalMs: 5 } }),
+    ]);
+
+    const response = await app.request("/llm/v1/chat/completions", completionRequest("smart"));
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toContain("text/event-stream");
+    const text = await response.text();
+    expect(text).toContain("data: first");
+    expect(text).not.toContain("[DONE]");
+    expect(upstreams.get("solo")?.received).toHaveLength(1); // the 200 counted as the answer
+    expect(pauses).toEqual([]);
+  });
+
+  test("hot-apply: a rebuild's changed retry policy governs the very next request", async () => {
+    const { logger } = fakeLogger();
+    const { sleep, pauses } = recordingSleep();
+    const respond: Responder = () => jsonResponse({ error: { message: "solo is down" } }, 500);
+    const entries: UpstreamConfig[] = [
+      { type: "openai-compatible", id: "solo", baseUrl: "https://solo.example/v1", apiKey: "sk-test" },
+    ];
+    const solo = new FakeUpstream(entries[0] as UpstreamConfig, { respond });
+    const registry = await UpstreamRegistry.create(entries, { "openai-compatible": () => solo }, logger);
+    // The dispatch captures the rebuildable holder; a rebuild swaps the build
+    // the next request's policy read sees (ADR-013 hot-apply).
+    const holder = createRebuildableRoutingTable([aliasTo("smart", "solo", "gpt-x")], registry);
+    const bare = new Hono<GatewayEnv>();
+    bare.post("/llm/v1/chat/completions", handleChatCompletions(holder.table, logger, DEFAULT_MAX_REQUEST_BODY_BYTES, sleep));
+
+    // no policy yet: one pass, the relayed failure answers immediately
+    const first = await bare.request("/llm/v1/chat/completions", completionRequest("smart"));
+    expect(first.status).toBe(500);
+    expect(solo.received).toHaveLength(1);
+    expect(pauses).toEqual([]);
+
+    // the runtime mutation adds the retry block — visible to the next request
+    holder.rebuild([aliasTo("smart", "solo", "gpt-x", { retry: { retries: 2, intervalMs: 4 } })]);
+    const second = await bare.request("/llm/v1/chat/completions", completionRequest("smart"));
+    expect(second.status).toBe(500); // still failing, but only after every pass
+    expect(solo.received).toHaveLength(4); // 1 (first request) + retries + 1 passes
+    expect(pauses).toEqual([4, 4]);
   });
 });

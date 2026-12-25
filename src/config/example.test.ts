@@ -130,9 +130,9 @@ describe("config.example.json", () => {
     }
   });
 
-  test("every balance block carries exactly the strategy key, and both strategies appear", () => {
+  test("every balance block carries exactly the strategy key, and all strategies appear", () => {
     const { models } = readExample() as {
-      models: { routes: { weight?: number }[]; balance: Record<string, unknown> }[];
+      models: { routes: { weight?: number; priority?: number; errorCooldownSeconds?: number }[]; balance: Record<string, unknown> }[];
     };
     const strategies = new Set<string>();
     for (const entry of models) {
@@ -149,10 +149,17 @@ describe("config.example.json", () => {
         for (const route of entry.routes) {
           expect(route.weight).toBeUndefined();
         }
+      } else if (strategy === "priority") {
+        // the priority sample demonstrates the tier on every route — no weights
+        for (const route of entry.routes) {
+          expect(route.weight).toBeUndefined();
+          expect(typeof route.priority).toBe("number");
+        }
       }
     }
     expect(strategies.has("round-robin")).toBe(true);
     expect(strategies.has("weighted-round-robin")).toBe(true);
+    expect(strategies.has("priority")).toBe(true);
   });
 
   test("every limits block carries only known keys and at least one of them", () => {

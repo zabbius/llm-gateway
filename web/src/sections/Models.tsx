@@ -9,11 +9,12 @@
  * static backdrop and the disabled Esc keep a typed editing session —
  * closing is explicit via Cancel or the header close button): the alias is
  * immutable on edit —
- * the path parameter owns it; routes, balance strategy and limits are
+ * the path parameter owns it; routes, balance strategy, limits and retry are
  * replaced wholesale by an update. Client-side checks mirror the store's
  * entry grammar (the alias pattern, at least one route, non-empty
  * provider-native model, no duplicate upstream/model pair, the
- * strategy/weight consistency, the limits rules); the store stays
+ * strategy/weight consistency, the limits rules, the retry rules — a block
+ * without `retries` never validates); the store stays
  * authoritative — its value-free `400` problem lines surface as the
  * envelope's message in the alert, as do `404` (unknown alias) and the `409`
  * `resource_in_use` delete refusals naming the referencing clients. Deletion
@@ -48,7 +49,7 @@ import { EditorModal } from "../ui/EditorModal.tsx";
 
 /** The load-balancing strategies an entry's `balance` block may select
  * between — the config grammar's vocabulary (src/config/schema.ts). */
-const BALANCE_STRATEGIES = ["round-robin", "weighted-round-robin"] as const;
+const BALANCE_STRATEGIES = ["round-robin", "weighted-round-robin", "priority"] as const;
 type BalanceStrategy = (typeof BALANCE_STRATEGIES)[number];
 
 /**
@@ -59,26 +60,36 @@ type BalanceStrategy = (typeof BALANCE_STRATEGIES)[number];
  */
 const MODEL_ALIAS_PATTERN = /^[^\s/]+$/;
 
-/** One editable route row of the form; `weight` stays a raw input string. */
+/** One editable route row of the form; the optional numbers stay raw input strings. */
 interface RouteForm {
   upstream: string;
   model: string;
   weight: string;
+  priority: string;
+  errorCooldownSeconds: string;
 }
 
-/** The whole editor form; limits stay raw input strings (empty = absent). */
+/** The whole editor form; limits and retry stay raw input strings (empty = absent). */
 interface FormState {
   alias: string;
   routes: RouteForm[];
   strategy: BalanceStrategy;
   context: string;
   output: string;
+  retries: string;
+  retryIntervalMs: string;
 }
 
-const emptyRoute = (): RouteForm => ({ upstream: "", model: "", weight: "" });
+const emptyRoute = (): RouteForm => ({ upstream: "", model: "", weight: "", priority: "", errorCooldownSeconds: "" });
 
 /** One open editor: `null` = closed, `NEW_ALIAS` = create, otherwise the alias being edited. */
 const NEW_ALIAS = Symbol("new");
+
+/** The retry grammar's bounds (src/config/schema.ts — the store re-validates
+ * authoritatively): `retries` 1..MAX_MODEL_RETRIES repeat routing passes,
+ * `intervalMs` 0..MAX_RETRY_INTERVAL_MS the pause before each repeat. */
+const MAX_MODEL_RETRIES = 10;
+const MAX_RETRY_INTERVAL_MS = 60000;
 
 const EMPTY_FORM: FormState = {
   alias: "",
@@ -86,22 +97,29 @@ const EMPTY_FORM: FormState = {
   strategy: "round-robin",
   context: "",
   output: "",
+  retries: "",
+  retryIntervalMs: "",
 };
 
 /** Edit pre-fills everything; nothing here is secret (the block has no
  * credentials), so the entry's current values are the form's starting point. */
 function formFor(entry: ManagedModelAlias): FormState {
   const limits = entry.limits;
+  const retry = entry.retry;
   return {
     alias: entry.alias,
     routes: entry.routes.map((route) => ({
       upstream: route.upstream,
       model: route.model,
       weight: route.weight === null ? "" : String(route.weight),
+      priority: route.priority === null ? "" : String(route.priority),
+      errorCooldownSeconds: route.errorCooldownSeconds === null ? "" : String(route.errorCooldownSeconds),
     })),
     strategy: entry.balance.strategy,
     context: limits?.context == null ? "" : String(limits.context),
     output: limits?.output == null ? "" : String(limits.output),
+    retries: retry?.retries == null ? "" : String(retry.retries),
+    retryIntervalMs: retry?.intervalMs == null ? "" : String(retry.intervalMs),
   };
 }
 
@@ -111,6 +129,23 @@ function positiveIntegerOrEmpty(raw: string): number | null | undefined {
   if (trimmed === "") return null;
   const parsed = Number(trimmed);
   return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined;
+}
+
+/** A non-negative integer (0 allowed), or null when the raw string is empty (absent). */
+function nonNegativeIntegerOrEmpty(raw: string): number | null | undefined {
+  const trimmed = raw.trim();
+  if (trimmed === "") return null;
+  const parsed = Number(trimmed);
+  return Number.isInteger(parsed) && parsed >= 0 ? parsed : undefined;
+}
+
+/** An integer in `min`..`max`, or null when the raw string is empty
+ * (absent) — undefined marks a value the grammar refuses. */
+function boundedIntegerOrEmpty(raw: string, min: number, max: number): number | null | undefined {
+  const trimmed = raw.trim();
+  if (trimmed === "") return null;
+  const parsed = Number(trimmed);
+  return Number.isInteger(parsed) && parsed >= min && parsed <= max ? parsed : undefined;
 }
 
 /** One upstream's live-catalog fetch state; the state map never stores
@@ -241,14 +276,36 @@ function validateForm(form: FormState, aliases: readonly string[], editing: bool
     const pair = `${row.upstream}/${model}`;
     if (seen.has(pair)) return `duplicate route "${pair}" in the routes array.`;
     seen.add(pair);
+    const weight = positiveIntegerOrEmpty(row.weight);
+    const tier = nonNegativeIntegerOrEmpty(row.priority);
+    const cooldown = nonNegativeIntegerOrEmpty(row.errorCooldownSeconds);
     if (form.strategy === "weighted-round-robin") {
-      if (positiveIntegerOrEmpty(row.weight) === undefined || positiveIntegerOrEmpty(row.weight) === null) {
+      if (weight === undefined || weight === null) {
         return `${label}: weight must be a positive integer — the weighted strategy requires one on every route.`;
       }
+    }
+    if (form.strategy === "priority") {
+      // Only non-numeric text is a violation — the grammar requires the
+      // tier nowhere: an empty field is absent, the store's default tier 0.
+      if (tier === undefined) {
+        return `${label}: priority must be a non-negative integer (empty = tier 0).`;
+      }
+    }
+    if (cooldown === undefined) {
+      return `${label}: errorCooldownSeconds must be a non-negative integer (seconds; empty keeps the default threshold health).`;
     }
   }
   for (const [name, raw] of [["context", form.context], ["output", form.output]] as const) {
     if (positiveIntegerOrEmpty(raw) === undefined) return `limits.${name} must be a positive integer.`;
+  }
+  const retries = boundedIntegerOrEmpty(form.retries, 1, MAX_MODEL_RETRIES);
+  const retryIntervalMs = boundedIntegerOrEmpty(form.retryIntervalMs, 0, MAX_RETRY_INTERVAL_MS);
+  if (retries === undefined) return `retry.retries must be an integer in 1..${MAX_MODEL_RETRIES}.`;
+  if (retries === null && retryIntervalMs !== null) {
+    return "retry.intervalMs without retry.retries — a retry block states retries.";
+  }
+  if (retryIntervalMs === undefined) {
+    return `retry.intervalMs must be an integer in 0..${MAX_RETRY_INTERVAL_MS}.`;
   }
   return null;
 }
@@ -319,6 +376,10 @@ function AliasTable({
                   {" → "}
                   <code>{route.model}</code>
                   {route.weight !== null && <span className="text-body-secondary"> · w{route.weight}</span>}
+                  {route.priority !== null && <span className="text-body-secondary"> · p{route.priority}</span>}
+                  {route.errorCooldownSeconds !== null && (
+                    <span className="text-body-secondary"> · cd {route.errorCooldownSeconds}s</span>
+                  )}
                 </span>
               ))}
             </td>
@@ -458,26 +519,48 @@ export function ModelsSection(): ReactNode {
       setError(problem);
       return;
     }
-    const routes = form.routes.map((row) => ({
-      upstream: row.upstream,
-      model: row.model.trim(),
-      // The weight rides only with the weighted strategy (the grammar
-      // rejects weights under round-robin and requires them otherwise).
-      ...(form.strategy === "weighted-round-robin"
-        ? { weight: positiveIntegerOrEmpty(row.weight) as number }
-        : {}),
-    }));
+    const routes = form.routes.map((row) => {
+      // validateForm has passed — the parse results below are numbers, not
+      // the `undefined` non-numeric marker.
+      const tier = form.strategy === "priority" ? nonNegativeIntegerOrEmpty(row.priority) : null;
+      const cooldown = nonNegativeIntegerOrEmpty(row.errorCooldownSeconds);
+      return {
+        upstream: row.upstream,
+        model: row.model.trim(),
+        // The weight rides only with the weighted strategy (the grammar
+        // rejects weights under round-robin and requires them otherwise).
+        ...(form.strategy === "weighted-round-robin"
+          ? { weight: positiveIntegerOrEmpty(row.weight) as number }
+          : {}),
+        // The priority tier rides only with the priority strategy and only
+        // when set — an empty field is absent (the grammar requires the tier
+        // nowhere; the store reads the missing key as tier 0); the error
+        // cooldown is strategy-independent (empty = the default 0, no mark).
+        ...(tier !== null ? { priority: tier } : {}),
+        ...(cooldown === null ? {} : { errorCooldownSeconds: cooldown }),
+      };
+    });
     const limits: { context?: number; output?: number } = {};
     const context = positiveIntegerOrEmpty(form.context);
     const output = positiveIntegerOrEmpty(form.output);
     if (typeof context === "number") limits.context = context;
     if (typeof output === "number") limits.output = output;
+    // The retry block rides only with a stated `retries` (the grammar
+    // refuses a block without it); `intervalMs` joins when filled. Both
+    // fields empty = no retry key — an update removes the block wholesale.
+    const retries = boundedIntegerOrEmpty(form.retries, 1, MAX_MODEL_RETRIES);
+    const retryIntervalMs = boundedIntegerOrEmpty(form.retryIntervalMs, 0, MAX_RETRY_INTERVAL_MS);
+    const retry: { retries: number; intervalMs?: number } | null =
+      typeof retries === "number"
+        ? { retries, ...(typeof retryIntervalMs === "number" ? { intervalMs: retryIntervalMs } : {}) }
+        : null;
     const body: ModelAliasWriteRequest = {
       routes,
       balance: { strategy: form.strategy },
       // A present limits block always carries at least one key (the grammar
       // refuses an empty one); absent block = no limits.
       ...(Object.keys(limits).length > 0 ? { limits } : {}),
+      ...(retry !== null ? { retry } : {}),
       // The path parameter owns the alias on update — it rides the body on
       // create only.
       ...(editing ? {} : { alias: form.alias.trim() }),
@@ -540,6 +623,7 @@ export function ModelsSection(): ReactNode {
 
   const editing = typeof editor === "string";
   const weighted = form.strategy === "weighted-round-robin";
+  const prioritized = form.strategy === "priority";
 
   return (
     <section aria-labelledby="models-heading">
@@ -641,7 +725,9 @@ export function ModelsSection(): ReactNode {
               <div className="form-text">
                 {weighted
                   ? "Weighted rotation — every route needs a positive integer weight."
-                  : "Routes rotate in config order; weights are not allowed."}
+                  : prioritized
+                    ? "Priority failover — the highest tier serves; lower tiers take over on failure (an empty tier = 0)."
+                    : "Routes rotate in config order; weights and priorities are not allowed."}
               </div>
             </Form.Group>
           </div>
@@ -654,7 +740,7 @@ export function ModelsSection(): ReactNode {
               return (
                 <div key={index}>
                   <div className="row g-2 align-items-end">
-                    <Form.Group className="col-md-4" controlId={`route-upstream-${index}`}>
+                    <Form.Group className="col-md-3" controlId={`route-upstream-${index}`}>
                       <Form.Label className="small text-body-secondary">upstream {index + 1}</Form.Label>
                       <Form.Select
                         value={route.upstream}
@@ -679,7 +765,7 @@ export function ModelsSection(): ReactNode {
                         ))}
                       </Form.Select>
                     </Form.Group>
-                    <Form.Group className="col-md-4" controlId={`route-model-${index}`}>
+                    <Form.Group className="col-md-3" controlId={`route-model-${index}`}>
                       <Form.Label className="small text-body-secondary">model</Form.Label>
                       <RouteModelSelect
                         domId={`route-model-${index}`}
@@ -713,6 +799,42 @@ export function ModelsSection(): ReactNode {
                         }
                         required={weighted}
                         placeholder="w"
+                      />
+                    </Form.Group>
+                    <Form.Group className={prioritized ? "col-md-2" : "col-md-2 d-none"} controlId={`route-priority-${index}`}>
+                      <Form.Label className="small text-body-secondary">priority</Form.Label>
+                      <Form.Control
+                        type="number"
+                        min={0}
+                        step={1}
+                        value={route.priority}
+                        onChange={(event) =>
+                          setForm({
+                            ...form,
+                            routes: form.routes.map((row, i) =>
+                              i === index ? { ...row, priority: event.target.value } : row,
+                            ),
+                          })
+                        }
+                        placeholder="tier"
+                      />
+                    </Form.Group>
+                    <Form.Group className="col-md-2" controlId={`route-cooldown-${index}`}>
+                      <Form.Label className="small text-body-secondary">cooldown (s)</Form.Label>
+                      <Form.Control
+                        type="number"
+                        min={0}
+                        step={1}
+                        value={route.errorCooldownSeconds}
+                        onChange={(event) =>
+                          setForm({
+                            ...form,
+                            routes: form.routes.map((row, i) =>
+                              i === index ? { ...row, errorCooldownSeconds: event.target.value } : row,
+                            ),
+                          })
+                        }
+                        placeholder="0"
                       />
                     </Form.Group>
                     <div className="col-md-2">
@@ -783,12 +905,40 @@ export function ModelsSection(): ReactNode {
               />
               <div className="form-text">Optional manual budgets; both empty = no limits block.</div>
             </Form.Group>
+            <Form.Group className="col-md-3" controlId="model-retry-retries">
+              <Form.Label>retry.retries</Form.Label>
+              <Form.Control
+                type="number"
+                min={1}
+                max={MAX_MODEL_RETRIES}
+                step={1}
+                value={form.retries}
+                onChange={(event) => setForm({ ...form, retries: event.target.value })}
+                placeholder="optional"
+              />
+            </Form.Group>
+            <Form.Group className="col-md-3" controlId="model-retry-intervalMs">
+              <Form.Label>retry.intervalMs</Form.Label>
+              <Form.Control
+                type="number"
+                min={0}
+                max={MAX_RETRY_INTERVAL_MS}
+                step={1}
+                value={form.retryIntervalMs}
+                onChange={(event) => setForm({ ...form, retryIntervalMs: event.target.value })}
+                placeholder="optional"
+              />
+              <div className="form-text">
+                Optional retry policy (repeat routing passes and the pause
+                before each); both empty = no retry block.
+              </div>
+            </Form.Group>
           </div>
 
           <p className="form-text mb-0">
             Saving validates and persists to config.json, then hot-applies —
-            update replaces routes, balance and limits wholesale; the alias
-            itself is immutable.
+            update replaces routes, balance, limits and retry wholesale; the
+            alias itself is immutable.
           </p>
       </EditorModal>
 

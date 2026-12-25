@@ -18,7 +18,11 @@
     {
       "name": "local-dev",
       "apiKey": "replace-with-a-client-key",
-      "models": ["smart", "fast"]
+      "models": [
+        "smart",
+        "fast",
+        "prioritized"
+      ]
     }
   ],
   "models": [
@@ -42,6 +46,10 @@
       "limits": {
         "context": 128000,
         "output": 16384
+      },
+      "retry": {
+        "retries": 2,
+        "intervalMs": 1000
       }
     },
     {
@@ -58,7 +66,34 @@
       "limits": {
         "context": 32768,
         "output": 4096
+      },
+      "retry": {
+        "retries": 1
       }
+    },
+    {
+      "alias": "prioritized",
+      "routes": [
+        {
+          "upstream": "openai",
+          "model": "gpt-4o",
+          "priority": 2
+        },
+        {
+          "upstream": "ollama",
+          "model": "qwen2.5:7b-instruct",
+          "priority": 1,
+          "errorCooldownSeconds": 60
+        }
+      ],
+      "balance": {
+        "strategy": "priority"
+      },
+      "limits": {
+        "context": 128000,
+        "output": 16384
+      },
+      "retry": null
     }
   ],
   "upstreams": [

@@ -7,7 +7,10 @@
  * `models[].routes[].upstream` → `upstreams[].id` — are validated like any
  * other config error, strategy/weight consistency is enforced, and the
  * per-entry `limits` block accepts only known keys and positive integers
- * (a present block carries at least one). The file grammar's "no value"
+ * (a present block carries at least one), and the per-entry `retry` block
+ * accepts only known keys, requires `retries` (an integer in 1..10) and
+ * takes the optional `intervalMs` (an integer in 0..60000). The file
+ * grammar's "no value"
  * rule — absent, `null` and `""` are the only unset forms for `apiKey` /
  * `tlsFingerprint` / `proxy`, whitespace-only is a problem — is covered at
  * the validator level here. The pre-existing blocks (`server`, `auth`,
@@ -19,8 +22,11 @@ import {
   BALANCE_KEYS,
   CLIENT_KEYS,
   LIMITS_KEYS,
+  MAX_MODEL_RETRIES,
+  MAX_RETRY_INTERVAL_MS,
   MODEL_KEYS,
   MODEL_ROUTE_KEYS,
+  RETRY_KEYS,
   validateGatewayConfig as validateWithModules,
 } from "./schema.ts";
 import type { GatewayUpstreamModule } from "./schema.ts";
@@ -248,6 +254,88 @@ describe("validateGatewayConfig — clients/models blocks", () => {
     expect(validated.problems).toEqual(["models[0]: routes[0]: weight must be a positive integer"]);
   });
 
+  test("a priority entry normalizes tier priorities and optional error cooldowns verbatim", () => {
+    const validated = validateGatewayConfig(
+      config({
+        models: [
+          model({
+            balance: { strategy: "priority" },
+            routes: [
+              { upstream: "openai", model: "gpt-4o", priority: 2 },
+              { upstream: "ollama", model: "qwen2.5:7b-instruct", priority: 1, errorCooldownSeconds: 60 },
+              { upstream: "ollama", model: "fallback" },
+            ],
+          }),
+        ],
+      }),
+    );
+    expect(validated.ok).toBe(true);
+    if (!validated.ok) return;
+    expect(validated.config.models).toEqual([
+      {
+        alias: "smart",
+        routes: [
+          { upstream: "openai", model: "gpt-4o", priority: 2 },
+          { upstream: "ollama", model: "qwen2.5:7b-instruct", priority: 1, errorCooldownSeconds: 60 },
+          { upstream: "ollama", model: "fallback" },
+        ],
+        balance: { strategy: "priority" },
+      },
+    ]);
+  });
+
+  test("a route priority is only valid under the priority strategy", () => {
+    const weighted = validateGatewayConfig(
+      config({
+        models: [
+          model({
+            routes: [{ upstream: "openai", model: "gpt-4o", weight: 3, priority: 2 }],
+          }),
+        ],
+      }),
+    );
+    expect(weighted.ok).toBe(false);
+    if (weighted.ok) return;
+    expect(weighted.problems).toEqual([
+      'models[0]: routes[0]: priority is only valid when the balance strategy is "priority" (strategy is "weighted-round-robin")',
+    ]);
+
+    const roundRobin = validateGatewayConfig(
+      config({
+        models: [
+          model({
+            balance: { strategy: "round-robin" },
+            routes: [{ upstream: "openai", model: "gpt-4o", priority: 0 }],
+          }),
+        ],
+      }),
+    );
+    expect(roundRobin.ok).toBe(false);
+    if (roundRobin.ok) return;
+    expect(roundRobin.problems).toEqual([
+      'models[0]: routes[0]: priority is only valid when the balance strategy is "priority" (strategy is "round-robin")',
+    ]);
+  });
+
+  test("route priority and errorCooldownSeconds must be non-negative integers", () => {
+    const validated = validateGatewayConfig(
+      config({
+        models: [
+          model({
+            balance: { strategy: "priority" },
+            routes: [{ upstream: "openai", model: "gpt-4o", priority: -1, errorCooldownSeconds: 1.5 }],
+          }),
+        ],
+      }),
+    );
+    expect(validated.ok).toBe(false);
+    if (validated.ok) return;
+    expect(validated.problems).toEqual([
+      "models[0]: routes[0]: priority must be a non-negative integer",
+      "models[0]: routes[0]: errorCooldownSeconds must be a non-negative integer",
+    ]);
+  });
+
   test("an unknown balance strategy is rejected with the valid values listed", () => {
     const validated = validateGatewayConfig(
       config({ models: [model({ balance: { strategy: "random" }, routes: [{ upstream: "openai", model: "m" }] })] }),
@@ -255,7 +343,7 @@ describe("validateGatewayConfig — clients/models blocks", () => {
     expect(validated.ok).toBe(false);
     if (validated.ok) return;
     expect(validated.problems).toEqual([
-      'models[0]: balance: strategy must be one of: round-robin, weighted-round-robin (got "random")',
+      'models[0]: balance: strategy must be one of: round-robin, weighted-round-robin, priority (got "random")',
     ]);
   });
 
@@ -443,6 +531,105 @@ describe("validateGatewayConfig — the model limits block", () => {
       });
       expect(Object.hasOwn(plain.config.models?.[0] ?? {}, "limits")).toBe(false);
     }
+  });
+});
+
+describe("validateGatewayConfig — the model retry block", () => {
+  test("a valid retry block with both keys parses, is copied and deep-frozen", () => {
+    const value = config({ models: [model({ retry: { retries: 2, intervalMs: 1000 } })] });
+    const validated = validateGatewayConfig(value);
+    expect(validated.ok).toBe(true);
+    if (!validated.ok) return; // narrowing; the real failure list is asserted above
+
+    const entry = validated.config.models?.[0];
+    expect(entry?.retry).toEqual({ retries: 2, intervalMs: 1000 });
+    expect(Object.isFrozen(entry?.retry)).toBe(true);
+    // the normalized block shares no object with the input
+    const inputRetry = (value.models as Record<string, unknown>[])[0]?.retry;
+    expect(entry?.retry).not.toBe(inputRetry);
+    expect(Object.isFrozen(inputRetry)).toBe(false); // the input stays untouched
+  });
+
+  test("a retries-only block parses; the 1..10 / 0..60000 bounds are valid; an absent block stays absent", () => {
+    const minimal = validateGatewayConfig(config({ models: [model({ retry: { retries: 1 } })] }));
+    expect(minimal.ok).toBe(true);
+    if (!minimal.ok) return;
+    expect(minimal.config.models?.[0]?.retry).toEqual({ retries: 1 });
+    expect(Object.hasOwn(minimal.config.models?.[0]?.retry ?? {}, "intervalMs")).toBe(false);
+
+    const bounds = validateGatewayConfig(config({ models: [model({ retry: { retries: 10, intervalMs: 60000 } })] }));
+    expect(bounds.ok).toBe(true);
+    if (!bounds.ok) return;
+    expect(bounds.config.models?.[0]?.retry).toEqual({ retries: 10, intervalMs: 60000 });
+
+    const immediate = validateGatewayConfig(config({ models: [model({ retry: { retries: 3, intervalMs: 0 } })] }));
+    expect(immediate.ok).toBe(true);
+    if (!immediate.ok) return;
+    expect(immediate.config.models?.[0]?.retry).toEqual({ retries: 3, intervalMs: 0 });
+
+    const absent = validateGatewayConfig(config());
+    expect(absent.ok).toBe(true);
+    if (!absent.ok) return;
+    expect(absent.config.models?.[0]).not.toHaveProperty("retry");
+  });
+
+  test("a present block without retries never validates — an empty block included", () => {
+    // `null` is in the list only as the stripped-to-empty view: the null rule
+    // makes `retries: null` read exactly like an omitted key
+    for (const retry of [{}, { intervalMs: 500 }, { retries: null }]) {
+      const validated = validateGatewayConfig(config({ models: [model({ retry })] }));
+      expect(validated.ok).toBe(false);
+      if (!validated.ok) {
+        expect(validated.problems).toEqual(['models[0]: retry: missing required key "retries"']);
+      }
+    }
+  });
+
+  test("unknown keys inside retry are rejected with the valid key set listed", () => {
+    const validated = validateGatewayConfig(config({ models: [model({ retry: { retries: 1, delay: 100 } })] }));
+    expect(validated.ok).toBe(false);
+    if (validated.ok) return;
+    expect(validated.problems).toEqual([
+      `models[0]: retry: unknown key "delay" (valid keys: ${RETRY_KEYS.join(", ")})`,
+    ]);
+  });
+
+  test("retries must be an integer in 1..10 — zero, negative, over the bound, fractional and non-numbers are rejected", () => {
+    for (const retries of [0, -1, 11, 2.5, "2"]) {
+      const validated = validateGatewayConfig(config({ models: [model({ retry: { retries } })] }));
+      expect(validated.ok).toBe(false);
+      if (!validated.ok) {
+        expect(validated.problems).toEqual([
+          `models[0]: retry: retries must be an integer in 1..${MAX_MODEL_RETRIES}`,
+        ]);
+      }
+    }
+  });
+
+  test("intervalMs must be an integer in 0..60000 — negative, over the bound, fractional and non-numbers are rejected", () => {
+    for (const intervalMs of [-1, 60001, 0.5, "100"]) {
+      const validated = validateGatewayConfig(config({ models: [model({ retry: { retries: 1, intervalMs } })] }));
+      expect(validated.ok).toBe(false);
+      if (!validated.ok) {
+        expect(validated.problems).toEqual([
+          `models[0]: retry: intervalMs must be an integer in 0..${MAX_RETRY_INTERVAL_MS}`,
+        ]);
+      }
+    }
+  });
+
+  test("a non-object retry block is rejected; a null retry block is the block not set", () => {
+    const nonObject = validateGatewayConfig(config({ models: [model({ retry: 2 })] }));
+    expect(nonObject.ok).toBe(false);
+    if (!nonObject.ok) {
+      expect(nonObject.problems).toEqual(["models[0]: retry must be a JSON object"]);
+    }
+
+    // the null rule: `retry: null` reads exactly like an omitted block
+    const cleared = validateGatewayConfig(config({ models: [model({ retry: null })] }));
+    expect(cleared.ok).toBe(true);
+    if (!cleared.ok) return;
+    expect(Object.hasOwn(cleared.config.models?.[0] ?? {}, "retry")).toBe(false);
   });
 });
 

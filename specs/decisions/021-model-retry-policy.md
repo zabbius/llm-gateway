@@ -1,0 +1,39 @@
+# ADR-021: Per-model routing-retry policy
+
+## Status
+
+Accepted — the FILE grammar, the management surface and the routing-pass runtime (the dispatch repeat pass D2 specifies) are all landed.
+
+## Context
+
+A gateway request currently makes exactly one routing pass: the balancer picks a route, health is checked, the request goes out — and any failure (unhealthy route, upstream error, timeout) surfaces to the client as a relayed error or a synthesized `502`/`503`. Deployments point aliases at flaky providers (rate-limited public APIs, cold local models), and the only remedy an operator has today is shifting weights or pulling unhealthy routes — both restart-bounded, neither automatic. Transient upstream failures are common enough that a bounded, config-controlled second (…n-th) routing pass is worth a first-class grammar, but an always-on automatic retry would change latency and fan-out semantics for every existing deployment without consent.
+
+The retry appetite is per-alias, not global: a "smart" alias fronting rate-limited remote providers wants patient retries, a "fast" alias fronting a local model wants none. That shape mirrors the existing per-entry blocks (`balance`, `limits`) — a `models` entry is already the unit of routing policy. The no-retry posture this ADR revises was the documented MVP invariant — "Retries: none in the MVP", with the ADR bar named as the price of revisiting it ([gateway-upstream.md](../contracts/gateway-upstream.md)) — so this decision is that bar being passed deliberately, and strictly above the gateway↔upstream boundary (D4), never inside it.
+
+## Decision
+
+The `models` grammar gains an optional per-entry `retry` block ([configuration.md](../domains/configuration.md), "Schema"; the FILE grammar landed with this ADR):
+
+```json
+"retry": { "retries": 2, "intervalMs": 1000 }
+```
+
+- **D1 — Grammar (strict, limits-style).** `retries` is required whenever the block is present — the block without it never validates (an empty block fails as `missing required key "retries"`); `intervalMs` is optional. `retries` is an integer in 1–10, `intervalMs` an integer in 0–60000 (milliseconds). Unknown keys inside the block are rejected like at every other level, `null` reads as the key not set, and `retry: null` reads as the block absent. The normalized entry carries the block only with the validated keys (`normalizedRetry`), and the deep-frozen config freezes it like every nested shape. Problem lines follow the established `models[i]: retry …` formulations (`src/config/schema.ts`, bounds constants `MAX_MODEL_RETRIES` / `MAX_RETRY_INTERVAL_MS`).
+- **D2 — Semantics: passes, not attempts.** `retries` counts repeat ROUTING passes after the first — a request makes at most `retries` + 1 full passes. Each pass re-runs the whole pass machinery exactly like the first: balancer selection, health checks, failover across routes; it is not a blind re-POST to the same upstream. `intervalMs` is the fixed pause before EACH repeat pass; `0` or absent → the next pass starts immediately. A block absent means the feature is off: the first pass is the only one, byte-for-byte the pre-ADR behavior.
+- **D3 — Boundaries of this ADR (closed with the routing-pass implementation).** All landed: the FILE grammar (validation, normalization, freezing, the example file); the management surface — the store's model wire grammar (`src/config/store.ts`, `validateModelEntry`) validates, rebuilds and persists the block (wholesale-replace on update), `modelEntryToJson` writes it back, and the redacted view (`src/config/redact.ts`) mirrors it, with the `/docs` OpenAPI document describing the block on the read view and the write body; and the routing runtime — the dispatch (`src/httpapi/handlers/completions.ts`) reads the block per request through the routing table's `retryPolicy` (hot-apply visible to the next request) and repeats an error-ending routing pass — failover exhaustion or the all-open `503` — up to `retries` times after the fixed `intervalMs` pause, each pass re-running selection, health and failover exactly like the first ([load-balancing.md](../domains/load-balancing.md), [routing.md](../domains/routing.md), [client-gateway.md](../contracts/client-gateway.md); the pause rides an injected `sleep`, default `setTimeout`, raced against the client's disconnect — a request aborted between passes or during a pause ends the schedule right there, no further pass contacts upstreams, and the accumulated error is relayed as the final answer). A servable answer — success or relayed 4xx, including a `200` stream — is final; nothing remains open.
+- **D4 — The boundary stays single-attempt; the pacing stays fixed (non-goals).** The gateway↔upstream contract is unchanged: within a pass, every eligible route still gets exactly one `forward()` call and its failure surfaces upward — a boundary crossing is a single attempt and never re-dials itself ([gateway-upstream.md](../contracts/gateway-upstream.md)); ADR-021's repeats are whole new dispatch-level passes above that boundary, and each pass's route contact is again a single attempt. The pause is the configured fixed `intervalMs` — deliberate non-goals: no exponential backoff, no jitter, and no reading of an upstream's `Retry-After` header to time a repeat pass (the header stays upstream response data relayed to the client untouched); revisiting any of these passes a fresh ADR bar.
+
+## Consequences
+
+- Existing configs validate unchanged — the block is optional and absent by default; no behavior shifts until an operator writes the block.
+- Worst-case fan-out is bounded and legible: ≤ `MAX_MODEL_RETRIES` + 1 passes per request, each bounded by the per-pass route count; the interval bound (60 s) keeps a maximally configured entry from silently stretching one request beyond ~10 minutes of pauses.
+- The bound is a connected client's bound: a disconnect between or during passes ends the schedule early — the gateway neither sleeps out the remaining intervals nor spends further upstream contacts on a response nobody will read; the accumulated error answers the already-dead connection.
+- The grammar rides the established machinery — strict keys, null rule, totality, freeze, example sync — so no new validation concepts enter the schema.
+- The gateway↔upstream boundary keeps its single-attempt shape (D4): every crossing remains one `forward()` whose failure is surfaced, so no upstream module changes and no re-send logic enters the boundary; the duplication a retry adds is a visible dispatch-level decision — a warn line per repeated error-ending pass, an info line when the repeat fires — bounded by `retries` + 1 passes per request.
+
+## Alternatives Considered
+
+- **Per-route retry counts** — rejected: the pass is a routing concept (failover across routes); a per-target knob would re-run one dead upstream instead of moving to the next route.
+- **Exponential backoff with jitter** — rejected for the MVP: an extra knob with real operational surface (randomness in tests/logs, harder to reason about worst-case latency). The fixed interval covers the pacing need; revisit if provider rate limits demand it. Honoring the upstream's `Retry-After` was evaluated for the same slot and rejected with it (D4): the header is upstream response data — relay-only, as every upstream byte is — and pacing repeat passes from it would make the worst-case latency unboundable by the config.
+- **A global `server.retry` default** — rejected: retry appetite is per-alias (patient "smart" vs immediate "fast"), and a global default would either surprise deployments that want none or need a per-entry opt-out anyway — the block is the opt-in.
+- **Limits-style "at least one key" emptiness rule** — rejected: `retries` is the block's entire point; `intervalMs` alone is meaningless, so the missing-required-key failure states the real rule.

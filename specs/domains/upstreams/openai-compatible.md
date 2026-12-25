@@ -43,7 +43,7 @@ The native leg targets LM Studio's own REST API root (the config `baseUrl` minus
 | out | `Authorization` | `Bearer {config.apiKey}` — always taken from config |
 | out | `Content-Type` | relayed from the client request |
 | out | `Accept` | relayed from the client request |
-| in → client | all upstream response headers | relayed unchanged (the transport strips hop-by-hop headers) |
+| in → client | all upstream response headers | relayed minus hop-by-hop headers; per transport: the plain-fetch branch (Bun `fetch`) also strips `Content-Encoding`/`Content-Length` — Bun decodes `gzip`/`deflate`/`br`/`zstd` transparently, so those headers describe a wire body the client never sees (relaying them breaks decompressing clients with `gzip: invalid header`); the pinned branch (`pinnedUpstreamRequest`, node `http` over the verified socket) never advertises `Accept-Encoding` and its body stays as sent, so its headers — `Content-Encoding` included — stay accurate and relay unchanged |
 
 The client's own `Authorization` header is dropped — the configured `apiKey` is the only credential that ever reaches the provider API.
 
@@ -171,7 +171,7 @@ Forward timeout expiry maps to the upstream-unreachable error path (`504`, `code
 
   The message states the fact for the client and names neither credentials nor the target's bytes; the error log line carries the proxy's scheme/host:port. A proxy that is merely *down* is **not** a proxy failure when it is an `http://` proxy — the upstream is unreachable, `504 upstream_timeout` — and neither is a target that dies behind a live tunnel (the proxy did its job); a `socks5://` proxy the bridge could not dial is the marked `502` above, whatever the SOCKS server's failure. A pin decision through a proxy keeps `502 upstream_tls_error`. The probe legs name the proxy in their rejection (`upstream "…" is unreachable: proxy failure: …`), so the retained probe `reason` says where the request stopped.
 
-- The upstream performs a single attempt per client request — no retries in the MVP (retry policy is future work).
+- The upstream performs a single attempt per request it is handed — the boundary never re-dials a failed contact ([gateway-upstream.md](../../contracts/gateway-upstream.md)); the ADR-021 repeat routing passes live entirely above this boundary ([ADR-021](../../decisions/021-model-retry-policy.md), and a pass re-handing the request here is again one attempt, never a same-boundary re-send.
 
 ## Invariants
 

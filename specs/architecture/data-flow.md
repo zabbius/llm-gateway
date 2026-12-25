@@ -179,6 +179,15 @@ client
    |            next eligible route; failover exhausted within the
    |            request relays the last upstream failure unchanged;
    |            once a response streams, there is no failover;
+   |            routing-pass retry (ADR-021, when the alias's config
+   |            carries the retry block — read per request after the
+   |            404/403 gates): a pass that ended on an error (failover
+   |            exhaustion or the all-open 503) repeats after the fixed
+   |            intervalMs pause — a fresh tried-set, the same affinity
+   |            key, the health state a new request would see, at most
+   |            retries + 1 passes per request; the accumulated error of
+   |            the last pass is the client's answer, a servable answer
+   |            (success or relayed 4xx) is final;
    |            pinned upstream (tlsFingerprint set, ADR-004): the request opens
    |            its own TLS socket and verifies the pin inline before any byte
    |            is written — fail-closed SPKI pin check, leaf-anchored chain,
@@ -293,7 +302,7 @@ The ADR-010 listing carries the on-demand discovery in its `discover=1` query pa
 - Shutdown order is fixed too: `registry.dispose()` — every upstream's optional `dispose()`, in config order — runs before `server.stop(true)` closes the listener; a runtime `replace`/`remove` disposes the instance it retires ([ADR-013](../decisions/runtime-management-crud.md)), ending a SOCKS-proxied upstream's in-flight proxied streams while the replacement already receives new requests.
 - Every proxied chat request resolves its upstream through the alias table; no path leads from an HTTP handler to an upstream without an alias resolution ([ADR-008](../decisions/alias-table-routing.md)).
 - The alias is resolved once per request by the routing table (exact lookup, balance-selected route); rewriting `body.model` to the selected route's model is the router's single body transformation — the dispatch re-serializes the parsed JSON after it (byte layout normalized, [gateway-upstream.md](../contracts/gateway-upstream.md)), or, for the ADR-019 D6 multipart methods, rewrites the `model` form part and rebuilds the buffered form at a fresh gateway boundary with every other part's bytes preserved — and upstreams relay the bytes they receive untouched.
-- A chat-completion attempt touches exactly one upstream; a pre-first-byte failure advances the request to the entry's next eligible route ([load-balancing.md](../domains/load-balancing.md)), and once a response streams the answer is final — no failover past the first byte.
+- A chat-completion attempt touches exactly one upstream; a pre-first-byte failure advances the request to the entry's next eligible route ([load-balancing.md](../domains/load-balancing.md)), and once a response streams the answer is final — no failover past the first byte. With a `retry` block ([ADR-021](../decisions/021-model-retry-policy.md)) an error-ending pass — failover exhaustion or the all-open `503` — repeats after the fixed `intervalMs` pause, at most `retries` repeat passes per request; a servable answer stays final, so no pass ever follows a response the client can already read.
 - Streaming responses are forwarded incrementally; the gateway never buffers a full SSE stream before answering the client.
 - The auth stage precedes routing and upstream invocation; when auth is enabled it gates `/api/*` with the session check ([ADR-007](../decisions/gateway-auth.md)), when auth is off it stays a no-op placeholder — no code path skips it.
 - Request handling is logged to stderr — the request-handled summary at debug, failures at warning or error; nothing below the configured level is emitted.
@@ -307,7 +316,7 @@ The ADR-010 listing carries the on-demand discovery in its `discover=1` query pa
 - Routing by provider-specific URL prefixes instead of the model alias — fragments the single OpenAI surface clients program against.
 - Fuzzy or first-match alias resolution ("gpt" matching "gpt-4o-fast") — an alias matches exactly or not at all; fuzzy matching silently routes requests to the wrong model.
 - Answering 200 with an error payload after an upstream failure — failures surface as HTTP status codes at the app boundary.
-- Retrying a request after its response started streaming — a servable response is final; failover is a pre-first-byte concern only ([load-balancing.md](../domains/load-balancing.md)).
+- Retrying a request after its response started streaming — a servable response is final; failover is a pre-first-byte concern only, and the ADR-021 repeat pass is bounded to error-ending passes, so no retry ever follows an answer the client can already read ([load-balancing.md](../domains/load-balancing.md)).
 - Constructing upstreams per request from config — upstreams are constructed at startup, and the runtime CRUD's probe-and-swap is the one exception ([ADR-013](../decisions/runtime-management-crud.md)): a management mutation constructs exactly one fresh instance per mutation, never per request.
 - Routing egress through a process-wide switch (`HTTP_PROXY`, a `server.proxy` block) instead of the entry's `proxy` — egress is a property of the connection, not the process; one gateway fronts providers that need different paths, and Bun's `fetch` does not honor the environment variable anyway ([ADR-015](../decisions/per-upstream-outbound-proxy.md)).
 - Treating a proxy refusal as an upstream answer — relaying the proxy's `502`/`407` body as if the provider had replied hides where the request stopped; a proxy failure is `502 upstream_proxy_error`, an unreachable `http://` proxy is `504 upstream_timeout` ([ADR-015](../decisions/per-upstream-outbound-proxy.md)).

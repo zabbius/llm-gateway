@@ -12,6 +12,19 @@
  * request or excluded by the route's health state; the picked slot becomes
  * the new pointer. Nothing eligible → null — the dispatch answers `503`.
  *
+ * The `"priority"` strategy sorts the schedule by each route's `priority`
+ * (default 0, descending, stable — equal tiers keep config order) and always
+ * scans from the top: the highest tier serves until it fails, then the
+ * request descends to the next tier through the tried-set; there is no
+ * rotation pointer.
+ *
+ * Per-route error cooldown (config `errorCooldownSeconds`, default 0 — every
+ * strategy): a configured value closes the route on the FIRST failed attempt
+ * of any pre-first-byte class (a thrown forward, a synthesized envelope, a
+ * relayed 5xx or a relayed 429) for exactly that many seconds — stricter
+ * than the threshold health below it, which stays the default (0) behavior
+ * with the quota refusals poisoning nothing.
+ *
  * Health (in-memory, per route = per `(alias, upstream, model)` triple): a
  * pre-first-byte failure — the upstream's synthesized 502/504 envelopes, a
  * relayed 5xx, or a relayed 429, i.e. `status >= 500 || status === 429` —
@@ -102,10 +115,11 @@ export interface RouteSelection {
   /**
    * How the slot was picked: `affinity`/`prefix` are session-bound — the
    * session's relay binding lives on this route — `probe` is the half-open
-   * cooldown trial, `rotation` the strategy scan. The dispatch policy reads
-   * it (the bound-route connection-error retry), the traces carry it.
+   * cooldown trial, `rotation` the rotating strategies' schedule scan,
+   * `priority` the priority strategy's tier scan (no rotation pointer —
+   * every scan restarts at the top tier). The traces carry it.
    */
-  readonly how: "affinity" | "prefix" | "probe" | "rotation";
+  readonly how: "affinity" | "prefix" | "probe" | "rotation" | "priority";
 }
 
 /** The selection + health surface the routing table exposes to dispatch. */
@@ -207,8 +221,16 @@ interface ScheduleSlot {
 /** Per-alias rotation state: the strategy-expanded schedule plus the pointer. */
 interface Schedule {
   readonly slots: readonly ScheduleSlot[];
-  /** Index of the next slot the scan starts at. */
+  /** Index of the next slot the scan starts at (rotation strategies only). */
   next: number;
+  /**
+   * True when the scan rotates from `next` and advances it on a pick. False
+   * for the `priority` strategy: its scan always restarts at the top, so the
+   * tier order — not a rotation — drives every selection.
+   */
+  readonly rotating: boolean;
+  /** The usable routes in config order — `routesOf`'s existence answer. */
+  readonly configOrder: readonly ModelRouteConfig[];
 }
 
 /** Per-route health state (in-memory, process lifetime). */
@@ -226,6 +248,8 @@ interface RouteFacts {
   alias: string;
   upstreamId: string;
   model: string;
+  /** The route's configured error cooldown in ms (0 = built-in threshold health). */
+  markMs: number;
 }
 
 /** One route's trace-time health row (see RouteBalancer.healthSnapshot). */
@@ -295,20 +319,34 @@ export function createRouteBalancer(
 
   for (const entry of models) {
     const usable = entry.routes.filter((route) => registry.find(route.upstream) !== undefined);
-    const expanded =
-      entry.balance.strategy === "weighted-round-robin"
-        ? usable.flatMap((route) => Array.from({ length: route.weight ?? 1 }, () => route))
-        : usable;
+    let expanded: readonly ModelRouteConfig[];
+    if (entry.balance.strategy === "weighted-round-robin") {
+      expanded = usable.flatMap((route) => Array.from({ length: route.weight ?? 1 }, () => route));
+    } else if (entry.balance.strategy === "priority") {
+      // Highest priority serves first (default 0); equal tiers keep config
+      // order — the stable sort makes the "any of them" tie-break the
+      // deterministic config order.
+      expanded = [...usable].sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
+    } else {
+      expanded = usable;
+    }
     if (expanded.length === 0) continue;
     schedules.set(
       entry.alias,
       {
         slots: expanded.map((route) => {
           const routeId = `${entry.alias}|${route.upstream}|${route.model}`;
-          facts.set(routeId, { alias: entry.alias, upstreamId: route.upstream, model: route.model });
+          facts.set(routeId, {
+            alias: entry.alias,
+            upstreamId: route.upstream,
+            model: route.model,
+            markMs: (route.errorCooldownSeconds ?? 0) * 1_000,
+          });
           return { route, routeId };
         }),
         next: 0,
+        rotating: entry.balance.strategy !== "priority",
+        configOrder: usable,
       },
     );
   }
@@ -354,7 +392,7 @@ export function createRouteBalancer(
     if (tried.has(slot.routeId) || !eligible(state, at) || upstream === undefined) return null;
     affinity.delete(composite);
     affinity.set(composite, boundRouteId); // a served hit refreshes LRU recency
-    schedule.next = (index + 1) % schedule.slots.length;
+    if (schedule.rotating) schedule.next = (index + 1) % schedule.slots.length;
     if (state !== undefined && state.openUntil > 0 && state.openUntil <= at) {
       // Cooldown expired: this affinity pick is the half-open single probe.
       state.probeInFlight = true;
@@ -366,15 +404,9 @@ export function createRouteBalancer(
     routesOf(alias: string): readonly ModelRouteConfig[] | null {
       const schedule = schedules.get(alias);
       if (schedule === undefined) return null;
-      // Collapse the weight expansion back to the usable config-order list.
-      const seen = new Set<string>();
-      const routes: ModelRouteConfig[] = [];
-      for (const slot of schedule.slots) {
-        if (seen.has(slot.routeId)) continue;
-        seen.add(slot.routeId);
-        routes.push(slot.route);
-      }
-      return routes;
+      // The usable routes in config order — the schedule's weight expansion
+      // and the priority sort are selection facts, not existence facts.
+      return schedule.configOrder;
     },
 
     select(
@@ -428,29 +460,33 @@ export function createRouteBalancer(
         }
       }
 
+      // The priority schedule has no rotation: every scan restarts at the
+      // top tier, so a recovered higher tier takes the traffic back.
+      const start = schedule.rotating ? schedule.next : 0;
       for (let step = 0; step < count; step++) {
-        const index = (schedule.next + step) % count;
+        const index = (start + step) % count;
         const slot = schedule.slots[index] as ScheduleSlot;
         if (tried.has(slot.routeId)) continue;
         const state = health.get(slot.routeId);
         if (!eligible(state, at)) continue;
         const upstream = registry.find(slot.route.upstream);
         if (upstream === undefined) continue; // defensive: the schedule only holds registry-filtered routes
-        schedule.next = (index + 1) % count;
+        if (schedule.rotating) schedule.next = (index + 1) % count;
         const probe = state !== undefined && state.openUntil > 0 && state.openUntil <= at;
         if (probe) {
           // Cooldown expired: this attempt is the half-open single probe.
           state.probeInFlight = true;
         }
+        const how = probe ? "probe" : schedule.rotating ? "rotation" : "priority";
         log?.trace(
-          { alias, routeId: slot.routeId, how: probe ? "probe" : "rotation", tried: tried.size },
+          { alias, routeId: slot.routeId, how, tried: tried.size },
           "selection — strategy scan",
         );
         return {
           routeId: slot.routeId,
           upstream,
           upstreamModel: slot.route.model,
-          how: probe ? "probe" : "rotation",
+          how,
         };
       }
       log?.trace(
@@ -512,6 +548,30 @@ export function createRouteBalancer(
         return;
       }
       const at = now();
+      // The per-route error cooldown (config `errorCooldownSeconds`, default
+      // 0): when configured, EVERY failed attempt — a thrown forward, a
+      // synthesized 502/504 envelope, a relayed 5xx AND a relayed 429 —
+      // closes the route for exactly that long, on the first failure, before
+      // any threshold logic. 0 falls through to the built-in threshold
+      // health, where the quota refusals poison nothing.
+      const markMs = facts.get(selection.routeId)?.markMs ?? 0;
+      if (markMs > 0) {
+        const fresh = state.openUntil <= at;
+        state.failures += 1;
+        state.probeInFlight = false;
+        state.openUntil = at + markMs;
+        log?.trace(
+          { ...facts.get(selection.routeId), routeId: selection.routeId, failures: state.failures, cause: reason?.status },
+          "route failure recorded — error cooldown applies",
+        );
+        if (fresh) {
+          log?.warn(
+            { ...facts.get(selection.routeId), routeId: selection.routeId, cooldownMs: markMs, cause: reason?.status },
+            "route marked unavailable — error cooldown started, selection skips it",
+          );
+        }
+        return;
+      }
       const wasOpen = state.openUntil > at;
       // Quota-class refusals (429) poison nothing (specs/domains/load-balancing.md):
       // the route is reachable — the refusal names the caller's session or

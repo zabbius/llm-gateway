@@ -10,7 +10,7 @@ import type pino from "pino";
 import type { Upstream, UpstreamConfig, ModelEntry, ProxyRequest } from "../upstreams/upstream.ts";
 import { UpstreamRegistry, type UpstreamFactories } from "../upstreams/registry.ts";
 import type { ModelConfig } from "../config/schema.ts";
-import { clientMayUse, createRoutingTable, type GatewayClient } from "./router.ts";
+import { clientMayUse, createRebuildableRoutingTable, createRoutingTable, type GatewayClient } from "./router.ts";
 
 function fakeLogger(): pino.Logger {
   const noop = () => undefined;
@@ -210,6 +210,73 @@ describe("createRoutingTable — balance-selected selection", () => {
     const retried = table.select("dual", new Set([first?.routeId ?? ""]));
     expect(retried?.upstream.id).toBe("bravo");
     expect(retried?.routeId).not.toBe(first?.routeId);
+  });
+});
+
+describe("createRoutingTable — the per-alias retry policy (ADR-021)", () => {
+  test("a configured alias with a retry block returns the block", async () => {
+    const registry = await registryWith("alpha");
+    const table = createRoutingTable(
+      [
+        {
+          ...modelEntry("retried", { upstream: "alpha", model: "m1" }),
+          retry: { retries: 2, intervalMs: 1000 },
+        },
+      ],
+      registry,
+    );
+    expect(table.retryPolicy("retried")).toEqual({ retries: 2, intervalMs: 1000 });
+  });
+
+  test("a retries-only block returns exactly the retries; an entry without the block returns null", async () => {
+    const registry = await registryWith("alpha");
+    const table = createRoutingTable(
+      [
+        { ...modelEntry("retries-only", { upstream: "alpha", model: "m1" }), retry: { retries: 1 } },
+        modelEntry("plain", { upstream: "alpha", model: "m2" }),
+      ],
+      registry,
+    );
+    expect(table.retryPolicy("retries-only")).toEqual({ retries: 1 });
+    expect(table.retryPolicy("plain")).toBeNull();
+  });
+
+  test("an unconfigured alias has no policy — exact lookup, like routes", async () => {
+    const registry = await registryWith("alpha");
+    const table = createRoutingTable(
+      [modelEntry("gpt-fast", { upstream: "alpha", model: "m1" })],
+      registry,
+    );
+    expect(table.retryPolicy("no-such-alias")).toBeNull();
+  });
+});
+
+describe("createRebuildableRoutingTable — the retry policy reads the current build", () => {
+  test("after rebuild(models) the next retryPolicy call sees the new policy", async () => {
+    const registry = await registryWith("alpha");
+    const holder = createRebuildableRoutingTable(
+      [modelEntry("gpt-fast", { upstream: "alpha", model: "m1" })],
+      registry,
+    );
+    expect(holder.table.retryPolicy("gpt-fast")).toBeNull();
+    holder.rebuild([
+      {
+        ...modelEntry("gpt-fast", { upstream: "alpha", model: "m1" }),
+        retry: { retries: 3, intervalMs: 500 },
+      },
+    ]);
+    expect(holder.table.retryPolicy("gpt-fast")).toEqual({ retries: 3, intervalMs: 500 });
+  });
+
+  test("rebuild removing the block drops the policy for the next call", async () => {
+    const registry = await registryWith("alpha");
+    const holder = createRebuildableRoutingTable(
+      [{ ...modelEntry("gpt-fast", { upstream: "alpha", model: "m1" }), retry: { retries: 1 } }],
+      registry,
+    );
+    expect(holder.table.retryPolicy("gpt-fast")).toEqual({ retries: 1 });
+    holder.rebuild([modelEntry("gpt-fast", { upstream: "alpha", model: "m1" })]);
+    expect(holder.table.retryPolicy("gpt-fast")).toBeNull();
   });
 });
 

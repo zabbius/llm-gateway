@@ -15,8 +15,10 @@
  * else (no credential material from a fully credentialed fixture). The
  * freshness test keeps the on-disk dist/openapi.json honest against a
  * fresh generation. The upstream union schemas are held structurally to
- * the type descriptors (ADR-018) — a deliberate test edge importing the
- * descriptor the description module itself must never import.
+ * the type descriptors (ADR-018), and the model-alias entry schemas to
+ * the runtime redacted view and the `BALANCE_STRATEGIES` grammar —
+ * deliberate test edges importing the sources the description module
+ * itself must never import.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { rmSync } from "node:fs";
@@ -37,9 +39,17 @@ function redactedConfigView(config: Parameters<typeof redactedViewWithModules>[0
   return redactedViewWithModules(config, MODULES);
 }
 import { ConfigStore } from "../config/store.ts";
-import { DEFAULT_MAX_REQUEST_BODY_BYTES, type ClientConfig, type ModelConfig } from "../config/schema.ts";
+import { BALANCE_STRATEGIES, DEFAULT_MAX_REQUEST_BODY_BYTES, type ClientConfig, type ModelConfig } from "../config/schema.ts";
 import { SESSION_COOKIE } from "./auth.ts";
-import { CONFIGURED_MASK, ManagedUpstreamSchema, OPENAPI_ROUTES, UpstreamWriteRequestSchema } from "./openapi.ts";
+import {
+  CONFIGURED_MASK,
+  ManagedUpstreamSchema,
+  ModelAliasWriteRequestSchema,
+  OPENAPI_ROUTES,
+  RedactedModelRouteSchema,
+  RedactedModelSchema,
+  UpstreamWriteRequestSchema,
+} from "./openapi.ts";
 import { OPENAPI_ARTIFACT_PATH, buildOpenApiDocument, writeOpenApiArtifact } from "./generate-openapi.ts";
 
 /* ------------------------------------------------------------------ */
@@ -555,5 +565,46 @@ describe("the upstream unions stay held to the type descriptors (ADR-018)", () =
       }
       expect(fieldShape(field.key, shape[field.key])).toEqual(expected);
     }
+  });
+});
+
+describe("the model-alias entry schemas stay held to their sources", () => {
+  /**
+   * A minimal normalized config whose models slice exercises every
+   * route-key branch: one route carrying weight/priority/cooldown, one
+   * without them (the view reports `null` for each absent key).
+   */
+  const view = redactedConfigView({
+    server: { listen: "127.0.0.1:8080", maxRequestBodyBytes: DEFAULT_MAX_REQUEST_BODY_BYTES },
+    logLevel: "info",
+    upstreams: [
+      { type: "openai-compatible", id: "alpha", baseUrl: "https://alpha.example/v1", apiKey: FIXTURE_UPSTREAM_KEY },
+    ],
+    models: [
+      {
+        alias: "tiered",
+        routes: [
+          { upstream: "alpha", model: "m-1", weight: 2, priority: 1, errorCooldownSeconds: 60 },
+          { upstream: "alpha", model: "m-2" },
+        ],
+        balance: { strategy: "priority" },
+      },
+    ],
+  });
+
+  test("RedactedModelRouteSchema restates the view's route objects — same keys in the same order, the entry parses", () => {
+    const routes = view.models![0]!.routes;
+    expect(Object.keys(RedactedModelRouteSchema.shape)).toEqual(Object.keys(routes[0]!));
+    expect(Object.keys(RedactedModelRouteSchema.shape)).toEqual(Object.keys(routes[1]!));
+    expect(RedactedModelSchema.safeParse(view.models![0]).success).toBe(true);
+  });
+
+  test("the route schema stays exhaustive — a legacy route without the ADR-021 keys no longer parses", () => {
+    expect(RedactedModelRouteSchema.safeParse({ upstream: "alpha", model: "m-1", weight: null }).success).toBe(false);
+  });
+
+  test("both strategy enums restate the runtime BALANCE_STRATEGIES grammar exactly", () => {
+    expect([...RedactedModelSchema.shape.balance.shape.strategy.options]).toEqual([...BALANCE_STRATEGIES]);
+    expect([...ModelAliasWriteRequestSchema.shape.balance.shape.strategy.options]).toEqual([...BALANCE_STRATEGIES]);
   });
 });

@@ -37,7 +37,10 @@ interface Upstream {
   /** Serves one request in the upstream's own dialect. The dialect
       translation lives entirely inside the upstream — the shipped
       openai-compatible module passes the OpenAI-protocol request through
-      unchanged (status, headers, streamed body), so SSE flows untouched.
+      unchanged (status, streamed body; headers minus the hop-by-hop set and,
+      for a decoded Bun-fetch body, the wire `Content-Encoding`/
+      `Content-Length` framing — see the header policy in
+      [openai-compatible.md](./openai-compatible.md)), so SSE flows untouched.
       The gateway never injects stream:false and never parses SSE (ADR-019):
       whether a client's stream request is answered with an event stream or
       a non-streaming body is the upstream's dialect affair, and an upstream

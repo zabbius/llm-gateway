@@ -859,6 +859,177 @@ describe("ConfigStore — model writes", () => {
     expectFileValidates(f.path);
   });
 
+  test("add validates route priority and errorCooldownSeconds like the startup grammar", () => {
+    const f = makeStore();
+
+    // the priority tiers belong to the "priority" strategy alone
+    expect(
+      problems(
+        f.store.addModel(
+          rawModel({
+            alias: "other",
+            routes: [{ upstream: "openai", model: "gpt-4o", weight: 1, priority: 2 }],
+          }),
+        ),
+      ).join("\n"),
+    ).toContain('priority is only valid when the balance strategy is "priority"');
+    expect(
+      problems(
+        f.store.addModel(
+          rawModel({
+            alias: "other",
+            balance: { strategy: "priority" },
+            routes: [{ upstream: "openai", model: "gpt-4o", priority: -1, errorCooldownSeconds: 1.5 }],
+          }),
+        ),
+      ).join("\n"),
+    ).toContain("priority must be a non-negative integer");
+    expect(
+      problems(
+        f.store.addModel(
+          rawModel({
+            alias: "other",
+            balance: { strategy: "priority" },
+            routes: [{ upstream: "openai", model: "gpt-4o", priority: 1, errorCooldownSeconds: 1.5 }],
+          }),
+        ),
+      ).join("\n"),
+    ).toContain("errorCooldownSeconds must be a non-negative integer");
+    expect(f.store.models?.length).toBe(1);
+
+    // a valid priority entry persists verbatim, cooldown included
+    ok(
+      f.store.addModel(
+        rawModel({
+          alias: "other",
+          balance: { strategy: "priority" },
+          routes: [
+            { upstream: "openai", model: "gpt-4o", priority: 2 },
+            { upstream: "ollama", model: "qwen2.5:7b-instruct", priority: 1, errorCooldownSeconds: 60 },
+          ],
+        }),
+      ),
+    );
+    expect(f.store.findModel("other")?.routes).toEqual([
+      { upstream: "openai", model: "gpt-4o", priority: 2 },
+      { upstream: "ollama", model: "qwen2.5:7b-instruct", priority: 1, errorCooldownSeconds: 60 },
+    ]);
+    expectFileValidates(f.path);
+  });
+
+  test("add accepts a valid entry with retry; the block travels with the entry, the file and the masked view", () => {
+    const f = makeStore();
+    ok(
+      f.store.addModel(
+        rawModel({
+          alias: "resilient",
+          routes: [{ upstream: "openai", model: "gpt-4o-mini", weight: 1 }],
+          retry: { retries: 2, intervalMs: 500 },
+        }),
+      ),
+    );
+
+    expect(f.store.findModel("resilient")?.retry).toEqual({ retries: 2, intervalMs: 500 });
+    expect((fileJson(f.path).models as Record<string, unknown>[])[1]?.retry).toEqual({ retries: 2, intervalMs: 500 });
+    expect(f.store.view.models?.find((model) => model.alias === "resilient")?.retry).toEqual({
+      retries: 2,
+      intervalMs: 500,
+    });
+    expectFileValidates(f.path);
+
+    // a retries-only block is valid; the view reports the absent intervalMs as null
+    ok(
+      f.store.addModel(
+        rawModel({
+          alias: "tenacious",
+          routes: [{ upstream: "openai", model: "gpt-4o-mini", weight: 1 }],
+          retry: { retries: 3 },
+        }),
+      ),
+    );
+    expect(f.store.findModel("tenacious")?.retry).toEqual({ retries: 3 });
+    expect(f.store.view.models?.find((model) => model.alias === "tenacious")?.retry).toEqual({
+      retries: 3,
+      intervalMs: null,
+    });
+    expectFileValidates(f.path);
+  });
+
+  test("update replaces retry wholesale: an absent or null body retry removes the block, a new block replaces the old", () => {
+    const f = makeStore({ models: [rawModel({ retry: { retries: 2, intervalMs: 1000 } })] });
+
+    // absent retry on an update — wholesale replace clears the block
+    ok(
+      f.store.updateModel("smart", {
+        routes: [{ upstream: "openai", model: "gpt-4o" }],
+        balance: { strategy: "round-robin" },
+      }),
+    );
+    const updated = f.store.findModel("smart");
+    expect(updated?.retry).toBeUndefined();
+    expect(Object.hasOwn(updated ?? {}, "retry")).toBe(false);
+    expect("retry" in ((fileJson(f.path).models as Record<string, unknown>[])[0] ?? {})).toBe(false);
+    expect(f.store.view.models?.[0]?.retry).toBeNull();
+    expectFileValidates(f.path);
+
+    // an explicit null retry clears the same way (the null rule); a new block replaces the old
+    ok(
+      f.store.updateModel("smart", {
+        routes: [{ upstream: "openai", model: "gpt-4o" }],
+        balance: { strategy: "round-robin" },
+        retry: { retries: 1, intervalMs: 0 },
+      }),
+    );
+    expect(f.store.findModel("smart")?.retry).toEqual({ retries: 1, intervalMs: 0 });
+    expect(f.store.view.models?.[0]?.retry).toEqual({ retries: 1, intervalMs: 0 });
+    ok(
+      f.store.updateModel("smart", {
+        routes: [{ upstream: "openai", model: "gpt-4o" }],
+        balance: { strategy: "round-robin" },
+        retry: null,
+      }),
+    );
+    expect(f.store.findModel("smart")?.retry).toBeUndefined();
+    expect(f.store.view.models?.[0]?.retry).toBeNull();
+    expectFileValidates(f.path);
+  });
+
+  test("the retry write grammar: a present block must carry valid retries; unknown keys and out-of-range values are refused", () => {
+    const f = makeStore();
+
+    expect(problems(f.store.addModel(rawModel({ alias: "r-empty", retry: {} }))).join("\n")).toContain(
+      'model: retry: missing required key "retries"',
+    );
+    expect(problems(f.store.addModel(rawModel({ alias: "r-interval-only", retry: { intervalMs: 10 } }))).join("\n")).toContain(
+      'model: retry: missing required key "retries"',
+    );
+    expect(problems(f.store.addModel(rawModel({ alias: "r-null-retries", retry: { retries: null } }))).join("\n")).toContain(
+      'model: retry: missing required key "retries"',
+    );
+    expect(problems(f.store.addModel(rawModel({ alias: "r-zero", retry: { retries: 0 } }))).join("\n")).toContain(
+      "model: retry: retries must be an integer in 1..10",
+    );
+    expect(problems(f.store.addModel(rawModel({ alias: "r-over", retry: { retries: 11 } }))).join("\n")).toContain(
+      "model: retry: retries must be an integer in 1..10",
+    );
+    expect(
+      problems(f.store.addModel(rawModel({ alias: "r-neg-interval", retry: { retries: 1, intervalMs: -1 } }))).join("\n"),
+    ).toContain("model: retry: intervalMs must be an integer in 0..60000");
+    expect(
+      problems(f.store.addModel(rawModel({ alias: "r-big-interval", retry: { retries: 1, intervalMs: 60001 } }))).join("\n"),
+    ).toContain("model: retry: intervalMs must be an integer in 0..60000");
+    expect(
+      problems(f.store.addModel(rawModel({ alias: "r-extra", retry: { retries: 1, extra: true } }))).join("\n"),
+    ).toContain('model: retry: unknown key "extra"');
+    expect(problems(f.store.addModel(rawModel({ alias: "r-not-object", retry: "soon" }))).join("\n")).toContain(
+      "model: retry must be a JSON object",
+    );
+
+    // nothing landed — every refusal above was a problem before any write
+    expect(f.store.models?.length).toBe(1);
+    expectFileValidates(f.path);
+  });
+
   test("update replaces routes/balance/limits wholesale and keeps the alias immutable", () => {
     const f = makeStore();
 

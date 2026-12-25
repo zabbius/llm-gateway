@@ -15,6 +15,7 @@
  */
 import { afterEach, describe, expect, test } from "bun:test";
 import net from "node:net";
+import { gzipSync } from "node:zlib";
 import type pino from "pino";
 import type { ProxyRequest, ModelEntry, UpstreamConfig } from "../upstream.ts";
 import {
@@ -154,6 +155,26 @@ function sseResponse(chunks: string[], gapMs: number, extraHeaders: Record<strin
   });
 }
 
+/** A wire-gzipped SSE upstream response: each event compressed as its own
+ *  gzip member, enqueued `gapMs` apart — a provider compressing the stream
+ *  on the wire (the incident shape, streaming variant). */
+function gzippedSseResponse(chunks: string[], gapMs: number): Response {
+  const members = chunks.map((chunk) => gzipSync(Buffer.from(chunk, "utf8")));
+  const body = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      for (const member of members) {
+        if (gapMs > 0) await Bun.sleep(gapMs);
+        controller.enqueue(member);
+      }
+      controller.close();
+    },
+  });
+  return new Response(body, {
+    status: 200,
+    headers: { "content-type": "text/event-stream", "content-encoding": "gzip" },
+  });
+}
+
 const OPENAI_ERROR_BODY = JSON.stringify({
   error: { message: "invalid api key", type: "invalid_request_error", code: "invalid_api_key" },
 });
@@ -208,6 +229,65 @@ describe("OpenAICompatibleUpstream", () => {
     expect(response.headers.get("x-request-id")).toBe("req-1");
     expect(response.headers.get("connection")).toBeNull();
     expect(response.headers.get("transfer-encoding")).toBeNull();
+  });
+
+  test("a wire-gzipped answer relays decoded — no content-encoding, no stale content-length", async () => {
+    // Bun's fetch decodes gzip transparently yet keeps the upstream's framing
+    // headers — the exact production incident: a decompressing client (Go
+    // net/http, the OpenAI SDKs) told `content-encoding: gzip` over plain
+    // JSON dies with `gzip: invalid header`. The relay must drop both wire
+    // framing headers; the body stays the decoded bytes the client reads.
+    const payload = JSON.stringify({ choices: [{ message: { content: "hi" } }] });
+    const compressed = gzipSync(Buffer.from(payload, "utf8"));
+    const { baseUrl } = startUpstream(() =>
+      new Response(compressed, {
+        status: 200,
+        headers: {
+          "content-type": "application/json",
+          "content-encoding": "gzip",
+          "content-length": String(compressed.byteLength),
+        },
+      }),
+    );
+    const { upstream } = makeUpstream(baseUrl);
+
+    const response = await upstream.forward(proxyRequest());
+    const body = await response.text();
+
+    expect(response.status).toBe(200);
+    expect(body).toBe(payload);
+    expect(response.headers.get("content-encoding")).toBeNull();
+    expect(response.headers.get("content-length")).toBeNull();
+    expect(response.headers.get("content-type")).toBe("application/json");
+  });
+
+  test("a wire-gzipped SSE stream relays decoded chunk-by-chunk — no content-encoding reaches the client", async () => {
+    // The incident generalized to streaming: the boundary strip runs on every
+    // upstreamFetch response BEFORE the event-stream branch, so a provider
+    // compressing the SSE wire body still relays decoded events unlabeled —
+    // and Bun inflates incrementally, so events keep arriving as they are
+    // compressed, not end-loaded after the full body.
+    const { baseUrl } = startUpstream(() => gzippedSseResponse(["data: a\n\n", "data: b\n\n", "data: c\n\n"], 90));
+    const { upstream } = makeUpstream(baseUrl);
+
+    const response = await upstream.forward(proxyRequest());
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe("text/event-stream");
+    expect(response.headers.get("content-encoding")).toBeNull();
+    expect(response.headers.get("content-length")).toBeNull();
+
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder();
+    const arrivals: Array<{ at: number; text: string }> = [];
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      arrivals.push({ at: Date.now(), text: decoder.decode(value) });
+    }
+
+    expect(arrivals.map((a) => a.text)).toEqual(["data: a\n\n", "data: b\n\n", "data: c\n\n"]);
+    const gap = (arrivals[1]?.at ?? 0) - (arrivals[0]?.at ?? 0);
+    expect(gap).toBeGreaterThanOrEqual(50); // decoded incrementally, not end-loaded
   });
 
   test("relays a non-streaming 2xx response byte-for-byte, request body included", async () => {

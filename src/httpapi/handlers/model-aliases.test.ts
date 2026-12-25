@@ -243,7 +243,7 @@ interface Envelope {
 
 interface ManagedAliasBody {
   alias: string;
-  routes: { upstream: string; model: string; weight: number | null }[];
+  routes: { upstream: string; model: string; weight: number | null; priority: number | null; errorCooldownSeconds: number | null }[];
   balance: { strategy: string };
   limits: { context: number | null; output: number | null } | null;
   meta: { contextWindow: number | null; outputLimit: number | null; capabilities: Record<string, boolean> | null };
@@ -288,7 +288,9 @@ describe("GET /api/models and GET /api/models/:alias", () => {
     expect(listBody.models).toHaveLength(1);
     const entry = listBody.models[0] as ManagedAliasBody;
     expect(entry.alias).toBe("smart");
-    expect(entry.routes).toEqual([{ upstream: "ollama", model: "qwen2.5:7b-instruct", weight: null }]);
+    expect(entry.routes).toEqual([
+      { upstream: "ollama", model: "qwen2.5:7b-instruct", weight: null, priority: null, errorCooldownSeconds: null },
+    ]);
     expect(entry.balance).toEqual({ strategy: "round-robin" });
     expect(entry.limits).toBeNull();
     // The aggregate over the seeded slice: the route's aggregator-shaped
@@ -350,7 +352,7 @@ describe("POST /api/models", () => {
     expect(created.status).toBe(200);
     const createdBody = JSON.parse(await bodyText(created)) as ManagedAliasBody;
     expect(createdBody.alias).toBe("fast");
-    expect(createdBody.routes).toEqual([{ upstream: "openai", model: "gpt-4o", weight: null }]);
+    expect(createdBody.routes).toEqual([{ upstream: "openai", model: "gpt-4o", weight: null, priority: null, errorCooldownSeconds: null }]);
     expect(createdBody.limits).toEqual({ context: 64000, output: null });
     // The meta aggregate folds the route's own listing entry (128000) and then
     // takes the minimum with the entry's manual limits (64000) — the alias can
@@ -510,7 +512,7 @@ describe("PUT /api/models/:alias", () => {
     });
     expect(updated.status).toBe(200);
     const updatedBody = JSON.parse(await bodyText(updated)) as ManagedAliasBody;
-    expect(updatedBody.routes).toEqual([{ upstream: "openai", model: "gpt-4o", weight: null }]);
+    expect(updatedBody.routes).toEqual([{ upstream: "openai", model: "gpt-4o", weight: null, priority: null, errorCooldownSeconds: null }]);
     // The aggregate now folds the openai route's listing entry.
     expect(updatedBody.meta.contextWindow).toBe(128000);
     expect(updatedBody.meta.outputLimit).toBe(16384);
@@ -533,7 +535,7 @@ describe("PUT /api/models/:alias", () => {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         alias: null,
-        routes: [{ upstream: "openai", model: "gpt-4o", weight: null }],
+        routes: [{ upstream: "openai", model: "gpt-4o", weight: null, priority: null, errorCooldownSeconds: null }],
         balance: { strategy: "round-robin" },
         limits: null,
       }),
@@ -541,7 +543,7 @@ describe("PUT /api/models/:alias", () => {
     expect(cleared.status).toBe(200);
     const clearedBody = JSON.parse(await bodyText(cleared)) as ManagedAliasBody;
     expect(clearedBody.alias).toBe("smart");
-    expect(clearedBody.routes).toEqual([{ upstream: "openai", model: "gpt-4o", weight: null }]);
+    expect(clearedBody.routes).toEqual([{ upstream: "openai", model: "gpt-4o", weight: null, priority: null, errorCooldownSeconds: null }]);
     expect(clearedBody.limits).toBeNull();
 
     // a null single limit falls away; the view reports the absent dimension as null

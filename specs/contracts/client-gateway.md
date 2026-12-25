@@ -110,6 +110,23 @@ gateway ◀─ upstream response ── upstream ◀─ provider
 client ◀─ 200, upstream body byte-for-byte ── gateway
 ```
 
+Timing (ADR-021): when the addressed alias carries a `retry` block, the
+gateway may hold the request through additional routing passes before the
+first byte of the answer is written — a client's own request timeout must
+budget for `retries` + 1 passes plus `retries` fixed `intervalMs` pauses
+([configuration.md](../domains/configuration.md)). A disconnected client
+(the request's signal aborted) shortens the hold: the schedule ends at the
+first disconnect between or during passes — no further pass runs — and the
+accumulated error is written to the already-dead connection. The visible
+contract does
+not change: the eventual answer is exactly what a single-pass gateway would
+have relayed — a success or a relayed upstream failure byte-for-byte, or the
+`503 upstream_unavailable` envelope — and a servable answer (any success or
+relayed 4xx, including a `200` stream once it starts) is final: no pass
+follows it, so a client that has begun reading a response never sees it
+restart. Every gateway-generated failure keeps the one error envelope
+([Error Propagation](#error-propagation)).
+
 Model listing:
 
 ```

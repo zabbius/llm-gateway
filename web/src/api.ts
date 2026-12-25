@@ -209,11 +209,13 @@ export interface AliasMeta {
   readonly capabilities: AliasCapabilities | null;
 }
 
-/** One configured route of an alias — weight `null` unless weighted. */
+/** One configured route of an alias — `null` for the optional keys the entry does not carry. */
 export interface ModelRoute {
   readonly upstream: string;
   readonly model: string;
   readonly weight: number | null;
+  readonly priority: number | null;
+  readonly errorCooldownSeconds: number | null;
 }
 
 /** The manual token budgets of an alias entry — null when absent. */
@@ -222,12 +224,20 @@ export interface AliasLimits {
   readonly output: number | null;
 }
 
+/** The routing-retry policy of an alias entry (ADR-021) — null when absent;
+ * a present block always carries `retries` (the read mirror, like limits). */
+export interface AliasRetry {
+  readonly retries: number;
+  readonly intervalMs: number | null;
+}
+
 /** One managed alias entry as every list/detail/create/update answer serves it. */
 export interface ManagedModelAlias {
   readonly alias: string;
   readonly routes: readonly ModelRoute[];
-  readonly balance: { readonly strategy: "round-robin" | "weighted-round-robin" };
+  readonly balance: { readonly strategy: "round-robin" | "weighted-round-robin" | "priority" };
   readonly limits: AliasLimits | null;
+  readonly retry: AliasRetry | null;
   readonly meta: AliasMeta;
 }
 
@@ -236,26 +246,36 @@ export interface ModelAliasList {
   readonly models: readonly ManagedModelAlias[];
 }
 
-/** One route of a write request — weight only with the weighted strategy; `null` is an unweighted route. */
+/**
+ * One route of a write request — `weight` only with the weighted strategy,
+ * `priority` only with the priority strategy, `errorCooldownSeconds` under
+ * every strategy; `null` is an unset route key.
+ */
 export interface ModelRouteInput {
   readonly upstream: string;
   readonly model: string;
   readonly weight?: number | null;
+  readonly priority?: number | null;
+  readonly errorCooldownSeconds?: number | null;
 }
 
 /**
  * The create/update request body — the config entry's grammar: at least one
  * route, every `upstream` naming a configured upstream id, strategy/weight
- * consistency, limits positive integers (at least one of context/output).
+ * and strategy/priority consistency, limits positive integers (at least one
+ * of context/output), retry `retries` 1..10 with an optional `intervalMs`
+ * 0..60000 (a block without `retries` never validates).
  * `alias` is required on create; on update the path parameter owns it. A JSON
  * `null` is the key not set: a `null` `alias` is inherited like an omitted
- * one, and a `null` limit or `limits` block leaves the entry without it.
+ * one, and a `null` limit/`limits`/`retry` block leaves the entry without it
+ * (an update replaces limits and retry wholesale — absent block = removed).
  */
 export interface ModelAliasWriteRequest {
   readonly alias?: string | null;
   readonly routes: readonly ModelRouteInput[];
-  readonly balance: { readonly strategy: "round-robin" | "weighted-round-robin" };
+  readonly balance: { readonly strategy: "round-robin" | "weighted-round-robin" | "priority" };
   readonly limits?: { readonly context?: number | null; readonly output?: number | null } | null;
+  readonly retry?: { readonly retries: number; readonly intervalMs?: number | null } | null;
 }
 
 /** The `DELETE /api/models/:alias` answer. */

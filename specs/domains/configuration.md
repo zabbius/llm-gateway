@@ -171,9 +171,12 @@ interface AuthConfig {
 /**
  * Load-balancing strategies a `models` entry may select between. `round-robin`
  * rotates routes in config order (weights rejected); `weighted-round-robin`
- * repeats routes proportionally to their weight (weight required everywhere).
+ * repeats routes proportionally to their weight (weight required everywhere);
+ * `priority` always serves the highest-priority route first — equal
+ * priorities keep config order — and fails over down the tiers (priority
+ * required nowhere: absent means 0).
  */
-type BalanceStrategy = "round-robin" | "weighted-round-robin";
+type BalanceStrategy = "round-robin" | "weighted-round-robin" | "priority";
 
 /** One client credential entry. */
 interface ClientConfig {
@@ -193,6 +196,15 @@ interface ModelRouteConfig {
   model: string;
   /** positive integer; required on every route under weighted-round-robin, rejected under round-robin */
   weight?: number;
+  /** non-negative integer (default 0); the priority tier under the "priority" strategy, rejected under the rotation strategies */
+  priority?: number;
+  /**
+   * non-negative integer seconds (default 0); when > 0, any pre-first-byte
+   * failure — 5xx, a synthesized 502/504 envelope, a thrown forward, a 429 —
+   * closes the route for exactly this long, under every strategy
+   * ([ADR-020](../decisions/020-priority-balance-error-cooldown.md))
+   */
+  errorCooldownSeconds?: number;
 }
 
 /** Load-balancing options of a models entry; strategy is required when the block is present. */
@@ -214,6 +226,20 @@ interface ModelLimitsConfig {
   output?: number;
 }
 
+/**
+ * Optional routing-retry policy of a models entry ([ADR-021](../decisions/021-model-retry-policy.md)).
+ * A present block always states `retries` explicitly — the block without it
+ * never validates. The block governs the whole routing pass, not one HTTP
+ * attempt: every pass re-runs balancer selection, health checks and failover
+ * exactly like the first.
+ */
+interface ModelRetryConfig {
+  /** integer 1-10: repeat routing passes AFTER the first (up to retries+1 passes for one request) */
+  retries: number;
+  /** integer 0-60000: the fixed pause in milliseconds before EACH repeat pass; omitted or 0 → immediately */
+  intervalMs?: number;
+}
+
 /** One aliased, balanced model entry. */
 interface ModelConfig {
   /** client-facing model id; non-empty, no "/" and no whitespace (a model id is a single URL path segment); unique across the array */
@@ -224,6 +250,8 @@ interface ModelConfig {
   balance: ModelBalanceConfig;
   /** optional limits block; a present block always carries at least one of context/output */
   limits?: ModelLimitsConfig;
+  /** optional retry block ([ADR-021](../decisions/021-model-retry-policy.md)); a present block always carries the required retries */
+  retry?: ModelRetryConfig;
 }
 
 interface GatewayConfig {
@@ -284,9 +312,10 @@ interface RedactedGatewayConfig {
   }> | null; // null when the config carries no clients block
   models: Array<{
     alias: string; // verbatim
-    routes: Array<{ upstream: string; model: string; weight: number | null }>; // verbatim; weight null when absent
+    routes: Array<{ upstream: string; model: string; weight: number | null; priority: number | null; errorCooldownSeconds: number | null }>; // verbatim; null when absent
     balance: { strategy: BalanceStrategy }; // mirrors the config's balance block
     limits: { context: number | null; output: number | null } | null; // mirrors the config's optional limits block verbatim (not secret); null when the entry carries none
+    retry: { retries: number; intervalMs: number | null } | null; // mirrors the config's optional retry block verbatim (not secret, ADR-021); null when the entry carries none
   }> | null; // null when the config carries no models block
   upstreams: Array<{
     type: UpstreamType;
@@ -334,8 +363,9 @@ runtime mutation (ADR-013: POST/PUT/DELETE on /api/{upstreams,models,clients})
 - Upstream ids are unique across the whole `upstreams` array, independent of `type`.
 - Client names are unique across the whole `clients` array and model aliases are unique across the whole `models` array; an alias is a non-empty string without `/` and without whitespace — a model id is a single URL path segment ([ADR-008](../decisions/alias-table-routing.md)).
 - Every alias a client lists names a defined `models[].alias`, and every route's `upstream` names a registered `upstreams[].id` — a broken cross-block reference fails startup like any other config error.
-- A `balance` block always states `strategy` explicitly — the block without it never validates. An entry with the `weighted-round-robin` strategy carries a positive integer weight on every route; an entry with the `round-robin` strategy rejects route weights.
+- A `balance` block always states `strategy` explicitly — the block without it never validates. An entry with the `weighted-round-robin` strategy carries a positive integer weight on every route; an entry with the `round-robin` strategy rejects route weights. A `priority`-strategy entry rejects route weights and carries an optional non-negative integer `priority` per route (absent = 0); a route `priority` under a rotation strategy is rejected, never ignored. `errorCooldownSeconds` is a non-negative integer under every strategy ([ADR-020](../decisions/020-priority-balance-error-cooldown.md)) — the grammar's one opt-in health key.
 - A `limits` block, when present, always carries at least one of `context` / `output` — an empty block never validates — and both keys are positive integers when configured; unknown keys inside the block are rejected. The values travel with the entry as-is: the config layer validates and freezes them, the management view mirrors them verbatim (not secret).
+- A `retry` block, when present, always states `retries` explicitly — the block without it never validates ([ADR-021](../decisions/021-model-retry-policy.md)). `retries` counts the repeat ROUTING passes after the first (an integer in 1–10 — up to `retries` + 1 passes for one request, each pass re-running balancer selection, health checks and failover exactly like the first), and `intervalMs` is the fixed pause in milliseconds before EACH repeat pass (an integer in 0–60000; `0` or absent → the next pass starts immediately); unknown keys inside the block are rejected. An absent block means the feature is off — the first routing pass is the only one, exactly the pre-ADR-021 behavior. The block is not secret: the config layer validates and freezes the values, the management view mirrors them verbatim (`retry` the block or `null` when the entry carries none, an absent `intervalMs` as `null` — like `limits`), and a model write carries the block under the wholesale-replace rule (a `null` or absent block removes it).
 - The normalized config returned by validation is deep-frozen; a runtime mutation replaces it wholesale with the freshly validated, frozen snapshot — consumers always read an immutable view ([ADR-013](../decisions/runtime-management-crud.md) D2).
 - A runtime mutation reaches memory only after its write-back succeeded: the store reads the raw config file, replaces only the three mutable sections, writes a sibling temp file (file mode preserved) and renames it onto the config file — a same-directory, same-filesystem atomic replace — and rebuilds the in-memory snapshot only after that write ([ADR-013](../decisions/runtime-management-crud.md) D1). A validation problem or a failed write leaves both disk and memory untouched, and the file on disk and the state in memory never diverge. It is the gateway's only runtime file write.
 - A key written as JSON `null` is the key not set at every level of the grammar (`withoutNulls`, `src/config/schema.ts`): an optional key takes its default or stays absent (`logLevel: null` → `info`, `server.tls: null` → plain HTTP, `models[].limits: null` → no limits, a `null` route weight → an unweighted route, `tlsFingerprint: null` → no pin), a required key is reported missing exactly like an absent one, and an array element written as `null` is still a type error — the rule covers keys, not elements. The strict-key pass runs over the raw object, so an unknown key is reported even when its value is `null`.
@@ -394,6 +424,9 @@ The canonical, always-current example lives in `config.example.json` at the repo
 | `models[].limits` | no | JSON object carrying at least one of `context` / `output`; unknown keys rejected | Optional token-budget limits recorded with the entry; omitted → the entry carries none; an empty block never validates |
 | `models[].limits.context` | no (but at least one of `context` / `output` is required when `limits` is present) | positive integer | The model's context window in tokens |
 | `models[].limits.output` | no (same rule as `limits.context`) | positive integer | The model's maximum output in tokens |
+| `models[].retry` | no | JSON object with required `retries`; unknown keys rejected | Optional routing-retry policy of the entry ([ADR-021](../decisions/021-model-retry-policy.md)); omitted → the feature is off and the first routing pass is the only one |
+| `models[].retry.retries` | yes (when `retry` is present) | integer 1–10 | Repeat ROUTING passes after the first — up to `retries` + 1 passes for one request; each pass re-runs balancer selection, health checks and failover exactly like the first |
+| `models[].retry.intervalMs` | no (default `0`) | integer 0–60000 | The fixed pause in milliseconds before EACH repeat pass; `0` or omitted → the next pass starts immediately |
 | `logLevel` | no (default `info`) | one of `trace, debug, info, warning, error, none` | Verbosity of the pino logger; `none` silences log output |
 | `upstreams` | yes | array with at least one entry | The provider connections the gateway fronts; config order is preserved by the registry |
 | `upstreams[].type` | yes | a registered `UpstreamType` (`openai-compatible`; the submodule-mounted `opencode-free`) | Selects the upstream module that speaks the provider's dialect; each module's bundle declares the per-type keys its entries may carry — `openai-compatible` the field set below, `opencode-free` the optional ADR-015 `proxy` alone |
@@ -403,11 +436,11 @@ The canonical, always-current example lives in `config.example.json` at the repo
 | `upstreams[].tlsFingerprint` | no (default: absent) | optional; base64 (standard alphabet, optional padding) decoding to exactly 32 bytes — the SHA-256 digest of the upstream certificate's SPKI DER; surrounding whitespace tolerated, stripped at load; `null` or `""` is not set — the entry carries no key, never `null` or `""`; whitespace-only is a startup problem ([ADR-016](../decisions/uniform-optional-value-write-policy.md)) | TLS SPKI pin: set → the upstream accepts ONLY the pinned key, fail closed ([ADR-004](../decisions/per-upstream-tls-pinning.md)); absent / `null` / `""` → the system CA pool verifies the upstream; inert on a plain-http `baseUrl`; compute with `tools/tls-fingerprint.ts` |
 | `upstreams[].proxy` | no (default: absent) | optional; `null` or `""` → a direct connection; whitespace-only is a startup problem ([ADR-016](../decisions/uniform-optional-value-write-policy.md)); otherwise an `http:` or `socks5:` URL with a non-empty host, an explicit port in 1–65535, no username/password, and no path (beyond `/`), query or fragment — stored trimmed; an explicit `:80` is accepted (`new URL` elides a default port) | Outbound proxy the upstream's requests go through ([ADR-015](../decisions/per-upstream-outbound-proxy.md)); absent → a direct connection. Proxy credentials are never admitted — a `user:pass@` URL is a config error and the problem line never echoes the value. An `http:` value is handed to Bun's `fetch({ proxy })` as-is; a `socks5:` value is carried by the gateway's per-upstream loopback HTTP→SOCKS5 bridge (`upstreams/socks-bridge.ts`), because Bun 1.4.5's `fetch` rejects the scheme natively (`UnsupportedProxyProtocol`) — the config contract describes the URL space, not one client's capability |
 
-Unknown keys are rejected at every level — root, `server`, `server.tls`, `auth`, per-client, per-model (including the nested `routes`, `balance` and `limits` blocks), per-upstream — so typos fail loudly at startup.
+Unknown keys are rejected at every level — root, `server`, `server.tls`, `auth`, per-client, per-model (including the nested `routes`, `balance`, `limits` and `retry` blocks), per-upstream — so typos fail loudly at startup.
 
 ### Example file
 
-`config.example.json` (repo root, next to `README.md`) is the canonical example config and a copy-paste starting point: copying it to `config.json` yields a valid config. It contains every supported option — optional keys included, each upstream entry showing the optional `tlsFingerprint` as a syntactically valid placeholder pin to be replaced with the real value from `tools/tls-fingerprint.ts`, and the optional `proxy` as `null` (the direct-connection default — set an `http://host:port` URL to route that entry through a forward proxy, [ADR-015](../decisions/per-upstream-outbound-proxy.md)) — and one upstream entry per registered upstream `type`. The `tls` block ships `enabled: false` with placeholder `./tls/*.pem` paths (the pair `tools/generate-tls-cert.sh` writes), so the copied example still boots as plain HTTP. The `auth` block ships `enabled: false` with a syntactically valid placeholder hash — flip `enabled` to `true` with a real hash from `tools/hash-password.ts` to switch the gate on ([ADR-007](../decisions/gateway-auth.md)). The `clients` block ships one entry with a placeholder client key, and the `models` block ships two aliases demonstrating both balance strategies — a `weighted-round-robin` entry with weights on every route and a `round-robin` entry without weights — each carrying a `limits` block (both `context` and `output`) to document the optional limits keys — all referencing the sample upstreams, so the copied example validates including the cross-block references. The file is pure JSON — JSON comments and extra description keys would fail the strict validation, so field descriptions live in the schema table above.
+`config.example.json` (repo root, next to `README.md`) is the canonical example config and a copy-paste starting point: copying it to `config.json` yields a valid config. It contains every supported option — optional keys included, each upstream entry showing the optional `tlsFingerprint` as a syntactically valid placeholder pin to be replaced with the real value from `tools/tls-fingerprint.ts`, and the optional `proxy` as `null` (the direct-connection default — set an `http://host:port` URL to route that entry through a forward proxy, [ADR-015](../decisions/per-upstream-outbound-proxy.md)) — and one upstream entry per registered upstream `type`. The `tls` block ships `enabled: false` with placeholder `./tls/*.pem` paths (the pair `tools/generate-tls-cert.sh` writes), so the copied example still boots as plain HTTP. The `auth` block ships `enabled: false` with a syntactically valid placeholder hash — flip `enabled` to `true` with a real hash from `tools/hash-password.ts` to switch the gate on ([ADR-007](../decisions/gateway-auth.md)). The `clients` block ships one entry with a placeholder client key, and the `models` block ships two aliases demonstrating both balance strategies — a `weighted-round-robin` entry with weights on every route and a `round-robin` entry without weights — each carrying a `limits` block (both `context` and `output`) and a `retry` block (the weighted entry showing both `retries` and `intervalMs`, the round-robin entry `retries` alone) to document the optional limits and retry keys — all referencing the sample upstreams, so the copied example validates including the cross-block references. The file is pure JSON — JSON comments and extra description keys would fail the strict validation, so field descriptions live in the schema table above.
 
 The example is part of the schema contract and is updated in the same change as `src/config/schema.ts`:
 
@@ -445,6 +478,7 @@ All problems for one start are printed to stderr, one error line each (via the l
 - `models[].routes[].upstream` missing, empty, or naming an unknown `upstreams[].id`; `models[].routes[].model` missing or empty; `models[].routes[].weight` not a positive integer, missing under the `weighted-round-robin` strategy, or present under the `round-robin` strategy;
 - `models[].balance` missing, not a JSON object, or carrying an unknown key; `models[].balance.strategy` missing or not one of the two registered strategies — the valid values are listed;
 - `models[].limits` not a JSON object, carrying an unknown key (the valid key set is listed), empty (neither `context` nor `output`), or a `context` / `output` that is not a positive integer;
+- `models[].retry` not a JSON object, carrying an unknown key (the valid key set is listed), missing `retries` (a present block always states it), a `retries` that is not an integer in 1–10, or an `intervalMs` that is not an integer in 0–60000 ([ADR-021](../decisions/021-model-retry-policy.md));
 - `upstreams` empty or not an array;
 - unknown upstream `type` — lists the registered types;
 - `id` missing, malformed (grammar `^[a-z0-9][a-z0-9-]*$` — uppercase, `_`, or `/` rejected), or duplicated — duplicates are named;

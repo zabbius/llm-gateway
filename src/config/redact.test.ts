@@ -195,6 +195,14 @@ describe("redactedConfigView", () => {
           ],
           balance: { strategy: "weighted-round-robin" as const },
         },
+        {
+          alias: "tiered",
+          routes: [
+            { upstream: "openai-main", model: "gpt-4o", priority: 2 },
+            { upstream: "openai-main", model: "gpt-4o-mini", priority: 1, errorCooldownSeconds: 30 },
+          ],
+          balance: { strategy: "priority" as const },
+        },
       ],
     };
     const view = redactedConfigView(config);
@@ -203,11 +211,28 @@ describe("redactedConfigView", () => {
       {
         alias: "smart",
         routes: [
-          { upstream: "openai-main", model: "gpt-4o", weight: 3 },
-          { upstream: "openai-main", model: "gpt-4o-mini", weight: null },
+          { upstream: "openai-main", model: "gpt-4o", weight: 3, priority: null, errorCooldownSeconds: null },
+          {
+            upstream: "openai-main",
+            model: "gpt-4o-mini",
+            weight: null,
+            priority: null,
+            errorCooldownSeconds: null,
+          },
         ],
         balance: { strategy: "weighted-round-robin" },
         limits: null,
+        retry: null,
+      },
+      {
+        alias: "tiered",
+        routes: [
+          { upstream: "openai-main", model: "gpt-4o", weight: null, priority: 2, errorCooldownSeconds: null },
+          { upstream: "openai-main", model: "gpt-4o-mini", weight: null, priority: 1, errorCooldownSeconds: 30 },
+        ],
+        balance: { strategy: "priority" },
+        limits: null,
+        retry: null,
       },
     ]);
     const inputModel = config.models[0];
@@ -255,6 +280,46 @@ describe("redactedConfigView", () => {
       ],
     });
     expect(view.models?.[0]?.limits).toBeNull();
+  });
+
+  test("a retry block mirrors verbatim; a retries-only block reports null for the absent intervalMs", () => {
+    const config = {
+      ...normalized(entry()),
+      models: [
+        {
+          alias: "smart",
+          routes: [{ upstream: "openai-main", model: "gpt-4o" }],
+          balance: { strategy: "round-robin" as const },
+          retry: { retries: 2, intervalMs: 1000 },
+        },
+        {
+          alias: "fast",
+          routes: [{ upstream: "openai-main", model: "gpt-4o-mini" }],
+          balance: { strategy: "round-robin" as const },
+          retry: { retries: 3 },
+        },
+      ],
+    };
+    const view = redactedConfigView(config);
+
+    expect(view.models?.[0]?.retry).toEqual({ retries: 2, intervalMs: 1000 });
+    expect(view.models?.[1]?.retry).toEqual({ retries: 3, intervalMs: null });
+    // the retry block is not secret, but it is still copied, never shared
+    expect(view.models?.[0]?.retry).not.toBe(config.models[0]?.retry);
+  });
+
+  test("a model entry without a retry block reports null retry", () => {
+    const view = redactedConfigView({
+      ...normalized(entry()),
+      models: [
+        {
+          alias: "fast",
+          routes: [{ upstream: "openai-main", model: "gpt-4o-mini" }],
+          balance: { strategy: "round-robin" as const },
+        },
+      ],
+    });
+    expect(view.models?.[0]?.retry).toBeNull();
   });
 
   test("no clients/models blocks report null — absent means absent, never an empty list", () => {

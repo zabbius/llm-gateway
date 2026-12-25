@@ -41,6 +41,22 @@
  * final. A `forward()` rejection stays a contract violation mapped by the
  * app's error middleware (502 envelope).
  *
+ * Routing-pass retry (ADR-021): when the alias's config carries a `retry`
+ * block, a routing pass that ends on an error — failover exhaustion (the
+ * relayed last upstream failure) or the 503 all-open answer — is followed,
+ * after the fixed `intervalMs` pause, by a full repeat pass that re-runs
+ * routing exactly like a new request: the tried-set reset, the same
+ * affinity key, the health state a new request would see (the policy is
+ * read per request through the rebuildable table, so a hot-applied change
+ * governs the very next request). A servable answer — a success or a
+ * relayed 4xx — is final: no repeat pass follows it, and a streamed answer
+ * stays final even when the stream later truncates. After `retries` repeat
+ * passes the accumulated error is relayed unchanged — byte-for-byte the
+ * answer the single-pass gateway would have given. A client that
+ * disconnects between or during passes ends the schedule early: no further
+ * pass runs, and the accumulated error is what the dead connection would
+ * have received.
+ *
  * Session affinity (ADR-009): every attempt of a request carries the same
  * affinity key — `X-Session-Id` header, else the `user` body field or
  * multipart form part — so a keyed request lands on its bound route whenever
@@ -356,20 +372,74 @@ async function multipartPlan(raw: Request, maxBodyBytes: number): Promise<Reques
   };
 }
 
+/**
+ * The pause between repeat routing passes (ADR-021) as an injection point:
+ * production sleeps on the default timer; tests substitute a recording
+ * fake, so the fixed `intervalMs` pause is asserted rather than awaited.
+ */
+export type SleepFn = (ms: number) => Promise<void>;
+
+/** The production sleep: the fixed pause on the default timer. */
+const defaultSleep: SleepFn = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * The fixed pause before a repeat pass (ADR-021), raced against the client's
+ * disconnect: resolves `true` when the interval elapsed — or none was due —
+ * and the repeat pass may start, `false` when the request's signal aborted,
+ * before or during the pause, so the caller ends the schedule instead of
+ * contacting upstreams for a client no longer listening.
+ */
+const pauseBeforeRepeatPass = async (
+  signal: AbortSignal,
+  intervalMs: number,
+  sleep: SleepFn,
+): Promise<boolean> => {
+  if (signal.aborted) return false;
+  if (intervalMs <= 0) return true;
+  let abortReached = () => {};
+  const aborted = new Promise<void>((resolve) => {
+    abortReached = () => resolve();
+  });
+  signal.addEventListener("abort", abortReached, { once: true });
+  try {
+    await Promise.race([sleep(intervalMs), aborted]);
+  } finally {
+    signal.removeEventListener("abort", abortReached);
+  }
+  return !signal.aborted;
+};
+
+/**
+ * One routing pass's outcome (ADR-021): the response the client receives
+ * when no repeat pass follows, and whether the pass ended on a retryable
+ * failure — failover exhaustion (the retained last upstream failure) or the
+ * 503 all-open answer. A servable answer — a success or a relayed 4xx — is
+ * never retryable: once the dispatch can hand the response to the client,
+ * it is final.
+ */
+interface PassOutcome {
+  /** The pass's answer, relayed unchanged when no repeat pass follows. */
+  readonly response: Response;
+  /** Whether the pass ended on an error the retry policy may repeat. */
+  readonly retryable: boolean;
+}
+
 export function handleChatCompletions(
   table: RoutingTable,
   logger: pino.Logger,
   maxBodyBytes: number,
+  sleep: SleepFn = defaultSleep,
 ): Handler<GatewayEnv> {
-  return dispatch(table, logger, jsonMethod("chat/completions"), maxBodyBytes, jsonPlan);
+  return dispatch(table, logger, jsonMethod("chat/completions"), maxBodyBytes, jsonPlan, sleep);
 }
 
 export function handleCompletions(
   table: RoutingTable,
   logger: pino.Logger,
   maxBodyBytes: number,
+  sleep: SleepFn = defaultSleep,
 ): Handler<GatewayEnv> {
-  return dispatch(table, logger, jsonMethod("completions"), maxBodyBytes, jsonPlan);
+  return dispatch(table, logger, jsonMethod("completions"), maxBodyBytes, jsonPlan, sleep);
 }
 
 /**
@@ -385,8 +455,9 @@ export function handleModelScopedJsonMethod(
   table: RoutingTable,
   logger: pino.Logger,
   maxBodyBytes: number,
+  sleep: SleepFn = defaultSleep,
 ): Handler<GatewayEnv> {
-  return dispatch(table, logger, jsonMethod(upstreamPath), maxBodyBytes, jsonPlan);
+  return dispatch(table, logger, jsonMethod(upstreamPath), maxBodyBytes, jsonPlan, sleep);
 }
 
 /**
@@ -402,8 +473,9 @@ export function handleModelScopedMultipartMethod(
   table: RoutingTable,
   logger: pino.Logger,
   maxBodyBytes: number,
+  sleep: SleepFn = defaultSleep,
 ): Handler<GatewayEnv> {
-  return dispatch(table, logger, multipartMethod(upstreamPath), maxBodyBytes, multipartPlan);
+  return dispatch(table, logger, multipartMethod(upstreamPath), maxBodyBytes, multipartPlan, sleep);
 }
 
 /**
@@ -418,6 +490,7 @@ function dispatch(
   upstreamPath: string,
   maxBodyBytes: number,
   readPlan: (raw: Request, maxBodyBytes: number) => Promise<RequestBodyPlan | Response>,
+  sleep: SleepFn,
 ): Handler<GatewayEnv> {
   const logger = parentLogger.child({ component: "router" });
 
@@ -451,132 +524,188 @@ function dispatch(
       "dispatch — request accepted",
     );
 
-    // The failover loop (specs/domains/load-balancing.md): one upstream per
-    // attempt, advancing through the eligible routes until one answers with
-    // something that is not a pre-first-byte failure. `tried` carries the
-    // route ids this request already failed on; the body stream is rebuilt
-    // per attempt (a consumed ReadableStream cannot be forwarded twice).
+    // The routing-pass retry policy (ADR-021): read per request through the
+    // rebuildable table — a hot-applied policy change governs the very next
+    // request — and only after the 404/403 gates above (an unconfigured
+    // alias has no policy by definition). `retries` counts the repeat
+    // passes AFTER the first; `intervalMs` is the fixed pause before each
+    // repeat pass. Without the block the first pass is the only one —
+    // byte-for-byte the pre-ADR-021 dispatch.
+    const policy = table.retryPolicy(alias);
+    const maxPasses = (policy?.retries ?? 0) + 1;
+    const intervalMs = policy?.intervalMs ?? 0;
+
     const affinityKey = plan.affinityKey; // ADR-009: X-Session-Id, else user, else the derived conversation key
     const affinityPrefixes = plan.affinityPrefixes; // derived keys only: continuation candidates for the table
-    const tried = new Set<string>();
-    let lastFailure: Response | undefined;
 
-    for (;;) {
-      const selection = table.select(alias, tried, affinityKey, affinityPrefixes);
-      if (selection === null) {
-        if (lastFailure !== undefined) {
-          // Every eligible route failed within this request: the last
-          // upstream failure is the answer — relayed unchanged, exactly as
-          // the single-upstream mapping would have delivered it.
-          log.debug(
-            { alias, attempts: tried.size, upstreamId: c.get("upstreamId") },
-            "every eligible route failed — relaying the last upstream failure",
+    // One failover pass (specs/domains/load-balancing.md): one upstream per
+    // attempt, advancing through the eligible routes until one answers with
+    // something that is not a pre-first-byte failure. `tried` carries the
+    // route ids this pass already failed on — fresh per pass, so a repeat
+    // pass re-runs selection exactly like a new request (ADR-021); the body
+    // stream is rebuilt per attempt (a consumed ReadableStream cannot be
+    // forwarded twice).
+    const runPass = async (): Promise<PassOutcome> => {
+      const tried = new Set<string>();
+      let lastFailure: Response | undefined;
+
+      for (;;) {
+        const selection = table.select(alias, tried, affinityKey, affinityPrefixes);
+        if (selection === null) {
+          if (lastFailure !== undefined) {
+            // Every eligible route failed within this pass: the last
+            // upstream failure is the pass's answer — relayed unchanged
+            // when no repeat pass follows (ADR-021), exactly as the
+            // single-upstream mapping would have delivered it.
+            log.debug(
+              { alias, attempts: tried.size, upstreamId: c.get("upstreamId") },
+              "every eligible route failed — the pass ends on the last upstream failure",
+            );
+            return { response: lastFailure, retryable: true };
+          }
+          // Nothing was eligible from the start: every route of the alias is
+          // circuit-open (cooldown or half-open probe in flight) — answered
+          // without any upstream contact. On a repeat pass (ADR-021) the
+          // context still carries the previous pass's last resolved
+          // upstream — cleared here so the request-handled line attributes
+          // this no-contact answer to no upstream.
+          c.set("upstreamId", undefined);
+          log.warn({ alias }, "no healthy route for the alias — answering 503 without upstream contact");
+          log.trace(
+            { alias, ...plan.affinityTrace, routes: table.healthSnapshot(alias, affinityKey) },
+            "503 forensics — per-route health and affinity state at selection time",
           );
-          return lastFailure;
+          return { response: serviceUnavailableResponse(alias), retryable: true };
         }
-        // Nothing was eligible from the start: every route of the alias is
-        // circuit-open (cooldown or half-open probe in flight) — answered
-        // without any upstream contact.
-        log.warn({ alias }, "no healthy route for the alias — answering 503 without upstream contact");
-        log.trace(
-          { alias, ...plan.affinityTrace, routes: table.healthSnapshot(alias, affinityKey) },
-          "503 forensics — per-route health and affinity state at selection time",
-        );
-        return serviceUnavailableResponse(alias);
-      }
 
-      c.set("upstreamId", selection.upstream.id);
-      log.debug(
-        {
-          alias,
-          upstreamId: selection.upstream.id,
-          upstreamModel: selection.upstreamModel,
-          upstreamPath,
-          attempt: tried.size + 1,
-        },
-        "alias resolved — forwarding",
-      );
-
-      // The only transformation: the body's model becomes the selected
-      // route's provider-native model (D3); everything else is forwarded
-      // as received — re-serialized JSON, or the multipart form rebuilt at
-      // a fresh boundary with its other parts byte-for-byte (ADR-019 D6).
-      const { body, headers } = plan.attempt(selection.upstreamModel);
-      const request: ProxyRequest = {
-        path: upstreamPath,
-        method: "POST",
-        body: new Response(body).body ?? undefined,
-        headers,
-      };
-
-      let response: Response;
-      const attemptStarted = Date.now();
-      try {
-        // The upstream never rejects — it answers with a relayed upstream
-        // response or a synthesized 502/504 envelope
-        // (specs/domains/upstreams/upstream-contract.md). A rejection is a
-        // contract violation: mark the route failed, then let the app's
-        // error middleware map it (the single error-mapping place).
-        response = await selection.upstream.forward(request);
-      } catch (error) {
-        table.report(selection, false, affinityKey, affinityPrefixes);
-        log.warn(
-          { alias, upstreamId: selection.upstream.id, reason: describe(error) },
-          "upstream forward rejected — route marked failed",
-        );
-        throw error;
-      }
-      const attemptMs = Date.now() - attemptStarted;
-      log.trace(
-        {
-          alias,
-          upstreamId: selection.upstream.id,
-          routeId: selection.routeId,
-          attempt: tried.size + 1,
-          upstreamBodyBytes: body.byteLength,
-          upstreamBodySha: sha12(body),
-          status: response.status,
-          contentType: response.headers.get("content-type") ?? undefined,
-          retryAfterSeconds: retryAfterSecondsOf(response.headers),
-          attemptMs,
-        },
-        "upstream attempt completed",
-      );
-      if (isPreFirstByteFailure(response)) {
-        // Pre-first-byte failure: the attempt fails over to the next eligible
-        // route. Whether it also poisons the route's health is the failure's
-        // class — a relayed 429 is a quota refusal (the route is reachable;
-        // the refusal names the session or budget), only a 5xx proves the
-        // route broken (specs/domains/load-balancing.md). The failed response
-        // is retained as the relay candidate for failover exhaustion; the
-        // failure it supersedes is discarded (its body cancelled — the
-        // client would never have seen it).
-        table.report(selection, false, affinityKey, affinityPrefixes, {
-          status: response.status,
-          poisoning: isRoutePoisoningFailure(response),
-        });
-        tried.add(selection.routeId);
-        if (lastFailure !== undefined) void lastFailure.body?.cancel();
-        lastFailure = response;
-        log.warn(
+        c.set("upstreamId", selection.upstream.id);
+        log.debug(
           {
             alias,
             upstreamId: selection.upstream.id,
             upstreamModel: selection.upstreamModel,
-            status: response.status,
-            retryAfterSeconds: retryAfterSecondsOf(response.headers),
-            attempt: tried.size,
+            upstreamPath,
+            attempt: tried.size + 1,
           },
-          "pre-first-byte upstream failure — failing over to the next route",
+          "alias resolved — forwarding",
         );
-        continue;
-      }
 
-      // A servable answer — relay unchanged; once this crosses to the client
-      // (or streams) there is no failover (specs/domains/load-balancing.md).
-      table.report(selection, true, affinityKey, affinityPrefixes);
-      if (lastFailure !== undefined) void lastFailure.body?.cancel();
-      return response;
+        // The only transformation: the body's model becomes the selected
+        // route's provider-native model (D3); everything else is forwarded
+        // as received — re-serialized JSON, or the multipart form rebuilt at
+        // a fresh boundary with its other parts byte-for-byte (ADR-019 D6).
+        const { body, headers } = plan.attempt(selection.upstreamModel);
+        const request: ProxyRequest = {
+          path: upstreamPath,
+          method: "POST",
+          body: new Response(body).body ?? undefined,
+          headers,
+        };
+
+        let response: Response;
+        const attemptStarted = Date.now();
+        try {
+          // The upstream never rejects — it answers with a relayed upstream
+          // response or a synthesized 502/504 envelope
+          // (specs/domains/upstreams/upstream-contract.md). A rejection is a
+          // contract violation: mark the route failed, then let the app's
+          // error middleware map it (the single error-mapping place).
+          response = await selection.upstream.forward(request);
+        } catch (error) {
+          table.report(selection, false, affinityKey, affinityPrefixes);
+          log.warn(
+            { alias, upstreamId: selection.upstream.id, reason: describe(error) },
+            "upstream forward rejected — route marked failed",
+          );
+          throw error;
+        }
+        const attemptMs = Date.now() - attemptStarted;
+        log.trace(
+          {
+            alias,
+            upstreamId: selection.upstream.id,
+            routeId: selection.routeId,
+            attempt: tried.size + 1,
+            upstreamBodyBytes: body.byteLength,
+            upstreamBodySha: sha12(body),
+            status: response.status,
+            contentType: response.headers.get("content-type") ?? undefined,
+            retryAfterSeconds: retryAfterSecondsOf(response.headers),
+            attemptMs,
+          },
+          "upstream attempt completed",
+        );
+        if (isPreFirstByteFailure(response)) {
+          // Pre-first-byte failure: the attempt fails over to the next eligible
+          // route. Whether it also poisons the route's health is the failure's
+          // class — a relayed 429 is a quota refusal (the route is reachable;
+          // the refusal names the session or budget), only a 5xx proves the
+          // route broken (specs/domains/load-balancing.md). The failed response
+          // is retained as the relay candidate for failover exhaustion; the
+          // failure it supersedes is discarded (its body cancelled — the
+          // client would never have seen it).
+          table.report(selection, false, affinityKey, affinityPrefixes, {
+            status: response.status,
+            poisoning: isRoutePoisoningFailure(response),
+          });
+          tried.add(selection.routeId);
+          if (lastFailure !== undefined) void lastFailure.body?.cancel();
+          lastFailure = response;
+          log.warn(
+            {
+              alias,
+              upstreamId: selection.upstream.id,
+              upstreamModel: selection.upstreamModel,
+              status: response.status,
+              retryAfterSeconds: retryAfterSecondsOf(response.headers),
+              attempt: tried.size,
+            },
+            "pre-first-byte upstream failure — failing over to the next route",
+          );
+          continue;
+        }
+
+        // A servable answer — final at the pass level too (ADR-021): relay
+        // unchanged; once this crosses to the client (or streams) there is
+        // no failover and no repeat pass.
+        table.report(selection, true, affinityKey, affinityPrefixes);
+        if (lastFailure !== undefined) void lastFailure.body?.cancel();
+        return { response, retryable: false };
+      }
+    };
+
+    // The routing-pass loop (ADR-021): pass 1 runs exactly like the
+    // pre-ADR-021 dispatch; a failed pass may be followed by up to
+    // `retries` repeat passes, each after the fixed `intervalMs` pause —
+    // the pass failure line and the repeat-pass line carry only log-safe
+    // fields (alias, the relayed status, the pass counters — SECURITY.md:
+    // never bodies, never credentials). The pause races the client's
+    // signal: a request disconnected between or during passes ends the
+    // schedule right there — no further pass contacts upstreams for a
+    // connection nobody reads from — and the accumulated error is relayed
+    // unchanged, exactly the answer the passes run out would have given.
+    // A scheduled repeat pass discards the failed pass's unsent answer
+    // (cancelled after the pause, before the next pass starts fresh).
+    const signal = c.req.raw.signal;
+    for (let pass = 1; ; pass++) {
+      const outcome = await runPass();
+      if (!outcome.retryable || pass >= maxPasses) {
+        return outcome.response;
+      }
+      log.warn(
+        { alias, status: outcome.response.status, pass, maxPasses },
+        "routing pass failed — repeat pass scheduled",
+      );
+      const elapsed = await pauseBeforeRepeatPass(signal, intervalMs, sleep);
+      if (!elapsed) {
+        log.info(
+          { alias, pass, maxPasses },
+          "client disconnected — the repeat pass schedule ends on the accumulated error",
+        );
+        return outcome.response;
+      }
+      void outcome.response.body?.cancel();
+      log.info({ alias, pass: pass + 1, maxPasses, intervalMs }, "retry routing pass starting");
     }
   };
 }

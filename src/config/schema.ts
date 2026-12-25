@@ -15,7 +15,7 @@
  *
  * The schema is strict: unknown keys are rejected at every level — root,
  * `server`, `server.tls`, `auth`, per-client, per-model (including the nested
- * `routes`, `balance` and `limits` blocks), per-upstream — so typos fail
+ * `routes`, `balance`, `limits` and `retry` blocks), per-upstream — so typos fail
  * loudly at startup. Validation is total — every problem of one config is
  * collected and reported together, never the first one only. Cross-block
  * references
@@ -180,9 +180,12 @@ export const LOG_LEVELS = ["trace", "debug", "info", "warning", "error", "none"]
  * Load-balancing strategies a `models` entry's `balance` block may select
  * between. `"round-robin"` rotates routes in config order and rejects route
  * weights; `"weighted-round-robin"` requires a positive integer `weight` on
- * every route and repeats routes proportionally to their weight.
+ * every route and repeats routes proportionally to their weight;
+ * `"priority"` always serves the highest-priority route first (equal
+ * priorities — any of them: the schedule keeps config order within a tier)
+ * and fails over down the tiers (specs/domains/load-balancing.md).
  */
-export const BALANCE_STRATEGIES = ["round-robin", "weighted-round-robin"] as const;
+export const BALANCE_STRATEGIES = ["round-robin", "weighted-round-robin", "priority"] as const;
 
 export type BalanceStrategy = (typeof BALANCE_STRATEGIES)[number];
 
@@ -325,6 +328,21 @@ export interface ModelRouteConfig {
    * strategy is "weighted-round-robin", rejected when it is "round-robin".
    */
   weight?: number;
+  /**
+   * Non-negative integer priority (default 0): the route's tier under the
+   * "priority" balance strategy — the higher serves first, equal priorities
+   * keep config order. Valid only under that strategy; rejected under the
+   * rotation strategies (specs/domains/load-balancing.md).
+   */
+  priority?: number;
+  /**
+   * Non-negative integer seconds (default 0): when > 0, the route is closed
+   * for exactly this long on the FIRST failed attempt of any pre-first-byte
+   * class (a thrown forward, a synthesized 502/504 envelope, a relayed 5xx
+   * or 429) — valid under every strategy. 0 keeps the built-in threshold
+   * health unchanged (specs/domains/load-balancing.md).
+   */
+  errorCooldownSeconds?: number;
 }
 
 /** Load-balancing options of a `models` entry (`balance` in the config file). */
@@ -350,6 +368,22 @@ export interface ModelLimitsConfig {
   output?: number;
 }
 
+/**
+ * Optional routing-retry policy of a `models` entry (`retry` in the config
+ * file, ADR-021). A present block always states `retries` explicitly — like
+ * `balance.strategy`, the block without it never validates — while
+ * `intervalMs` is optional. The block governs the whole routing pass, not one
+ * HTTP attempt: every pass re-runs balancer selection, health checks and
+ * failover exactly like the first. The config layer only validates and
+ * freezes the values.
+ */
+export interface ModelRetryConfig {
+  /** integer 1..MAX_MODEL_RETRIES: repeat routing passes AFTER the first (up to retries + 1 passes for one request) */
+  retries: number;
+  /** integer 0..MAX_RETRY_INTERVAL_MS: the fixed pause in milliseconds before EACH repeat pass; omitted or 0 → immediately */
+  intervalMs?: number;
+}
+
 /** One aliased, balanced model entry of the `models` array. */
 export interface ModelConfig {
   /** client-facing model id; matches MODEL_ALIAS_PATTERN (no "/", no whitespace); unique across the array */
@@ -360,6 +394,8 @@ export interface ModelConfig {
   balance: ModelBalanceConfig;
   /** optional limits block; a present block always carries at least one of `context`/`output` */
   limits?: ModelLimitsConfig;
+  /** optional retry block; a present block always carries the required `retries` */
+  retry?: ModelRetryConfig;
 }
 
 /** The config file shape as parsed from JSON. */
@@ -414,10 +450,26 @@ export const SERVER_KEYS: readonly string[] = ["listen", "maxRequestBodyBytes", 
 export const TLS_KEYS: readonly string[] = ["enabled", "cert", "key"];
 export const AUTH_KEYS: readonly string[] = ["enabled", "user", "passwordHash"];
 export const CLIENT_KEYS: readonly string[] = ["name", "apiKey", "models"];
-export const MODEL_KEYS: readonly string[] = ["alias", "routes", "balance", "limits"];
-export const MODEL_ROUTE_KEYS: readonly string[] = ["upstream", "model", "weight"];
+export const MODEL_KEYS: readonly string[] = ["alias", "routes", "balance", "limits", "retry"];
+export const MODEL_ROUTE_KEYS: readonly string[] = ["upstream", "model", "weight", "priority", "errorCooldownSeconds"];
 export const BALANCE_KEYS: readonly string[] = ["strategy"];
 export const LIMITS_KEYS: readonly string[] = ["context", "output"];
+export const RETRY_KEYS: readonly string[] = ["retries", "intervalMs"];
+
+/**
+ * The inclusive upper bound the schema accepts for `models[].retry.retries`
+ * (repeat routing passes after the first — at most MAX_MODEL_RETRIES + 1
+ * passes for one request): a block above it fails startup instead of silently
+ * multiplying the per-request fan-out.
+ */
+export const MAX_MODEL_RETRIES = 10;
+
+/**
+ * The inclusive upper bound the schema accepts for `models[].retry.intervalMs`
+ * (the fixed pause in milliseconds before each repeat routing pass): a larger
+ * pause fails startup instead of silently stretching one request's latency.
+ */
+export const MAX_RETRY_INTERVAL_MS = 60000;
 
 /**
  * A PHC-format password hash prefix (ADR-007): `$argon2id$…` / `$argon2i$…` /
@@ -518,6 +570,11 @@ export function isPositiveWeight(value: unknown): value is number {
   return isPositiveInteger(value);
 }
 
+/** True when `value` is a non-negative integer (route `priority`, `errorCooldownSeconds`). */
+export function isNonNegativeInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0;
+}
+
 /** True when `value` is a `"host:port"` string with a port in 1–65535. */
 export function isListen(value: string): boolean {
   const match = LISTEN_PATTERN.exec(value);
@@ -536,6 +593,25 @@ export function isValidMaxRequestBodyBytes(value: unknown): value is number {
   return (
     typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= MAX_REQUEST_BODY_BYTES_LIMIT
   );
+}
+
+/**
+ * True when `value` is a usable retry count: an integer in
+ * 1..MAX_MODEL_RETRIES (repeat routing passes after the first). A
+ * syntactically wrong count fails config validation — typos fail loudly at
+ * startup, never at the first retried request (specs/domains/configuration.md).
+ */
+export function isValidRetryCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= MAX_MODEL_RETRIES;
+}
+
+/**
+ * True when `value` is a usable retry interval: an integer in
+ * 0..MAX_RETRY_INTERVAL_MS (milliseconds; 0 → the next routing pass starts
+ * immediately).
+ */
+export function isValidRetryIntervalMs(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= MAX_RETRY_INTERVAL_MS;
 }
 
 /** True when `value` parses as an absolute http(s) URL. */
@@ -929,6 +1005,18 @@ export function validateGatewayConfig(
             problems.push(`models[${index}]: routes[${routeIndex}]: weight must be a positive integer`);
           }
 
+          const priority = route.priority;
+          if (priority !== undefined && !isNonNegativeInteger(priority)) {
+            problems.push(`models[${index}]: routes[${routeIndex}]: priority must be a non-negative integer`);
+          }
+
+          const errorCooldownSeconds = route.errorCooldownSeconds;
+          if (errorCooldownSeconds !== undefined && !isNonNegativeInteger(errorCooldownSeconds)) {
+            problems.push(
+              `models[${index}]: routes[${routeIndex}]: errorCooldownSeconds must be a non-negative integer`,
+            );
+          }
+
           if (
             typeof routeUpstream === "string" &&
             routeUpstream.length > 0 &&
@@ -981,7 +1069,15 @@ export function validateGatewayConfig(
               );
             } else if (!weighted && route.weight !== undefined) {
               problems.push(
-                `models[${index}]: routes[${routeIndex}]: weight is only valid when the balance strategy is "weighted-round-robin" (strategy is "round-robin")`,
+                `models[${index}]: routes[${routeIndex}]: weight is only valid when the balance strategy is "weighted-round-robin" (strategy is ${shown(strategy)})`,
+              );
+            }
+            // Strategy/priority consistency: the priority tiers belong to the
+            // "priority" strategy alone — a configured priority under a
+            // rotation strategy is a config error, never silently ignored.
+            if (strategy !== "priority" && route.priority !== undefined) {
+              problems.push(
+                `models[${index}]: routes[${routeIndex}]: priority is only valid when the balance strategy is "priority" (strategy is ${shown(strategy)})`,
               );
             }
           });
@@ -1013,6 +1109,33 @@ export function validateGatewayConfig(
           const output = limits.output;
           if (output !== undefined && !isPositiveInteger(output)) {
             problems.push(`models[${index}]: limits: output must be a positive integer`);
+          }
+        }
+      }
+
+      const rawRetry = entry.retry;
+      if (rawRetry !== undefined) {
+        if (!isPlainObject(rawRetry)) {
+          problems.push(`models[${index}]: retry must be a JSON object`);
+        } else {
+          for (const key of Object.keys(rawRetry)) {
+            if (!RETRY_KEYS.includes(key)) {
+              problems.push(`models[${index}]: retry: unknown key "${key}" (valid keys: ${RETRY_KEYS.join(", ")})`);
+            }
+          }
+
+          const retry = withoutNulls(rawRetry);
+
+          const retries = retry.retries;
+          if (retries === undefined) {
+            problems.push(`models[${index}]: retry: missing required key "retries"`);
+          } else if (!isValidRetryCount(retries)) {
+            problems.push(`models[${index}]: retry: retries must be an integer in 1..${MAX_MODEL_RETRIES}`);
+          }
+
+          const intervalMs = retry.intervalMs;
+          if (intervalMs !== undefined && !isValidRetryIntervalMs(intervalMs)) {
+            problems.push(`models[${index}]: retry: intervalMs must be an integer in 0..${MAX_RETRY_INTERVAL_MS}`);
           }
         }
       }
@@ -1138,9 +1261,14 @@ export function validateGatewayConfig(
           upstream: route.upstream as string,
           model: route.model as string,
           ...(typeof route.weight === "number" ? { weight: route.weight } : {}),
+          ...(typeof route.priority === "number" ? { priority: route.priority } : {}),
+          ...(typeof route.errorCooldownSeconds === "number"
+            ? { errorCooldownSeconds: route.errorCooldownSeconds }
+            : {}),
         })),
         balance: { strategy: (entry.balance as Record<string, unknown>).strategy as BalanceStrategy },
         ...normalizedLimits(entry.limits),
+        ...normalizedRetry(entry.retry),
       }))
     : undefined;
 
@@ -1201,6 +1329,22 @@ function normalizedLimits(value: unknown): { limits: ModelLimitsConfig } | {} {
     ...(typeof value.output === "number" ? { output: value.output } : {}),
   };
   return Object.keys(limits).length > 0 ? { limits } : {};
+}
+
+/**
+ * Copy a validated `retry` block into a normalized model entry — only the
+ * known keys, and the block only when the required `retries` is present (the
+ * same honesty rule as `normalizedLimits`: an empty block never validates, so
+ * the normalized shape stays honest even for a value that failed and is never
+ * handed out).
+ */
+function normalizedRetry(value: unknown): { retry: ModelRetryConfig } | {} {
+  if (!isPlainObject(value) || typeof value.retries !== "number") return {};
+  const retry: ModelRetryConfig = {
+    retries: value.retries,
+    ...(typeof value.intervalMs === "number" ? { intervalMs: value.intervalMs } : {}),
+  };
+  return { retry };
 }
 
 /**

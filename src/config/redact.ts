@@ -88,7 +88,7 @@ export interface RedactedClientConfig {
   models: string[];
 }
 
-/** One route of the redacted view — upstream id, model name and weight are not secret. */
+/** One route of the redacted view — upstream id, model name, weight, priority and error cooldown are not secret. */
 export interface RedactedModelRouteConfig {
   /** verbatim upstream id the route targets */
   upstream: string;
@@ -96,6 +96,10 @@ export interface RedactedModelRouteConfig {
   model: string;
   /** verbatim when configured, `null` when absent (plain round-robin) */
   weight: number | null;
+  /** verbatim priority tier when configured, `null` when absent */
+  priority: number | null;
+  /** verbatim error-cooldown seconds when configured, `null` when absent */
+  errorCooldownSeconds: number | null;
 }
 
 /** The redacted `balance` block of a model entry. */
@@ -112,7 +116,15 @@ export interface RedactedModelLimitsConfig {
   output: number | null;
 }
 
-/** One model entry of the redacted view — alias, routes, strategy and limits are not secret. */
+/** The redacted `retry` block of a model entry — the values are not secret. */
+export interface RedactedModelRetryConfig {
+  /** verbatim repeat-routing-pass count after the first */
+  retries: number;
+  /** verbatim pause in milliseconds before each repeat pass; `null` when absent */
+  intervalMs: number | null;
+}
+
+/** One model entry of the redacted view — alias, routes, strategy, limits and retry are not secret. */
 export interface RedactedModelConfig {
   /** verbatim client-facing alias */
   alias: string;
@@ -122,6 +134,8 @@ export interface RedactedModelConfig {
   balance: RedactedModelBalanceConfig;
   /** mirrors the config's optional `limits` block; `null` when the entry carries none */
   limits: RedactedModelLimitsConfig | null;
+  /** mirrors the config's optional `retry` block; `null` when the entry carries none */
+  retry: RedactedModelRetryConfig | null;
 }
 
 /** The sanitized effective configuration — the credential-free whole-config view. */
@@ -197,6 +211,8 @@ export function redactedConfigView(
               upstream: route.upstream,
               model: route.model,
               weight: route.weight ?? null,
+              priority: route.priority ?? null,
+              errorCooldownSeconds: route.errorCooldownSeconds ?? null,
             })),
             balance: { strategy: entry.balance.strategy },
             limits:
@@ -205,6 +221,13 @@ export function redactedConfigView(
                 : {
                     context: entry.limits.context ?? null,
                     output: entry.limits.output ?? null,
+                  },
+            retry:
+              entry.retry === undefined
+                ? null
+                : {
+                    retries: entry.retry.retries,
+                    intervalMs: entry.retry.intervalMs ?? null,
                   },
           })),
     upstreams: config.upstreams.map((entry) => redactedUpstreamEntry(entry, moduleByType)),

@@ -273,20 +273,27 @@ export const StatusResponseSchema = z.object({
 /** The fixed credential mask — deliberately distinct from the log censor's "[Redacted]". */
 export const CONFIGURED_MASK = "[Configured]";
 
-/** One redacted route — upstream id, provider-native model, weight or `null`. */
+/** One redacted route — upstream id, provider-native model, and the optional
+ * route keys verbatim, `null` when absent: `weight`, and — ADR-020 —
+ * `priority` and `errorCooldownSeconds`. */
 export const RedactedModelRouteSchema = z.object({
   upstream: z.string(),
   model: z.string(),
   weight: z.number().nullable(),
+  priority: z.number().nullable(),
+  errorCooldownSeconds: z.number().nullable(),
 });
 
-/** One redacted `models[]` entry (ADR-008) — alias, routes, strategy, limits. */
+/** One redacted `models[]` entry (ADR-008) — alias, routes, strategy, limits, retry. */
 export const RedactedModelSchema = z.object({
   alias: z.string(),
   routes: z.array(RedactedModelRouteSchema),
-  balance: z.object({ strategy: z.enum(["round-robin", "weighted-round-robin"]) }),
+  balance: z.object({ strategy: z.enum(["round-robin", "weighted-round-robin", "priority"]) }),
   limits: z
     .object({ context: z.number().nullable(), output: z.number().nullable() })
+    .nullable(),
+  retry: z
+    .object({ retries: z.number(), intervalMs: z.number().nullable() })
     .nullable(),
 });
 
@@ -453,7 +460,7 @@ export const UpstreamDeleteResponseSchema = z.object({
  * `models` collection): the write half of the management boundary over
  * the alias entries. The entry shape extends the configuration view's
  * `RedactedModelSchema` (alias, routes with nullable weights, strategy,
- * nullable limits) with `meta` — the alias-metadata aggregate folded from
+ * nullable limits, nullable retry) with `meta` — the alias-metadata aggregate folded from
  * the metadata store's current slice, JSON `null` where unknown (the
  * `GET /api/status` `meta[]` convention). Every mutation ends in a
  * routing-table rebuild, so the `/llm/v1` surface serves the change on its
@@ -490,14 +497,17 @@ export const ModelAliasListSchema = z.object({
  * (src/config/store.ts owns validation): `routes` (at least one, every
  * `upstream` must name a configured upstream id, no duplicate
  * upstream/model pair), `balance.strategy` (weights only with
- * "weighted-round-robin", and required there), optional `limits`
- * (positive integers, at least one of context/output). `alias` is
+ * "weighted-round-robin", and required there; `priority` only with
+ * "priority"), optional `limits` (positive integers, at least one of
+ * context/output), optional `retry` block (required `retries` in 1..10,
+ * optional `intervalMs` in 0..60000 — ADR-021). `alias` is
  * required on create; on update the path parameter owns the alias — the
  * alias is immutable, and a differing body alias is refused by the store.
  * A JSON `null` is the key not set: a `null` `alias` is inherited like an
- * omitted one, a `null` weight is an unweighted route, and a `null` limit
- * or `limits` block leaves the entry without it (the update replaces
- * those wholesale, so absent is cleared).
+ * omitted one, a `null` weight is an unweighted route, a `null`
+ * `priority` or `errorCooldownSeconds` is like an omitted one (absent
+ * = 0), and a `null` limit or `limits` / `retry` block leaves the entry
+ * without it (the update replaces those wholesale, so absent is cleared).
  */
 export const ModelAliasWriteRequestSchema = z.object({
   alias: z.string().nullable().optional(),
@@ -506,15 +516,24 @@ export const ModelAliasWriteRequestSchema = z.object({
       upstream: z.string(),
       model: z.string(),
       weight: z.number().nullable().optional(),
+      priority: z.number().nullable().optional(),
+      errorCooldownSeconds: z.number().nullable().optional(),
     }),
   ),
-  balance: z.object({ strategy: z.enum(["round-robin", "weighted-round-robin"]) }),
+  balance: z.object({ strategy: z.enum(["round-robin", "weighted-round-robin", "priority"]) }),
   limits: z
     .object({
       context: z.number().nullable(),
       output: z.number().nullable(),
     })
     .partial()
+    .nullable()
+    .optional(),
+  retry: z
+    .object({
+      retries: z.number(),
+      intervalMs: z.number().nullable().optional(),
+    })
     .nullable()
     .optional(),
 });
@@ -1285,7 +1304,7 @@ export const ROUTE_DESCRIPTIONS = {
     operationId: "createModelAlias",
     summary: "Create a model alias",
     description:
-      "Creates a `models[]` entry (ADR-013 over ADR-008): the runtime store validates against the config grammar — every route's `upstream` must name a configured upstream id, the alias grammar and uniqueness, at least one route, no duplicate upstream/model pair, strategy/weight consistency, limits rules — and persists via atomic replace onto the config file (the single source of truth, D1), then the alias routing table is rebuilt over the freshly persisted block: the new alias is addressable on `/llm/v1` on the very next request, no restart. A JSON `null` is the key not set — a `null` weight is an unweighted route, a `null` limit or `limits` block is absent, a `null` required key is reported missing.",
+      "Creates a `models[]` entry (ADR-013 over ADR-008): the runtime store validates against the config grammar — every route's `upstream` must name a configured upstream id, the alias grammar and uniqueness, at least one route, no duplicate upstream/model pair, strategy/weight and strategy/priority consistency, the route keys' non-negative-integer grammar, limits rules — and persists via atomic replace onto the config file (the single source of truth, D1), then the alias routing table is rebuilt over the freshly persisted block: the new alias is addressable on `/llm/v1` on the very next request, no restart. A JSON `null` is the key not set — a `null` weight is an unweighted route, a `null` `priority` or `errorCooldownSeconds` is like an omitted one (absent = 0), a `null` limit or `limits` block is absent, a `null` required key is reported missing.",
     security: [{ cookieAuth: [] }],
     requestBody: {
       required: true,
@@ -1297,7 +1316,7 @@ export const ROUTE_DESCRIPTIONS = {
         content: { "application/json": { schema: resolver(ManagedModelAliasSchema) } },
       },
       "400": errorEnvelope(
-        "Validation refused the entry — alias grammar or duplicate, an unknown route upstream, no route, a duplicate upstream/model pair, strategy/weight mismatch, or a limits violation; value-free problem lines.",
+        "Validation refused the entry — alias grammar or duplicate, an unknown route upstream, no route, a duplicate upstream/model pair, a strategy/weight or strategy/priority mismatch, or a limits violation; value-free problem lines.",
       ),
       "401": errorEnvelope("No valid session cookie while the session gate is mounted (ADR-007)."),
       "413": errorEnvelope("The body exceeds `server.maxRequestBodyBytes` — code `request_too_large`."),
@@ -1329,7 +1348,7 @@ export const ROUTE_DESCRIPTIONS = {
     operationId: "updateModelAlias",
     summary: "Update a model alias",
     description:
-      "Replaces a `models[]` entry (ADR-013): same validate → persist → rebuild sequence as create. `routes`, `balance` and `limits` are replaced wholesale; the alias itself is immutable — the path parameter owns it, and a differing body `alias` is a 400 (delete and re-create to rename). The rebuilt table serves the changed entry on the very next `/llm/v1` request — catalog and dispatch alike, no restart. A JSON `null` is the key not set: a `null` `alias` is inherited like an omitted one, a `null` weight is an unweighted route, and a `null` limit or `limits` block leaves the entry without it.",
+      "Replaces a `models[]` entry (ADR-013): same validate → persist → rebuild sequence as create. `routes`, `balance` and `limits` are replaced wholesale; the alias itself is immutable — the path parameter owns it, and a differing body `alias` is a 400 (delete and re-create to rename). The rebuilt table serves the changed entry on the very next `/llm/v1` request — catalog and dispatch alike, no restart. A JSON `null` is the key not set: a `null` `alias` is inherited like an omitted one, a `null` weight is an unweighted route, a `null` `priority` or `errorCooldownSeconds` is like an omitted one (absent = 0), and a `null` limit or `limits` block leaves the entry without it.",
     security: [{ cookieAuth: [] }],
     parameters: [MODEL_ALIAS_PARAMETER],
     requestBody: {
@@ -1342,7 +1361,7 @@ export const ROUTE_DESCRIPTIONS = {
         content: { "application/json": { schema: resolver(ManagedModelAliasSchema) } },
       },
       "400": errorEnvelope(
-        "Validation refused the update — grammar, an unknown route upstream, a strategy/weight mismatch, a limits violation, or a body alias differing from the path's immutable one; value-free problem lines.",
+        "Validation refused the update — grammar, an unknown route upstream, a strategy/weight or strategy/priority mismatch, a limits violation, or a body alias differing from the path's immutable one; value-free problem lines.",
       ),
       "401": errorEnvelope("No valid session cookie while the session gate is mounted (ADR-007)."),
       "404": errorEnvelope("The alias is not configured — `invalid_request_error`, no code, before any validation."),

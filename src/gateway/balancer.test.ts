@@ -728,3 +728,200 @@ describe("createRouteBalancer — affinity prefixes (derived-key fallback)", () 
     expect((balancer.select("dual", undefined, "k1") as RouteSelection).upstream.id).toBe("alpha");
   });
 });
+
+describe("createRouteBalancer — priority strategy", () => {
+  test("every fresh selection lands on the top tier; equal priorities keep config order", async () => {
+    const registry = await registryWith("alpha", "bravo", "charlie");
+    const balancer = createRouteBalancer(
+      [
+        modelEntry(
+          "tiered",
+          [
+            { upstream: "bravo", model: "m-bravo", priority: 1 },
+            { upstream: "charlie", model: "m-charlie", priority: 5 },
+            { upstream: "alpha", model: "m-alpha", priority: 5 },
+          ],
+          "priority",
+        ),
+      ],
+      registry,
+    );
+    const seen: string[] = [];
+    for (let i = 0; i < 3; i++) seen.push(balancer.select("tiered")?.upstreamModel ?? "null");
+    // no rotation: charlie and alpha share the top tier, config order wins
+    expect(seen).toEqual(["m-charlie", "m-charlie", "m-charlie"]);
+    // routesOf answers the config-order list, not the priority-sorted schedule
+    expect(balancer.routesOf("tiered")?.map((route) => route.upstream)).toEqual(["bravo", "charlie", "alpha"]);
+  });
+
+  test("a pre-first-byte failure descends the tiers within one request", async () => {
+    const registry = await registryWith("alpha", "bravo", "charlie");
+    const clock = fakeClock();
+    const balancer = createRouteBalancer(
+      [
+        modelEntry(
+          "tiered",
+          [
+            { upstream: "alpha", model: "m-alpha", priority: 3 },
+            { upstream: "bravo", model: "m-bravo", priority: 2 },
+            { upstream: "charlie", model: "m-charlie", priority: 1 },
+          ],
+          "priority",
+        ),
+      ],
+      registry,
+      { now: clock.now },
+    );
+    const tried = new Set<string>();
+    const first = balancer.select("tiered", tried) as RouteSelection;
+    expect(first.upstreamModel).toBe("m-alpha");
+    tried.add(first.routeId);
+    balancer.report(first, false);
+    const second = balancer.select("tiered", tried) as RouteSelection;
+    expect(second.upstreamModel).toBe("m-bravo");
+    tried.add(second.routeId);
+    balancer.report(second, false);
+    const third = balancer.select("tiered", tried) as RouteSelection;
+    expect(third.upstreamModel).toBe("m-charlie");
+  });
+
+  test("a recovered top tier takes the traffic back (no rotation)", async () => {
+    const registry = await registryWith("alpha", "bravo");
+    const clock = fakeClock();
+    const balancer = createRouteBalancer(
+      [
+        modelEntry(
+          "tiered",
+          [
+            { upstream: "alpha", model: "m-alpha", priority: 2 },
+            { upstream: "bravo", model: "m-bravo", priority: 1 },
+          ],
+          "priority",
+        ),
+      ],
+      registry,
+      { now: clock.now, failureThreshold: 1, cooldownMs: 1_000 },
+    );
+    // alpha fails once — opens for the cooldown, bravo serves
+    const first = balancer.select("tiered") as RouteSelection;
+    expect(first.how).toBe("priority"); // the tier scan carries its own verdict label, not "rotation"
+    balancer.report(first, false);
+    expect((balancer.select("tiered") as RouteSelection).upstreamModel).toBe("m-bravo");
+    expect((balancer.select("tiered") as RouteSelection).upstreamModel).toBe("m-bravo");
+    // after the cooldown alpha returns as the half-open probe and recovers
+    clock.advance(1_001);
+    const probe = balancer.select("tiered") as RouteSelection;
+    expect(probe.upstreamModel).toBe("m-alpha");
+    expect(probe.how).toBe("probe");
+    balancer.report(probe, true);
+    expect((balancer.select("tiered") as RouteSelection).upstreamModel).toBe("m-alpha");
+  });
+
+  test("session affinity still wins over the priority tiers (ADR-009)", async () => {
+    const registry = await registryWith("alpha", "bravo");
+    const balancer = createRouteBalancer(
+      [
+        modelEntry(
+          "tiered",
+          [
+            { upstream: "alpha", model: "m-alpha", priority: 2 },
+            { upstream: "bravo", model: "m-bravo", priority: 1 },
+          ],
+          "priority",
+        ),
+      ],
+      registry,
+    );
+    // the session lands on bravo through a within-request failover
+    const first = balancer.select("tiered", undefined, "sess") as RouteSelection;
+    balancer.report(first, false, "sess");
+    const second = balancer.select("tiered", new Set([first.routeId]), "sess") as RouteSelection;
+    expect(second.upstreamModel).toBe("m-bravo");
+    balancer.report(second, true, "sess"); // binds sess → bravo
+    // the live binding beats the eligible higher tier
+    const bound = balancer.select("tiered", undefined, "sess") as RouteSelection;
+    expect(bound.upstreamModel).toBe("m-bravo");
+    expect(bound.how).toBe("affinity");
+  });
+});
+
+describe("createRouteBalancer — per-route error cooldown (errorCooldownSeconds)", () => {
+  test("a configured cooldown closes the route on the FIRST failure, quota 429 included", async () => {
+    const registry = await registryWith("alpha", "bravo");
+    const clock = fakeClock();
+    const balancer = createRouteBalancer(
+      [
+        modelEntry("dual", [
+          { upstream: "alpha", model: "m-alpha", errorCooldownSeconds: 60 },
+          { upstream: "bravo", model: "m-bravo" },
+        ]),
+      ],
+      registry,
+      { now: clock.now },
+    );
+    const first = balancer.select("dual") as RouteSelection;
+    expect(first.upstream.id).toBe("alpha");
+    // a quota refusal never poisons the threshold health — the configured
+    // mark closes the route all the same
+    balancer.report(first, false, undefined, undefined, { status: 429, poisoning: false });
+    const snapshot = balancer.healthSnapshot("dual").find((row) => row.upstreamId === "alpha");
+    expect(snapshot?.cooldownMsLeft).toBe(60_000);
+    // fresh requests skip alpha while it is marked
+    expect((balancer.select("dual") as RouteSelection).upstream.id).toBe("bravo");
+    clock.advance(1_000);
+    expect((balancer.select("dual") as RouteSelection).upstream.id).toBe("bravo");
+    // after the interval alpha returns as the single half-open probe
+    clock.advance(60_000);
+    const probe = balancer.select("dual") as RouteSelection;
+    expect(probe.upstream.id).toBe("alpha");
+    expect(probe.how).toBe("probe");
+  });
+
+  test("the default (0) keeps the threshold health untouched — 429 never opens a route", async () => {
+    const registry = await registryWith("alpha");
+    const clock = fakeClock();
+    const balancer = createRouteBalancer(
+      [modelEntry("solo", [{ upstream: "alpha", model: "m-alpha" }])],
+      registry,
+      { now: clock.now, failureThreshold: 3, cooldownMs: 30_000 },
+    );
+    for (let i = 0; i < 5; i++) {
+      const selection = balancer.select("solo") as RouteSelection;
+      balancer.report(selection, false, undefined, undefined, { status: 429, poisoning: false });
+    }
+    // quota refusals opened nothing: the route keeps serving
+    expect(balancer.healthSnapshot("solo")[0]?.cooldownMsLeft).toBe(0);
+    // the poisoning class still opens the route at the threshold
+    for (let i = 0; i < 3; i++) {
+      const selection = balancer.select("solo") as RouteSelection;
+      balancer.report(selection, false, undefined, undefined, { status: 500, poisoning: true });
+    }
+    expect(balancer.healthSnapshot("solo")[0]?.cooldownMsLeft).toBe(30_000);
+  });
+
+  test("a probe failure re-marks the route for the full configured interval", async () => {
+    const registry = await registryWith("alpha");
+    const clock = fakeClock();
+    const balancer = createRouteBalancer(
+      [modelEntry("solo", [{ upstream: "alpha", model: "m-alpha", errorCooldownSeconds: 60 }])],
+      registry,
+      { now: clock.now },
+    );
+    // first failure (a thrown forward reports without a reason) marks for 60s
+    const first = balancer.select("solo") as RouteSelection;
+    balancer.report(first, false);
+    expect(balancer.healthSnapshot("solo")[0]?.cooldownMsLeft).toBe(60_000);
+    clock.advance(60_000);
+    const probe = balancer.select("solo") as RouteSelection;
+    expect(probe.how).toBe("probe");
+    // the probe fails — the route closes again for the full interval
+    balancer.report(probe, false);
+    expect(balancer.healthSnapshot("solo")[0]?.cooldownMsLeft).toBe(60_000);
+    expect(balancer.select("solo")).toBeNull();
+    clock.advance(60_000);
+    const recovered = balancer.select("solo") as RouteSelection;
+    expect(recovered.how).toBe("probe");
+    balancer.report(recovered, true);
+    expect(balancer.healthSnapshot("solo")[0]?.cooldownMsLeft).toBe(0);
+  });
+});

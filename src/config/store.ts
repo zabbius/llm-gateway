@@ -60,7 +60,8 @@
  *   grammar's rule, point-applied): a JSON `null` body value is the key not
  *   set — a required or inherited field (`type`, `id`, `baseUrl`, `name`,
  *   `models`, `routes`, `balance`) reads exactly as if omitted, and an
- *   optional field (a route `weight`, a single limit, the `limits` block) is
+ *   optional field (a route `weight`, a single limit, the `limits` or
+ *   `retry` block) is
  *   absent from the result — on update that clears it, those blocks being
  *   replaced wholesale. The three wire-grammar keys are classified on the
  *   RAW body, before the null rule; `tlsFingerprint` / `proxy` keep their
@@ -95,9 +96,15 @@ import {
   MODEL_KEYS,
   MODEL_ROUTE_KEYS,
   deepFreeze,
+  isNonNegativeInteger,
   isPlainObject,
   isPositiveInteger,
   isValidModelAlias,
+  isValidRetryCount,
+  isValidRetryIntervalMs,
+  MAX_MODEL_RETRIES,
+  MAX_RETRY_INTERVAL_MS,
+  RETRY_KEYS,
   upstreamModuleIndex,
   validateUpstreamWrite,
   wireKind,
@@ -109,6 +116,7 @@ import type {
   GatewayUpstreamModule,
   ModelConfig,
   ModelLimitsConfig,
+  ModelRetryConfig,
   ModelRouteConfig,
   NormalizedGatewayConfig,
   UpstreamConfig,
@@ -252,10 +260,10 @@ export class ConfigStore {
   }
 
   /**
-   * Replace a model entry identified by its alias. `routes`, `balance` and
-   * `limits` are replaced wholesale (an absent or `null` limits block
-   * leaves the entry without limits — the null rule reads `null` as not
-   * set); the alias itself is immutable.
+   * Replace a model entry identified by its alias. `routes`, `balance`,
+   * `limits` and `retry` are replaced wholesale (an absent or `null` limits
+   * / retry block leaves the entry without it — the null rule reads `null`
+   * as not set); the alias itself is immutable.
    */
   updateModel(alias: string, input: unknown): StoreResult {
     const existing = this.findModel(alias);
@@ -512,7 +520,8 @@ function resolveApiKey(
  * one positive integer — the startup validator's rules, point-applied. A
  * `null` body value is the key not set: a `null` `weight` is an unweighted
  * route, a `null` limit or `limits` block leaves the entry without it (an
- * update replaces those wholesale, so absent is cleared), and a `null`
+ * update replaces those wholesale, so absent is cleared), a `null` `retry`
+ * block leaves the entry without it the same way, and a `null`
  * `alias` is inherited from the updated entry like an omitted one.
  */
 function validateModelEntry(
@@ -605,6 +614,16 @@ function validateModelEntry(
         problems.push(`model: routes[${routeIndex}]: weight must be a positive integer`);
       }
 
+      const priority = route.priority;
+      if (priority !== undefined && !isNonNegativeInteger(priority)) {
+        problems.push(`model: routes[${routeIndex}]: priority must be a non-negative integer`);
+      }
+
+      const errorCooldownSeconds = route.errorCooldownSeconds;
+      if (errorCooldownSeconds !== undefined && !isNonNegativeInteger(errorCooldownSeconds)) {
+        problems.push(`model: routes[${routeIndex}]: errorCooldownSeconds must be a non-negative integer`);
+      }
+
       if (upstreamOk && modelOk) {
         const pair = `${routeUpstream}/${routeModel}`;
         if (seenPairs.has(pair)) {
@@ -619,6 +638,8 @@ function validateModelEntry(
           upstream: routeUpstream,
           model: routeModel,
           ...(typeof weight === "number" ? { weight } : {}),
+          ...(typeof priority === "number" ? { priority } : {}),
+          ...(typeof errorCooldownSeconds === "number" ? { errorCooldownSeconds } : {}),
         });
       }
     });
@@ -659,7 +680,14 @@ function validateModelEntry(
             );
           } else if (!weighted && route.weight !== undefined) {
             problems.push(
-              `model: routes[${routeIndex}]: weight is only valid when the balance strategy is "weighted-round-robin" (strategy is "round-robin")`,
+              `model: routes[${routeIndex}]: weight is only valid when the balance strategy is "weighted-round-robin" (strategy is ${quoted(strategy)})`,
+            );
+          }
+          // strategy/priority consistency, exactly like the startup validator:
+          // the priority tiers belong to the "priority" strategy alone
+          if (strategy !== "priority" && route.priority !== undefined) {
+            problems.push(
+              `model: routes[${routeIndex}]: priority is only valid when the balance strategy is "priority" (strategy is ${quoted(strategy)})`,
             );
           }
         });
@@ -697,6 +725,37 @@ function validateModelEntry(
     }
   }
 
+  const rawRetry = input.retry;
+  let validRetry: ModelRetryConfig | undefined;
+  if (rawRetry !== undefined) {
+    if (!isPlainObject(rawRetry)) {
+      problems.push("model: retry must be a JSON object");
+    } else {
+      for (const key of Object.keys(rawRetry)) {
+        if (!RETRY_KEYS.includes(key)) {
+          problems.push(`model: retry: unknown key "${key}" (valid keys: ${RETRY_KEYS.join(", ")})`);
+        }
+      }
+      const retry = withoutNulls(rawRetry);
+      const retries = retry.retries;
+      if (retries === undefined) {
+        problems.push('model: retry: missing required key "retries"');
+      } else if (!isValidRetryCount(retries)) {
+        problems.push(`model: retry: retries must be an integer in 1..${MAX_MODEL_RETRIES}`);
+      }
+      const intervalMs = retry.intervalMs;
+      if (intervalMs !== undefined && !isValidRetryIntervalMs(intervalMs)) {
+        problems.push(`model: retry: intervalMs must be an integer in 0..${MAX_RETRY_INTERVAL_MS}`);
+      }
+      if (typeof retries === "number" && isValidRetryCount(retries)) {
+        validRetry = {
+          retries,
+          ...(typeof intervalMs === "number" && isValidRetryIntervalMs(intervalMs) ? { intervalMs } : {}),
+        };
+      }
+    }
+  }
+
   if (problems.length > 0 || validAlias === undefined || validStrategy === undefined) {
     return { ok: false, problems };
   }
@@ -707,6 +766,7 @@ function validateModelEntry(
       routes: validRoutes,
       balance: { strategy: validStrategy },
       ...(validLimits !== undefined && Object.keys(validLimits).length > 0 ? { limits: validLimits } : {}),
+      ...(validRetry !== undefined ? { retry: validRetry } : {}),
     },
   };
 }
@@ -849,6 +909,14 @@ function modelEntryToJson(entry: ModelConfig): Record<string, unknown> {
           limits: {
             ...(entry.limits.context !== undefined ? { context: entry.limits.context } : {}),
             ...(entry.limits.output !== undefined ? { output: entry.limits.output } : {}),
+          },
+        }
+      : {}),
+    ...(entry.retry !== undefined
+      ? {
+          retry: {
+            retries: entry.retry.retries,
+            ...(entry.retry.intervalMs !== undefined ? { intervalMs: entry.retry.intervalMs } : {}),
           },
         }
       : {}),

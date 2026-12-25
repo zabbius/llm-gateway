@@ -2,7 +2,7 @@
 
 ## Boundary Rule
 
-Upstreams make one-way outbound calls to provider HTTP APIs; providers are external systems with no knowledge of the gateway. Only upstream code constructs or parses provider wire formats — the gateway core never imports provider-specific modules and sees upstreams only through the `Upstream` interface below. Not allowed: provider SDK dependencies (upstreams use plain HTTP), retries on this boundary in the MVP, upstreams calling other upstreams, or upstreams reaching back into the core.
+Upstreams make one-way outbound calls to provider HTTP APIs; providers are external systems with no knowledge of the gateway. Only upstream code constructs or parses provider wire formats — the gateway core never imports provider-specific modules and sees upstreams only through the `Upstream` interface below. Not allowed: provider SDK dependencies (upstreams use plain HTTP), retries at this boundary — every crossing is a single attempt, and the ADR-021 repeat passes live entirely above it ([ADR-021](../decisions/021-model-retry-policy.md)), upstreams calling other upstreams, or upstreams reaching back into the core.
 
 ## Interfaces
 
@@ -80,13 +80,13 @@ Target config schema (see [upstreams/README.md](../domains/upstreams/README.md))
 
 `baseUrl` is the API root **including** `/v1` (e.g. `https://api.openai.com/v1`), without a trailing slash — the upstream appends the fixed relative paths `chat/completions`, `completions`, `models` itself. The optional `tlsFingerprint` is the upstream's TLS SPKI pin — `base64(SHA-256(SPKI DER))`, computed with `tools/tls-fingerprint.ts`; when set, only the pinned key is accepted (fail closed), and the field is inert on a plain-http `baseUrl` (semantics: [ADR-004](../decisions/per-upstream-tls-pinning.md)). The optional `proxy` (`http://host:port` | `socks5://host:port`, explicit port, never credentials) carries every outbound call of the entry through that proxy — `null`/absent is a direct connection (semantics: [ADR-015](../decisions/per-upstream-outbound-proxy.md)).
 
-### Timeouts and retries (MVP policy)
+### Timeouts and retries
 
 - Startup probe (`connect()` → the two-leg `fetchMergedModels()` — the standard `GET {baseUrl}/models` plus the best-effort LM Studio native leg; `listModels()` is the separate one-leg call the ADR-010 listing makes): 10 seconds per upstream; expiry counts as a failed probe (logged, non-fatal).
-- Forward timeout (non-streaming): 120 seconds end-to-end — completions are long; no retry on expiry. For streams the same budget applies until upstream response headers arrive.
+- Forward timeout (non-streaming): 120 seconds end-to-end — completions are long; expiry surfaces immediately and is never retried at this boundary (an ADR-021 repeat pass above it is a new attempt, [ADR-021](../decisions/021-model-retry-policy.md)). For streams the same budget applies until upstream response headers arrive.
 - Streaming: no whole-request timeout; an idle gap of 300 seconds between SSE chunks aborts the upstream request.
 - Pinned connection through a proxy ([ADR-015](../decisions/per-upstream-outbound-proxy.md)): the `CONNECT` exchange with the proxy has its own 10-second budget (`PROXY_DIAL_TIMEOUT_MS`); the 10-second TLS handshake budget of the pinned path starts once the tunnel is open. An `http://` proxy that is unreachable or times out is an unreachable upstream; one that *refuses* the tunnel is a proxy failure, as is every failed SOCKS dial on the `socks5://` path — the bridge is loopback, so it reports the SOCKS server's refusal, rejection, unreachability or dial timeout as its own marked `502` (see Error Propagation).
-- **Retries: none in the MVP.** A failed upstream request is surfaced to the client immediately. Retries are a deliberate non-goal (pure-proxy latency guarantees, no duplicate side effects); introducing them passes the ADR bar.
+- **Retries: none at this boundary.** A failed upstream request is surfaced upward immediately — the boundary never re-dials, so a route contact is one attempt and an upstream sees at most one request per route per pass. Retries exist only above the boundary, as the ADR-021 per-alias repeat routing passes ([ADR-021](../decisions/021-model-retry-policy.md)); the former "none in the MVP" invariant was replaced through that ADR's bar, and this boundary's single-attempt shape is deliberately unchanged. Reintroducing retries at or below the boundary passes a fresh ADR bar.
 
 These are fixed MVP constants, not config fields — making them configurable is a contract change (see Breaking Change Checklist).
 
@@ -134,7 +134,7 @@ Provider → gateway → client direction; the mapping rules must stay consisten
 | Idle timeout mid-stream | Upstream aborted; SSE response simply ends | Stream ends — no JSON error after SSE started |
 | `listModels()` failure | The startup probe logs a warning (the entry keeps serving; `/api/status` carries no probe state). At request time only the ADR-010 operator listing calls it — that answers the 502 `upstream_error` envelope | `/llm/v1/models` is unaffected — it is the alias catalog and never calls `listModels()` ([ADR-008](../decisions/alias-table-routing.md)) |
 
-The upstream never invents success: any upstream outcome that is not a well-formed 2xx response is propagated per the table, and the gateway core performs no retry on any of these outcomes (MVP: no retries).
+The upstream never invents success: any upstream outcome that is not a well-formed 2xx response is propagated per the table, and the gateway core performs no retry on any of these outcomes at this boundary — the failure surfaces upward, where an ADR-021 repeat pass may pick the request up ([ADR-021](../decisions/021-model-retry-policy.md)); each pass's contact is again a single attempt.
 
 ## Breaking Change Checklist
 
@@ -146,4 +146,4 @@ Derived from the actual coupling of this boundary:
 4. **`Upstream` interface signature** couples every upstream implementation, the registry, and the router call sites — update [routing.md](../domains/routing.md) and [upstreams/README.md](../domains/upstreams/README.md) in the same change.
 5. **`type` discriminator `"openai-compatible"` and its semantics** — changing the meaning of an existing type breaks deployed configs (update this contract + [upstreams/README.md](../domains/upstreams/README.md)); adding a new provider type is an extension point and changes nothing here.
 6. **Authorization policy** (the config `apiKey` is the only upstream credential; the client `Authorization` header is validated at the edge when clients are configured ([ADR-007](../decisions/gateway-auth.md)) and never forwarded) — any change must update [client-gateway.md](client-gateway.md) and [security-model.md](../architecture/security-model.md). The outbound proxy adds a second credential-free channel ([ADR-015](../decisions/per-upstream-outbound-proxy.md)): a proxy URL never carries userinfo and `Proxy-Authorization` is never sent — admitting proxy credentials changes this policy, the config grammar, and [security-model.md](../architecture/security-model.md) together.
-7. **No-retry invariant and timeout constants** — introducing retries contradicts a documented invariant and passes the ADR bar; making timeouts configurable changes the config schema (see item 1).
+7. **Single-attempt boundary invariant and timeout constants** — the boundary stays single-attempt (ADR-021 moved retries above it, as dispatch-level repeat passes — [ADR-021](../decisions/021-model-retry-policy.md)); reintroducing retries at or below this boundary passes a fresh ADR bar; making timeouts configurable changes the config schema (see item 1).

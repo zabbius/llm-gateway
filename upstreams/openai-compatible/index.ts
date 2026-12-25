@@ -18,7 +18,9 @@
  * on a pinned upstream becomes a synthesized `502 upstream_tls_error`
  * (ADR-004); a configured outbound proxy that refused or failed the
  * connection becomes a synthesized `502 upstream_proxy_error` (ADR-015).
- * One attempt per client request — no retries in the MVP.
+ * One attempt per request handed to the upstream — the boundary never
+ * re-dials; repeat attempts are only the ADR-021 dispatch-level repeat
+ * passes above (specs/decisions/021-model-retry-policy.md).
  *
  * Outbound proxy (`config.proxy`, ADR-015): every outbound call — forwards,
  * both probe legs, listings, pinned or not — goes through the configured
@@ -115,6 +117,20 @@ const HOP_BY_HOP_HEADERS: readonly string[] = [
   "transfer-encoding",
   "upgrade",
 ];
+
+/**
+ * Response-framing headers that describe the WIRE body, not the decoded one.
+ * The plain-fetch transport (`upstreamFetch` without a pin) is Bun's `fetch`,
+ * which decodes `gzip`/`deflate`/`br`/`zstd` transparently while keeping the
+ * upstream's `content-encoding` header and the pre-decode `content-length` —
+ * both become lies about the body this module then relays, so the boundary
+ * strips them (`stripWireFramingHeaders`). The pinned transport is node's
+ * `http.request` over the verified socket: it never advertises
+ * `Accept-Encoding` and its body stays exactly as the upstream sent it, so
+ * its `content-encoding` (when a server compresses unasked) stays accurate
+ * and is relayed untouched by `relayedResponseHeaders`.
+ */
+const WIRE_FRAMING_HEADERS: readonly string[] = ["content-encoding", "content-length"];
 
 export class OpenAICompatibleUpstream implements Upstream {
   readonly id: string;
@@ -580,6 +596,11 @@ export class OpenAICompatibleUpstream implements Upstream {
    * `http://` value is used as-is, a `socks5://` value starts its loopback
    * bridge (`resolveProxyTransport`). A proxy URL that fails its defensive
    * re-parse rejects with `UpstreamProxyError` — the caller maps it.
+   *
+   * The plain-fetch branch normalizes the response through
+   * `stripWireFramingHeaders` (Bun decodes the body, the wire framing
+   * headers must not survive); the pinned branch relays the response
+   * headers as the upstream sent them (its body is the wire body).
    */
   private upstreamFetch(url: string, init: UpstreamRequestInit): Promise<Response> {
     let proxy: string | undefined;
@@ -591,7 +612,7 @@ export class OpenAICompatibleUpstream implements Upstream {
     const pin = this.tlsFingerprint;
     // a pin on a plain-http baseUrl stays valid config but is inert (ADR-004)
     if (pin === undefined || !url.startsWith("https:")) {
-      return fetch(url, proxy === undefined ? init : { ...init, proxy });
+      return fetch(url, proxy === undefined ? init : { ...init, proxy }).then(stripWireFramingHeaders);
     }
     return pinnedUpstreamRequest(url, init, pin, this.timeouts.pinProbeMs, proxy === undefined ? {} : { proxy });
   }
@@ -814,7 +835,11 @@ function relayBody(
   });
 }
 
-/** Upstream response headers relayed unchanged, minus hop-by-hop headers. */
+/** Upstream response headers relayed unchanged, minus hop-by-hop headers.
+ *  The body-framing headers (`content-encoding`/`content-length`) have been
+ *  settled at the `upstreamFetch` boundary already: the plain-fetch transport
+ *  strips them (its body arrives Bun-decoded), the pinned transport keeps
+ *  them (its body arrives exactly as sent). */
 function relayedResponseHeaders(upstream: Headers): Headers {
   const headers = new Headers();
   for (const [name, value] of upstream.entries()) {
@@ -823,6 +848,33 @@ function relayedResponseHeaders(upstream: Headers): Headers {
     }
   }
   return headers;
+}
+
+/**
+ * The plain-fetch transport's response normalization: Bun's `fetch` decodes
+ * `gzip`/`deflate`/`br`/`zstd` transparently yet keeps the upstream's
+ * `content-encoding` header and the pre-decode `content-length` — headers of
+ * a body the client will never see. Relaying them as-is makes a
+ * decompressing client (Go's net/http, the OpenAI SDKs) read the decoded
+ * bytes as gzip (`gzip: invalid header`) or truncate at the compressed byte
+ * count, so the boundary rebuilds the response without them; every other
+ * header, the status and the (already decoded) body pass through untouched.
+ */
+function stripWireFramingHeaders(upstream: Response): Response {
+  // a response without a wire encoding carries accurate framing — pass it
+  // through untouched (its content-length stays; nothing was ever decoded)
+  if (upstream.headers.get("content-encoding") === null) return upstream;
+  const headers = new Headers();
+  for (const [name, value] of upstream.headers.entries()) {
+    if (!WIRE_FRAMING_HEADERS.includes(name.toLowerCase())) {
+      headers.append(name, value);
+    }
+  }
+  return new Response(upstream.body, {
+    status: upstream.status,
+    statusText: upstream.statusText,
+    headers,
+  });
 }
 
 /** True when the content-type names JSON (`application/json`, `…+json`). */

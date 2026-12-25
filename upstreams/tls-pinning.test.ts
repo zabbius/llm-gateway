@@ -15,6 +15,7 @@
  */
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import crypto from "node:crypto";
+import { gzipSync } from "node:zlib";
 import { createServer, type Server } from "node:net";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -377,6 +378,34 @@ describe("OpenAICompatibleUpstream TLS pinning", () => {
     expect(response.headers.get("content-type")).toContain("text/event-stream");
     const text = await response.text();
     expect(text).toBe('data: {"a":1}\n\ndata: {"b":2}\n\ndata: [DONE]\n\n');
+  });
+
+  test("the pinned path relays a wire-compressed answer with its content-encoding intact", async () => {
+    // node's http over the verified socket never advertises Accept-Encoding,
+    // and the body it hands back is the wire body — so if a server compresses
+    // unasked, the framing header stays accurate and must survive the relay
+    // (dropping it would hand the client gzip bytes labeled identity — the
+    // mirror image of the plain-fetch incident, in the opposite direction).
+    const payload = JSON.stringify({ choices: [{ message: { content: "ok" } }] });
+    const compressed = gzipSync(Buffer.from(payload, "utf8"));
+    const provider = startTlsProvider("pinned-test-cert.pem", () =>
+      new Response(compressed, {
+        status: 200,
+        headers: {
+          "content-type": "application/json",
+          "content-encoding": "gzip",
+          "content-length": String(compressed.byteLength),
+        },
+      }),
+    );
+    tlsServers.push(provider);
+    const { upstream } = makeUpstream(provider.baseUrl, PIN_CERT);
+
+    const response = await upstream.forward(proxyRequest());
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-encoding")).toBe("gzip");
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    expect(Buffer.from(bytes).equals(compressed)).toBe(true);
   });
 
   test("an empty tlsFingerprint behaves like no pin: system CA verification fails on self-signed", async () => {
