@@ -902,6 +902,10 @@ function modelEntryToJson(entry: ModelConfig): Record<string, unknown> {
       upstream: route.upstream,
       model: route.model,
       ...(route.weight !== undefined ? { weight: route.weight } : {}),
+      ...(route.priority !== undefined ? { priority: route.priority } : {}),
+      ...(route.errorCooldownSeconds !== undefined
+        ? { errorCooldownSeconds: route.errorCooldownSeconds }
+        : {}),
     })),
     balance: { strategy: entry.balance.strategy },
     ...(entry.limits !== undefined
