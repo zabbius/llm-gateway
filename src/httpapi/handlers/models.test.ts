@@ -8,6 +8,8 @@
  * served entries unchanged.
  */
 import { describe, expect, test } from "bun:test";
+import type { ProxyResponse } from "../../../upstreams/upstream.ts";
+import { toProxyResponse } from "../../../upstreams/upstream.ts";
 import { Hono } from "hono";
 import type pino from "pino";
 import type { ModelEntry, Upstream, UpstreamConfig, UpstreamStatus, ProxyRequest } from "../../upstreams/upstream.ts";
@@ -453,8 +455,8 @@ class CountingUpstream implements Upstream {
     return this.catalog;
   }
 
-  async forward(_request: ProxyRequest): Promise<Response> {
-    return new Response(null, { status: 204 });
+  async forward(_request: ProxyRequest): Promise<ProxyResponse> {
+    return toProxyResponse(new Response(null, { status: 204 }));
   }
 
   status(): UpstreamStatus {

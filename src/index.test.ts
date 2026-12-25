@@ -24,7 +24,8 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type pino from "pino";
-import type { Upstream, UpstreamConfig, UpstreamStatus, ModelEntry, ProxyRequest } from "./upstreams/upstream.ts";
+import type { ModelEntry, ProxyRequest, ProxyResponse, Upstream, UpstreamConfig, UpstreamStatus } from "./upstreams/upstream.ts";
+import { toProxyResponse } from "./upstreams/upstream.ts";
 import type { UpstreamFactories } from "./upstreams/registry.ts";
 import { MockRawTarget, MockSocks5Server, httpResponse, pairTo } from "./upstreams/testing/mock-socks.ts";
 import { parseListen, startGateway, UPSTREAM_MODULES, type GatewayHandles } from "./index.ts";
@@ -87,10 +88,10 @@ class FakeUpstream implements Upstream {
     return [{ id: `${this.id}-model`, object: "model", created: 1, owned_by: this.id }];
   }
 
-  async forward(_request: ProxyRequest): Promise<Response> {
-    return new Response(JSON.stringify({ echo: this.id }), {
+  async forward(_request: ProxyRequest): Promise<ProxyResponse> {
+    return toProxyResponse(new Response(JSON.stringify({ echo: this.id }), {
       headers: { "content-type": "application/json" },
-    });
+    }));
   }
 }
 
@@ -481,8 +482,8 @@ describe("startGateway (in-process wiring)", () => {
         this.listModelCalls += 1;
         return this.catalog;
       }
-      async forward(_request: ProxyRequest): Promise<Response> {
-        return new Response(JSON.stringify({ echo: this.id }), { headers: { "content-type": "application/json" } });
+      async forward(_request: ProxyRequest): Promise<ProxyResponse> {
+        return toProxyResponse(new Response(JSON.stringify({ echo: this.id }), { headers: { "content-type": "application/json" } }));
       }
       status(): UpstreamStatus {
         return Object.freeze({

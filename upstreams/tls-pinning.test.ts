@@ -30,6 +30,13 @@ import {
   type PinnedLeaf,
   UpstreamTlsPinError,
 } from "./tls-pinning.ts";
+import type { ProxyResponse } from "./upstream.ts";
+
+/** The test's HTTP edge: a ProxyResponse becomes a client-facing Response —
+ *  the same construction the dispatch performs at its relay points. */
+function toEdge(r: ProxyResponse): Response {
+  return new Response(r.body ?? null, { status: r.status, headers: r.headers });
+}
 
 // ---------------------------------------------------------------------------
 // fixtures — generated once with openssl; the pins are openssl ground truth
@@ -312,7 +319,7 @@ describe("OpenAICompatibleUpstream TLS pinning", () => {
     tlsServers.push(provider);
     const { upstream } = makeUpstream(provider.baseUrl, PIN_CERT);
 
-    const response = await upstream.forward(proxyRequest());
+    const response = toEdge(await upstream.forward(proxyRequest()));
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({ choices: [{ message: { content: "ok" } }] });
     expect(provider.requests).toEqual(["/v1/chat/completions"]); // only the real request, no extra traffic
@@ -324,7 +331,7 @@ describe("OpenAICompatibleUpstream TLS pinning", () => {
     const { upstream } = makeUpstream(provider.baseUrl, PIN_OTHER);
 
     for (let attempt = 0; attempt < 2; attempt++) {
-      const response = await upstream.forward(proxyRequest());
+      const response = toEdge(await upstream.forward(proxyRequest()));
       expect(response.status).toBe(502);
       const body = (await response.json()) as { error: { type: string; code: string; message: string } };
       expect(body.error).toEqual({
@@ -351,7 +358,7 @@ describe("OpenAICompatibleUpstream TLS pinning", () => {
     const leafPin = computeSpkiPin(derOf("pinned-test-chain-leaf.pem"));
     const { upstream } = makeUpstream(provider.baseUrl, leafPin);
 
-    const response = await upstream.forward(proxyRequest());
+    const response = toEdge(await upstream.forward(proxyRequest()));
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({ choices: [{ message: { content: "ok" } }] });
     expect(provider.requests).toEqual(["/v1/chat/completions"]);
@@ -374,7 +381,7 @@ describe("OpenAICompatibleUpstream TLS pinning", () => {
     tlsServers.push(provider);
     const { upstream } = makeUpstream(provider.baseUrl, PIN_CERT);
 
-    const response = await upstream.forward(proxyRequest(JSON.stringify({ model: "gpt-4o", stream: true })));
+    const response = toEdge(await upstream.forward(proxyRequest(JSON.stringify({ model: "gpt-4o", stream: true }))));
     expect(response.headers.get("content-type")).toContain("text/event-stream");
     const text = await response.text();
     expect(text).toBe('data: {"a":1}\n\ndata: {"b":2}\n\ndata: [DONE]\n\n');
@@ -401,7 +408,7 @@ describe("OpenAICompatibleUpstream TLS pinning", () => {
     tlsServers.push(provider);
     const { upstream } = makeUpstream(provider.baseUrl, PIN_CERT);
 
-    const response = await upstream.forward(proxyRequest());
+    const response = toEdge(await upstream.forward(proxyRequest()));
     expect(response.status).toBe(200);
     expect(response.headers.get("content-encoding")).toBe("gzip");
     const bytes = new Uint8Array(await response.arrayBuffer());
@@ -413,7 +420,7 @@ describe("OpenAICompatibleUpstream TLS pinning", () => {
     tlsServers.push(provider);
     const { upstream } = makeUpstream(provider.baseUrl, "");
 
-    const response = await upstream.forward(proxyRequest());
+    const response = toEdge(await upstream.forward(proxyRequest()));
     expect(response.status).toBe(504);
     const body = (await response.json()) as { error: { code: string } };
     expect(body.error.code).toBe("upstream_timeout");
@@ -427,7 +434,7 @@ describe("OpenAICompatibleUpstream TLS pinning", () => {
     tlsServers.push({ stop: () => provider.stop(true) });
     const { upstream } = makeUpstream(`http://localhost:${provider.port}/v1`, PIN_CERT);
 
-    const response = await upstream.forward(proxyRequest());
+    const response = toEdge(await upstream.forward(proxyRequest()));
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({ choices: [{ message: { content: "ok" } }] });
   });
@@ -459,7 +466,7 @@ describe("OpenAICompatibleUpstream TLS pinning", () => {
     const port = Number(new URL(renewed.baseUrl).port);
     const { upstream } = makeUpstream(renewed.baseUrl, PIN_CERT);
 
-    const before = await upstream.forward(proxyRequest());
+    const before = toEdge(await upstream.forward(proxyRequest()));
     expect(before.status).toBe(200);
 
     // the upstream renews its certificate — same key pair, new certificate.
@@ -469,7 +476,7 @@ describe("OpenAICompatibleUpstream TLS pinning", () => {
     const rotated = startTlsProviderOnPort(port, "pinned-test-cert-rotated.pem");
     tlsServers.push(rotated);
 
-    const after = await upstream.forward(proxyRequest());
+    const after = toEdge(await upstream.forward(proxyRequest()));
     expect(after.status).toBe(200);
     await expect(after.json()).resolves.toEqual({ choices: [{ message: { content: "ok" } }] });
   });
@@ -504,7 +511,7 @@ describe("OpenAICompatibleUpstream through an outbound proxy", () => {
     proxies.push(proxy);
     const { upstream } = makeUpstream(provider.baseUrl, PIN_CERT, proxy.url);
 
-    const response = await upstream.forward(proxyRequest());
+    const response = toEdge(await upstream.forward(proxyRequest()));
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({ choices: [{ message: { content: "ok" } }] });
 
@@ -532,7 +539,7 @@ describe("OpenAICompatibleUpstream through an outbound proxy", () => {
     proxies.push(proxy);
     const { upstream } = makeUpstream(provider.baseUrl, PIN_CERT, proxy.url);
 
-    const response = await upstream.forward(proxyRequest(JSON.stringify({ model: "gpt-4o", stream: true })));
+    const response = toEdge(await upstream.forward(proxyRequest(JSON.stringify({ model: "gpt-4o", stream: true }))));
     expect(response.headers.get("content-type")).toContain("text/event-stream");
     expect(await response.text()).toBe('data: {"a":1}\n\ndata: {"b":2}\n\ndata: [DONE]\n\n');
   });
@@ -544,7 +551,7 @@ describe("OpenAICompatibleUpstream through an outbound proxy", () => {
     proxies.push(proxy);
     const { upstream, lines } = makeUpstream(provider.baseUrl, PIN_OTHER, proxy.url);
 
-    const response = await upstream.forward(proxyRequest());
+    const response = toEdge(await upstream.forward(proxyRequest()));
     expect(response.status).toBe(502);
     expect(await errorOf(response)).toEqual({
       type: "api_error",
@@ -568,7 +575,7 @@ describe("OpenAICompatibleUpstream through an outbound proxy", () => {
     const refusingFetch = new MockHttpProxy({ mode: "refuse", refuseStatus: 403 }).start();
     proxies.push(refusingFetch);
     const unpinned = makeUpstream(provider.baseUrl, undefined, refusingFetch.url);
-    const viaFetch = await unpinned.upstream.forward(proxyRequest());
+    const viaFetch = toEdge(await unpinned.upstream.forward(proxyRequest()));
     expect(viaFetch.status).toBe(502);
     expect(await errorOf(viaFetch)).toEqual({
       type: "api_error",
@@ -589,7 +596,7 @@ describe("OpenAICompatibleUpstream through an outbound proxy", () => {
     const refusingTunnel = new MockHttpProxy({ mode: "refuse", refuseStatus: 403 }).start();
     proxies.push(refusingTunnel);
     const pinned = makeUpstream(provider.baseUrl, PIN_CERT, refusingTunnel.url);
-    const viaPin = await pinned.upstream.forward(proxyRequest());
+    const viaPin = toEdge(await pinned.upstream.forward(proxyRequest()));
     expect(viaPin.status).toBe(502);
     expect((await errorOf(viaPin)).code).toBe("upstream_proxy_error");
     expect(refusingTunnel.connects).toHaveLength(1);
@@ -604,7 +611,7 @@ describe("OpenAICompatibleUpstream through an outbound proxy", () => {
 
     for (const pin of [undefined, PIN_CERT]) {
       const { upstream } = makeUpstream(provider.baseUrl, pin, downProxy);
-      const response = await upstream.forward(proxyRequest());
+      const response = toEdge(await upstream.forward(proxyRequest()));
       expect(response.status).toBe(504);
       expect((await errorOf(response)).code).toBe("upstream_timeout");
     }
@@ -618,7 +625,7 @@ describe("OpenAICompatibleUpstream through an outbound proxy", () => {
 
     for (const pin of [undefined, PIN_CERT]) {
       const { upstream, lines } = makeUpstream(deadBaseUrl, pin, proxy.url);
-      const response = await upstream.forward(proxyRequest());
+      const response = toEdge(await upstream.forward(proxyRequest()));
       expect(response.status).toBe(504);
       expect((await errorOf(response)).code).toBe("upstream_timeout");
       expect(lines.some((line) => (line.obj as { code?: string } | undefined)?.code === "upstream_proxy_error")).toBe(
@@ -635,6 +642,9 @@ describe("OpenAICompatibleUpstream through an outbound proxy", () => {
     // proxy double; the child reports what it observed.
     const script = `
       import { readFileSync } from "node:fs";
+import type { ProxyResponse } from "./upstream.ts";
+
+
       import { OpenAICompatibleUpstream } from ${JSON.stringify(join(import.meta.dir, "openai-compatible", "index.ts"))};
       import { MockHttpProxy } from ${JSON.stringify(join(import.meta.dir, "testing", "mock-http-proxy.ts"))};
       const fixtures = ${JSON.stringify(FIXTURES)};
@@ -674,7 +684,7 @@ describe("OpenAICompatibleUpstream through an outbound proxy", () => {
         headers: { "content-type": "application/json" },
         body: new ReadableStream({ start(controller) { controller.enqueue(encoder.encode("{}")); controller.close(); } }),
       });
-      const text = await response.text();
+      const text = await new Response(response.body ?? null).text();
       console.log("RESULT " + JSON.stringify({
         status: response.status,
         contentType: response.headers.get("content-type"),

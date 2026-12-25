@@ -12,6 +12,8 @@
  * response body or a log line.
  */
 import { describe, expect, test } from "bun:test";
+import type { ProxyResponse } from "../../upstreams/upstream.ts";
+import { toProxyResponse } from "../../upstreams/upstream.ts";
 import { Hono } from "hono";
 import type pino from "pino";
 import type { GatewayEnv } from "../gateway/router.ts";
@@ -91,9 +93,9 @@ class FakeUpstream implements Upstream {
     return this.options.models ?? [];
   }
 
-  async forward(request: ProxyRequest): Promise<Response> {
+  async forward(request: ProxyRequest): Promise<ProxyResponse> {
     this.received.push(request);
-    return jsonResponse({ object: "chat.completion" });
+    return toProxyResponse(jsonResponse({ object: "chat.completion" }));
   }
 }
 

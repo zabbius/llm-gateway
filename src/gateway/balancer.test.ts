@@ -8,7 +8,7 @@
  */
 import { describe, expect, test } from "bun:test";
 import type pino from "pino";
-import type { Upstream, UpstreamConfig, ModelEntry, ProxyRequest } from "../upstreams/upstream.ts";
+import type {Upstream, UpstreamConfig, ModelEntry, ProxyRequest, ProxyResponse} from "../upstreams/upstream.ts";
 import { UpstreamRegistry, type UpstreamFactories } from "../upstreams/registry.ts";
 import type { ModelConfig, ModelRouteConfig } from "../config/schema.ts";
 import {
@@ -49,8 +49,8 @@ class NullUpstream implements Upstream {
   async listModels(): Promise<ModelEntry[]> {
     return [];
   }
-  async forward(_request: ProxyRequest): Promise<Response> {
-    return new Response(null, { status: 204 });
+  async forward(_request: ProxyRequest): Promise<ProxyResponse> {
+    return { status: 204, headers: new Headers() };
   }
 }
 
@@ -88,13 +88,13 @@ function fakeClock() {
 describe("isPreFirstByteFailure — the failure classification", () => {
   test("synthesized envelopes, relayed 5xx, and 429 fail the route", () => {
     for (const status of [429, 500, 502, 503, 504]) {
-      expect(isPreFirstByteFailure(new Response(null, { status }))).toBe(true);
+      expect(isPreFirstByteFailure({ status, headers: new Headers() })).toBe(true);
     }
   });
 
   test("a client-caused 4xx and a servable 2xx do not", () => {
     for (const status of [200, 201, 400, 401, 403, 404, 408, 422]) {
-      expect(isPreFirstByteFailure(new Response(null, { status }))).toBe(false);
+      expect(isPreFirstByteFailure({ status, headers: new Headers() })).toBe(false);
     }
   });
 });

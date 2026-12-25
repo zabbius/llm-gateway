@@ -10,6 +10,8 @@
  * envelope-404 fallthrough (ADR-005, specs/domains/frontend.md).
  */
 import { describe, expect, test, beforeAll, afterAll } from "bun:test";
+import type { ProxyResponse } from "../../upstreams/upstream.ts";
+import { toProxyResponse } from "../../upstreams/upstream.ts";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type pino from "pino";
@@ -109,9 +111,10 @@ class FakeUpstream implements Upstream {
     return this.options.models ?? [];
   }
 
-  async forward(request: ProxyRequest): Promise<Response> {
+  async forward(request: ProxyRequest): Promise<ProxyResponse> {
     this.received.push(request);
-    return this.options.respond?.(request) ?? jsonResponse({ object: "chat.completion" });
+    const answer = (await this.options.respond?.(request)) ?? jsonResponse({ object: "chat.completion" });
+    return toProxyResponse(answer);
   }
 }
 

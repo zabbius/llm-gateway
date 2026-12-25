@@ -45,8 +45,13 @@ interface Upstream {
       whether a client's stream request is answered with an event stream or
       a non-streaming body is the upstream's dialect affair, and an upstream
       whose provider dialect differs performs any stream<->non-stream
-      conversion internally, inside forward(). */
-  forward(request: ProxyRequest): Promise<Response>;
+      conversion internally, inside forward(). The answer crosses as the
+      gateway's own `ProxyResponse` (ADR-023): status, the relayed header
+      bag, the bytes as a stream — never the platform's `Response`; the
+      dispatch's HTTP edge is the only place a client-facing `Response` is
+      built. */
+  forward(request: ProxyRequest): Promise<ProxyResponse>;
+  forward(request: ProxyRequest): Promise<ProxyResponse>;
 
   /** The startup snapshot this upstream retained from connect() (optional —
       upstreams that keep none leave it out). Consulted exactly once by the
@@ -174,7 +179,7 @@ Beside the config grammar a type folder carries `ui.ts` — the type's **UI desc
 - `connect()` runs exactly once per upstream and completes before any `forward()` or `listModels()` call reaches it.
 - `forward()` serves one request in the upstream's own dialect, entirely inside the upstream — whether the dialect is produced by translation or by pass-through is the module's own affair (the shipped openai-compatible module passes through); the client body arrives at the module boundary as received, and the module never fabricates a success response.
 - The gateway's OpenAI method set is exactly the canonical method table (`upstreams/methods.ts`, [ADR-019](../../decisions/full-openai-method-surface.md)) — every routed method crosses the full pipeline (client gate, alias/ACL, balancing, model rewrite, `forward()`), and nothing outside the table is routed.
-- The gateway never injects `stream: false` and never parses SSE; whether a client's stream request is answered with an event stream or a non-streaming body is the upstream's dialect affair, and any stream↔non-stream conversion happens inside that upstream's `forward()` (ADR-019) — SSE that has started is never followed by a JSON error.
+- An upstream's answer crosses the boundary as the domain's own `ProxyResponse` — status, headers, body stream ([ADR-023](../../decisions/023-upstream-response-contract.md)); the platform `Response` is built only at the dispatch's HTTP edge, and every relayed byte visibly crosses gateway code. The gateway never injects `stream: false` and never parses SSE; whether a client's stream request is answered with an event stream or a non-streaming body is the upstream's dialect affair, and any stream↔non-stream conversion happens inside that upstream's `forward()` (ADR-019) — SSE that has started is never followed by a JSON error.
 - `listModels()` exposes only models of its own upstream, with provider-native unprefixed ids.
 - `discover()` (when implemented) resolves with freshly fetched entries and never writes the startup snapshot; its rejections carry a log-safe reason.
 - The registry retains every startup-probe outcome in config order (`status()` → `UpstreamStatus`: `id`, `type`, `probe`, `reason?`, plus `models` — the upstream's frozen startup catalog — when the probe succeeded and the upstream retained its probe result) and never changes it after startup; every retained outcome and catalog is frozen at assembly, and the retained data carries no credential or config material.

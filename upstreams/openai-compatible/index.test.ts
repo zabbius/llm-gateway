@@ -17,13 +17,19 @@ import { afterEach, describe, expect, test } from "bun:test";
 import net from "node:net";
 import { gzipSync } from "node:zlib";
 import type pino from "pino";
-import type { ProxyRequest, ModelEntry, UpstreamConfig } from "../upstream.ts";
+import type { ProxyRequest, ModelEntry, UpstreamConfig , ProxyResponse } from "../upstream.ts";
 import {
   OpenAICompatibleUpstream,
   type OpenAICompatibleTimeouts,
 } from "./index.ts";
 import { MockHttpProxy } from "../testing/mock-http-proxy.ts";
 import { httpResponse, MockRawTarget, MockSocks5Server, pairTo } from "../testing/mock-socks.ts";
+
+/** The test's HTTP edge: a ProxyResponse becomes a client-facing Response —
+ *  the same construction the dispatch performs at its relay points. */
+function toEdge(r: ProxyResponse): Response {
+  return new Response(r.body ?? null, { status: r.status, headers: r.headers });
+}
 
 /** Minimal capturing stand-in for the injected pino child logger. With
  *  `trace = true` the stand-in answers `isLevelEnabled("trace")` — the gate
@@ -184,7 +190,7 @@ describe("OpenAICompatibleUpstream", () => {
     const { requests, baseUrl } = startUpstream(() => Response.json({ ok: true }));
     const { upstream } = makeUpstream(baseUrl);
 
-    const response = await upstream.forward(proxyRequest());
+    const response = toEdge(await upstream.forward(proxyRequest()));
     await response.text();
 
     expect(requests).toHaveLength(1);
@@ -196,7 +202,7 @@ describe("OpenAICompatibleUpstream", () => {
     const { requests, baseUrl } = startUpstream(() => Response.json({ ok: true }));
     const { upstream } = makeUpstream(baseUrl);
 
-    await upstream.forward(
+    toEdge(await upstream.forward(
       proxyRequest({
         headers: {
           authorization: "Bearer client-secret",
@@ -206,7 +212,7 @@ describe("OpenAICompatibleUpstream", () => {
           te: "trailers",
         },
       }),
-    );
+    ));
 
     const headers = requests[0]?.headers ?? {};
     expect(headers.authorization).toBe(`Bearer ${API_KEY}`);
@@ -223,7 +229,7 @@ describe("OpenAICompatibleUpstream", () => {
     );
     const { upstream } = makeUpstream(baseUrl);
 
-    const response = await upstream.forward(proxyRequest());
+    const response = toEdge(await upstream.forward(proxyRequest()));
     await response.text();
 
     expect(response.headers.get("x-request-id")).toBe("req-1");
@@ -251,7 +257,7 @@ describe("OpenAICompatibleUpstream", () => {
     );
     const { upstream } = makeUpstream(baseUrl);
 
-    const response = await upstream.forward(proxyRequest());
+    const response = toEdge(await upstream.forward(proxyRequest()));
     const body = await response.text();
 
     expect(response.status).toBe(200);
@@ -270,7 +276,7 @@ describe("OpenAICompatibleUpstream", () => {
     const { baseUrl } = startUpstream(() => gzippedSseResponse(["data: a\n\n", "data: b\n\n", "data: c\n\n"], 90));
     const { upstream } = makeUpstream(baseUrl);
 
-    const response = await upstream.forward(proxyRequest());
+    const response = toEdge(await upstream.forward(proxyRequest()));
     expect(response.status).toBe(200);
     expect(response.headers.get("content-type")).toBe("text/event-stream");
     expect(response.headers.get("content-encoding")).toBeNull();
@@ -298,7 +304,7 @@ describe("OpenAICompatibleUpstream", () => {
     const { upstream } = makeUpstream(baseUrl);
 
     const sent = JSON.stringify({ model: "gpt-4o", stream: false });
-    const response = await upstream.forward(proxyRequest({ body: streamOf(sent) }));
+    const response = toEdge(await upstream.forward(proxyRequest({ body: streamOf(sent) })));
     const body = await response.text();
 
     expect(response.status).toBe(200);
@@ -312,7 +318,7 @@ describe("OpenAICompatibleUpstream", () => {
     );
     const { upstream } = makeUpstream(baseUrl);
 
-    const response = await upstream.forward(proxyRequest());
+    const response = toEdge(await upstream.forward(proxyRequest()));
     const body = await response.text();
 
     expect(response.status).toBe(401);
@@ -326,7 +332,7 @@ describe("OpenAICompatibleUpstream", () => {
     );
     const { upstream, lines } = makeUpstream(baseUrl);
 
-    const response = await upstream.forward(proxyRequest());
+    const response = toEdge(await upstream.forward(proxyRequest()));
     const parsed = (await response.json()) as { error: { type: string; code: string; message: string } };
 
     expect(response.status).toBe(502);
@@ -341,7 +347,7 @@ describe("OpenAICompatibleUpstream", () => {
     const { baseUrl } = startUpstream(() => new Response("", { status: 503 }));
     const { upstream } = makeUpstream(baseUrl);
 
-    const response = await upstream.forward(proxyRequest());
+    const response = toEdge(await upstream.forward(proxyRequest()));
     const parsed = (await response.json()) as { error: { code: string } };
 
     expect(response.status).toBe(502);
@@ -355,7 +361,7 @@ describe("OpenAICompatibleUpstream", () => {
     });
     const { upstream } = makeUpstream(baseUrl, { forwardMs: 80 });
 
-    const response = await upstream.forward(proxyRequest());
+    const response = toEdge(await upstream.forward(proxyRequest()));
     const parsed = (await response.json()) as { error: { type: string; code: string; message: string } };
 
     expect(response.status).toBe(504);
@@ -369,7 +375,7 @@ describe("OpenAICompatibleUpstream", () => {
     // A dead port refuses the connection instantly — the socket-death class.
     const { upstream, lines } = makeUpstream("http://127.0.0.1:1/v1", { forwardMs: 500 }, {}, true);
 
-    const response = await upstream.forward(proxyRequest());
+    const response = toEdge(await upstream.forward(proxyRequest()));
     expect(response.status).toBe(504);
 
     const errorLine = lines.find((line) => line.msg === "upstream unreachable — synthesizing 504");
@@ -399,7 +405,7 @@ describe("OpenAICompatibleUpstream", () => {
     });
     const { upstream, lines } = makeUpstream(baseUrl, { forwardMs: 80 }, {}, true);
 
-    const response = await upstream.forward(proxyRequest());
+    const response = toEdge(await upstream.forward(proxyRequest()));
     expect(response.status).toBe(504);
 
     const obj = (lines.find((line) => line.msg === "upstream unreachable — connection forensics"))?.obj as Record<string, unknown>;
@@ -420,7 +426,7 @@ describe("OpenAICompatibleUpstream", () => {
   test("without the trace level the forensics stay silent (the error line alone)", async () => {
     const { upstream, lines } = makeUpstream("http://127.0.0.1:1/v1", { forwardMs: 500 });
 
-    const response = await upstream.forward(proxyRequest());
+    const response = toEdge(await upstream.forward(proxyRequest()));
     expect(response.status).toBe(504);
     expect(lines.some((line) => line.level === "trace")).toBe(false);
     expect(lines.find((line) => line.msg === "upstream unreachable — synthesizing 504")).toBeDefined();
@@ -430,7 +436,7 @@ describe("OpenAICompatibleUpstream", () => {
     const { baseUrl } = startUpstream(() => sseResponse(["data: a\n\n", "data: b\n\n", "data: c\n\n"], 90));
     const { upstream } = makeUpstream(baseUrl);
 
-    const response = await upstream.forward(proxyRequest());
+    const response = toEdge(await upstream.forward(proxyRequest()));
     expect(response.headers.get("content-type")).toBe("text/event-stream");
     expect(response.status).toBe(200);
 
@@ -454,7 +460,7 @@ describe("OpenAICompatibleUpstream", () => {
     const { baseUrl } = startUpstream(() => sseResponse(["data: a\n\n", "data: b-never-seen\n\n"], 600));
     const { upstream } = makeUpstream(baseUrl, { streamIdleMs: 100 });
 
-    const response = await upstream.forward(proxyRequest());
+    const response = toEdge(await upstream.forward(proxyRequest()));
     const reader = response.body!.getReader();
     const decoder = new TextDecoder();
 
@@ -480,7 +486,7 @@ describe("OpenAICompatibleUpstream", () => {
     });
     const { upstream } = makeUpstream(baseUrl);
 
-    const response = await upstream.forward(proxyRequest());
+    const response = toEdge(await upstream.forward(proxyRequest()));
     const reader = response.body!.getReader();
     await reader.read();
     await reader.cancel();
@@ -870,7 +876,7 @@ describe("OpenAICompatibleUpstream outbound proxy (http://)", () => {
     proxies.push(proxy);
     const { upstream } = makeUpstream(target.baseUrl, {}, { proxy: proxy.url });
 
-    const response = await upstream.forward(proxyRequest({ body: streamOf(JSON.stringify({ model: "m", stream: false })) }));
+    const response = toEdge(await upstream.forward(proxyRequest({ body: streamOf(JSON.stringify({ model: "m", stream: false })) })));
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({ choices: [{ message: { content: "proxied" } }] });
 
@@ -907,7 +913,7 @@ describe("OpenAICompatibleUpstream outbound proxy (http://)", () => {
   test("a proxy that is down leaves the upstream unreachable — 504 upstream_timeout, not a proxy error", async () => {
     const { upstream, lines } = makeUpstream("http://127.0.0.1:9/v1", {}, { proxy: `http://127.0.0.1:${closedPort()}` });
 
-    const response = await upstream.forward(proxyRequest());
+    const response = toEdge(await upstream.forward(proxyRequest()));
     expect(response.status).toBe(504);
     expect(await errorOf(response)).toEqual({
       type: "api_error",
@@ -941,7 +947,7 @@ describe("OpenAICompatibleUpstream outbound proxy (socks5://)", () => {
     expect(socksServer.connects.every((connect) => connect.port === origin.port)).toBe(true);
 
     const before = socksServer.connects.length;
-    const response = await upstream.forward(proxyRequest({ body: streamOf(JSON.stringify({ model: "m", stream: false })) }));
+    const response = toEdge(await upstream.forward(proxyRequest({ body: streamOf(JSON.stringify({ model: "m", stream: false })) })));
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({ choices: [{ message: { content: "via socks" } }] });
     expect(socksServer.connects.length).toBeGreaterThan(before);
@@ -958,7 +964,7 @@ describe("OpenAICompatibleUpstream outbound proxy (socks5://)", () => {
     const proxyUrl = `socks5://127.0.0.1:${socksServer.port}`;
     const { upstream, lines } = makeUpstream("http://127.0.0.1:9/v1", {}, { proxy: proxyUrl });
 
-    const response = await upstream.forward(proxyRequest());
+    const response = toEdge(await upstream.forward(proxyRequest()));
     expect(response.status).toBe(502);
     expect(await errorOf(response)).toEqual({
       type: "api_error",
@@ -987,7 +993,7 @@ describe("OpenAICompatibleUpstream outbound proxy (socks5://)", () => {
     // nothing listens before the first outbound call
     expect(lines.some((line) => line.msg === "socks bridge listening")).toBe(false);
 
-    const response = await upstream.forward(proxyRequest());
+    const response = toEdge(await upstream.forward(proxyRequest()));
     expect(response.status).toBe(200);
     const listen = (lines.find((line) => line.msg === "socks bridge listening")?.obj as { listen?: string })
       .listen;
@@ -1003,7 +1009,7 @@ describe("OpenAICompatibleUpstream outbound proxy (socks5://)", () => {
   test("without a proxy nothing starts and dispose() is a no-op", async () => {
     const target = startUpstream(() => Response.json({ choices: [{ message: { content: "direct" } }] }));
     const { upstream, lines } = makeUpstream(target.baseUrl);
-    const response = await upstream.forward(proxyRequest());
+    const response = toEdge(await upstream.forward(proxyRequest()));
     expect(response.status).toBe(200);
     expect(() => upstream.dispose()).not.toThrow();
     expect(lines.some((line) => line.msg.startsWith("socks bridge"))).toBe(false);

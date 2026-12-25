@@ -58,7 +58,7 @@ interface Upstream {
   discover?(): Promise<readonly ModelEntry[]>;        // optional serve-phase re-probe — a fresh snapshot, never the startup one;
                                                       // no production caller today (ADR-010 folded its run into the live listing)
   listModels(): Promise<ModelEntry[]>;                 // provider-native ids, unprefixed; probe + ADR-010 listing only
-  forward(request: ProxyRequest): Promise<Response>;   // pure pass-through
+  forward(request: ProxyRequest): Promise<ProxyResponse>;  // own type (ADR-023), pure pass-through
   dispose?(): void;                                   // releases what outlives a request (a socks5:// proxy's
                                                       // bridge listener, ADR-015); idempotent, never throws —
                                                       // called on a runtime replace/remove (ADR-013) and, in

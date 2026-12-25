@@ -21,6 +21,8 @@
  * itself must never import.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import type { ProxyResponse } from "../../upstreams/upstream.ts";
+import { toProxyResponse } from "../../upstreams/upstream.ts";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import type pino from "pino";
@@ -107,8 +109,8 @@ class FakeUpstream implements Upstream {
     return [{ id: "gpt-4o", object: "model", created: 1712267047, owned_by: "openai" }];
   }
 
-  async forward(_request: ProxyRequest): Promise<Response> {
-    return new Response("{}", { headers: { "content-type": "application/json" } });
+  async forward(_request: ProxyRequest): Promise<ProxyResponse> {
+    return toProxyResponse(new Response("{}", { headers: { "content-type": "application/json" } }));
   }
 }
 

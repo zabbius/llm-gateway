@@ -73,7 +73,7 @@
 import type pino from "pino";
 import { createHash } from "node:crypto";
 import type { Context, Handler } from "hono";
-import type { ProxyRequest } from "../../upstreams/upstream.ts";
+import type { ProxyRequest, ProxyResponse } from "../../upstreams/upstream.ts";
 import { findOpenAiMethod } from "../../upstreams/methods.ts";
 import type { CompletionRequestBody } from "../../types.ts";
 import { type GatewayEnv, type RoutingTable, clientMayUse } from "../../gateway/router.ts";
@@ -336,10 +336,26 @@ const pauseBeforeRepeatPass = async (
  * it is final.
  */
 interface PassOutcome {
-  /** The pass's answer, relayed unchanged when no repeat pass follows. */
-  readonly response: Response;
+  /**
+   * The pass's answer: the upstream's `ProxyResponse` relayed through the
+   * HTTP edge, or the gateway's own 503 envelope (the only answer the
+   * gateway fabricates here — already a client-facing `Response`).
+   */
+  readonly response: Response | ProxyResponse;
   /** Whether the pass ended on an error the retry policy may repeat. */
   readonly retryable: boolean;
+}
+
+/**
+ * The HTTP edge: an upstream's `ProxyResponse` becomes the client-facing
+ * `Response` here and nowhere else — the only platform-`Response`
+ * construction over relayed bytes. A gateway-fabricated answer (the 503
+ * envelope) arrives already built.
+ */
+function edgeResponse(answer: Response | ProxyResponse): Response {
+  return answer instanceof Response
+    ? answer
+    : new Response(answer.body ?? null, { status: answer.status, headers: answer.headers });
 }
 
 export function handleChatCompletions(
@@ -428,7 +444,7 @@ function dispatch(
     // forwarded twice).
     const runPass = async (): Promise<PassOutcome> => {
       const tried = new Set<string>();
-      let lastFailure: Response | undefined;
+      let lastFailure: ProxyResponse | undefined;
 
       for (;;) {
         const selection = table.select(alias, tried, affinityKey, affinityPrefixes);
@@ -482,15 +498,15 @@ function dispatch(
           headers,
         };
 
-        let response: Response;
+        let answer: ProxyResponse;
         const attemptStarted = Date.now();
         try {
           // The upstream never rejects — it answers with a relayed upstream
-          // response or a synthesized 502/504 envelope
+          // answer or a synthesized 502/504 envelope
           // (specs/domains/upstreams/upstream-contract.md). A rejection is a
           // contract violation: mark the route failed, then let the app's
           // error middleware map it (the single error-mapping place).
-          response = await selection.upstream.forward(request);
+          answer = await selection.upstream.forward(request);
         } catch (error) {
           table.report(selection, false, affinityKey, affinityPrefixes);
           log.warn(
@@ -508,36 +524,36 @@ function dispatch(
             attempt: tried.size + 1,
             upstreamBodyBytes: body.byteLength,
             upstreamBodySha: sha12(body),
-            status: response.status,
-            contentType: response.headers.get("content-type") ?? undefined,
-            retryAfterSeconds: retryAfterSecondsOf(response.headers),
+            status: answer.status,
+            contentType: answer.headers.get("content-type") ?? undefined,
+            retryAfterSeconds: retryAfterSecondsOf(answer.headers),
             attemptMs,
           },
           "upstream attempt completed",
         );
-        if (isPreFirstByteFailure(response)) {
+        if (isPreFirstByteFailure(answer)) {
           // Pre-first-byte failure: the attempt fails over to the next eligible
           // route. Whether it also poisons the route's health is the failure's
           // class — a relayed 429 is a quota refusal (the route is reachable;
           // the refusal names the session or budget), only a 5xx proves the
-          // route broken (specs/domains/load-balancing.md). The failed response
+          // route broken (specs/domains/load-balancing.md). The failed answer
           // is retained as the relay candidate for failover exhaustion; the
           // failure it supersedes is discarded (its body cancelled — the
           // client would never have seen it).
           table.report(selection, false, affinityKey, affinityPrefixes, {
-            status: response.status,
-            poisoning: isRoutePoisoningFailure(response),
+            status: answer.status,
+            poisoning: isRoutePoisoningFailure(answer),
           });
           tried.add(selection.routeId);
           if (lastFailure !== undefined) void lastFailure.body?.cancel();
-          lastFailure = response;
+          lastFailure = answer;
           log.warn(
             {
               alias,
               upstreamId: selection.upstream.id,
               upstreamModel: selection.upstreamModel,
-              status: response.status,
-              retryAfterSeconds: retryAfterSecondsOf(response.headers),
+              status: answer.status,
+              retryAfterSeconds: retryAfterSecondsOf(answer.headers),
               attempt: tried.size,
             },
             "pre-first-byte upstream failure — failing over to the next route",
@@ -550,7 +566,7 @@ function dispatch(
         // no failover and no repeat pass.
         table.report(selection, true, affinityKey, affinityPrefixes);
         if (lastFailure !== undefined) void lastFailure.body?.cancel();
-        return { response, retryable: false };
+        return { response: answer, retryable: false };
       }
     };
 
@@ -570,7 +586,7 @@ function dispatch(
     for (let pass = 1; ; pass++) {
       const outcome = await runPass();
       if (!outcome.retryable || pass >= maxPasses) {
-        return outcome.response;
+        return edgeResponse(outcome.response);
       }
       log.warn(
         { alias, status: outcome.response.status, pass, maxPasses },
@@ -582,7 +598,7 @@ function dispatch(
           { alias, pass, maxPasses },
           "client disconnected — the repeat pass schedule ends on the accumulated error",
         );
-        return outcome.response;
+        return edgeResponse(outcome.response);
       }
       void outcome.response.body?.cancel();
       log.info({ alias, pass: pass + 1, maxPasses, intervalMs }, "retry routing pass starting");

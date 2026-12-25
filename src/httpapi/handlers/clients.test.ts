@@ -26,6 +26,8 @@
  * Every credential in these fixtures is synthetic.
  */
 import { afterAll, describe, expect, test } from "bun:test";
+import type { ProxyResponse } from "../../../upstreams/upstream.ts";
+import { toProxyResponse } from "../../../upstreams/upstream.ts";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -112,11 +114,11 @@ class FakeUpstream implements Upstream {
     return [{ id: "gpt-4o", object: "model", created: 1712267047, owned_by: "openai" }];
   }
 
-  async forward(_request: ProxyRequest): Promise<Response> {
+  async forward(_request: ProxyRequest): Promise<ProxyResponse> {
     this.forwards += 1;
-    return new Response(JSON.stringify({ id: `chatcmpl-${this.id}`, choices: [] }), {
+    return toProxyResponse(new Response(JSON.stringify({ id: `chatcmpl-${this.id}`, choices: [] }), {
       headers: { "content-type": "application/json" },
-    });
+    }));
   }
 }
 

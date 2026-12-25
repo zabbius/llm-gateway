@@ -25,7 +25,7 @@ interface Upstream {
   status?(): UpstreamStatus | undefined;         // the frozen startup snapshot connect() retained, if any — the registry consults it once
   discover?(): Promise<readonly ModelEntry[]>;   // optional on-demand re-probe: fresh snapshot, never writes the startup one
   listModels(): Promise<ModelEntry[]>;           // provider-native entries, ids unprefixed
-  forward(request: ProxyRequest): Promise<Response>;  // pure pass-through, streamed body
+  forward(request: ProxyRequest): Promise<ProxyResponse>;  // own type (ADR-023): status + headers + body stream, pure pass-through
   dispose?(): void;                              // optional release of what outlives a request (a socks5://
                                                  // proxy's bridge listener, ADR-015); idempotent, never
                                                  // throws — the registry calls it when a runtime
@@ -105,9 +105,9 @@ upstream ── POST {baseUrl}/chat/completions ──▶ [proxy] ──▶ prov
             Authorization: Bearer <config.apiKey>
             Content-Type: application/json   (Accept: text/event-stream when stream)
 upstream ◀─ 200 JSON ──────────────────────────── provider            (non-streaming)
-upstream ── ForwardResponse{status, body bytes} ──▶ router ──▶ client
+upstream ── ProxyResponse{status, headers, body stream} ──▶ router (HTTP edge: the one Response construction) ──▶ client
 upstream ◀─ 200 text/event-stream ─────────────── provider            (streaming)
-upstream ── ForwardResponse{body: SSE bytes, verbatim} ──▶ router ──▶ client
+upstream ── ProxyResponse{body: SSE bytes, verbatim, unbuffered} ──▶ router (HTTP edge) ──▶ client
 ```
 
 Rules:
@@ -126,11 +126,11 @@ Provider → gateway → client direction; the mapping rules must stay consisten
 | Upstream outcome | What crosses back | Client sees |
 | ---------------- | ----------------- | ----------- |
 | OpenAI-shaped error JSON (any 4xx/5xx) | Status + body proxied unchanged — never wrapped again | Upstream error envelope, byte-for-byte |
-| Non-JSON / empty / HTML error body | synthesized `Response` | 502, `type: "api_error"`, `code: "upstream_error"` |
-| Connect timeout, connection refused | synthesized `Response` | 504, `type: "api_error"`, `code: "upstream_timeout"` |
-| Response timeout (non-streaming) | synthesized `Response` | 504, `type: "api_error"`, `code: "upstream_timeout"` |
-| TLS verification failure on a pinned upstream (`tlsFingerprint` configured — [ADR-004](../decisions/per-upstream-tls-pinning.md)) | synthesized `Response` | 502, `type: "api_error"`, `code: "upstream_tls_error"` (the fact of the pin mismatch only — no certificate material); without a pin a TLS failure stays `upstream_timeout` |
-| The configured outbound proxy refused or failed the connection ([ADR-015](../decisions/per-upstream-outbound-proxy.md)): a refused `CONNECT` (`ERR_PROXY_TUNNEL` on the fetch path, the upstream's own CONNECT on the pinned path), a SOCKS dial that could not reach the upstream, an unusable proxy URL | synthesized `Response` | 502, `type: "api_error"`, `code: "upstream_proxy_error"` (the fact only — never proxy credentials, never target bytes). An `http://` proxy that is merely down or times out, and a target dead behind a live tunnel, stay `upstream_timeout`; a `socks5://` proxy the bridge could not dial — unreachable, refusing, or cut by its dial timeout — is that marked `502`, hence this row; a pin decision through a proxy stays `upstream_tls_error` |
+| Non-JSON / empty / HTML error body | synthesized `ProxyResponse` (ADR-023) | 502, `type: "api_error"`, `code: "upstream_error"` |
+| Connect timeout, connection refused | synthesized `ProxyResponse` (ADR-023) | 504, `type: "api_error"`, `code: "upstream_timeout"` |
+| Response timeout (non-streaming) | synthesized `ProxyResponse` (ADR-023) | 504, `type: "api_error"`, `code: "upstream_timeout"` |
+| TLS verification failure on a pinned upstream (`tlsFingerprint` configured — [ADR-004](../decisions/per-upstream-tls-pinning.md)) | synthesized `ProxyResponse` (ADR-023) | 502, `type: "api_error"`, `code: "upstream_tls_error"` (the fact of the pin mismatch only — no certificate material); without a pin a TLS failure stays `upstream_timeout` |
+| The configured outbound proxy refused or failed the connection ([ADR-015](../decisions/per-upstream-outbound-proxy.md)): a refused `CONNECT` (`ERR_PROXY_TUNNEL` on the fetch path, the upstream's own CONNECT on the pinned path), a SOCKS dial that could not reach the upstream, an unusable proxy URL | synthesized `ProxyResponse` (ADR-023) | 502, `type: "api_error"`, `code: "upstream_proxy_error"` (the fact only — never proxy credentials, never target bytes). An `http://` proxy that is merely down or times out, and a target dead behind a live tunnel, stay `upstream_timeout`; a `socks5://` proxy the bridge could not dial — unreachable, refusing, or cut by its dial timeout — is that marked `502`, hence this row; a pin decision through a proxy stays `upstream_tls_error` |
 | Idle timeout mid-stream | Upstream aborted; SSE response simply ends | Stream ends — no JSON error after SSE started |
 | `listModels()` failure | The startup probe logs a warning (the entry keeps serving; `/api/status` carries no probe state). At request time only the ADR-010 operator listing calls it — that answers the 502 `upstream_error` envelope | `/llm/v1/models` is unaffected — it is the alias catalog and never calls `listModels()` ([ADR-008](../decisions/alias-table-routing.md)) |
 

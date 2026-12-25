@@ -8,7 +8,8 @@
  */
 import { describe, expect, test } from "bun:test";
 import type pino from "pino";
-import type { Upstream, UpstreamConfig, UpstreamStatus, ModelEntry, ProxyRequest } from "./upstream.ts";
+import type { ModelEntry, ProxyRequest, ProxyResponse, Upstream, UpstreamConfig, UpstreamStatus } from "./upstream.ts";
+import { toProxyResponse } from "./upstream.ts";
 import { UpstreamRegistry, type UpstreamFactories } from "./registry.ts";
 
 /** Minimal capturing stand-in for the injected pino logger. */
@@ -67,8 +68,8 @@ class FakeUpstream implements Upstream {
     return [];
   }
 
-  async forward(_request: ProxyRequest): Promise<Response> {
-    return new Response(null, { status: 204 });
+  async forward(_request: ProxyRequest): Promise<ProxyResponse> {
+    return toProxyResponse(new Response(null, { status: 204 }));
   }
 }
 

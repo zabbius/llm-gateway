@@ -64,7 +64,7 @@
  */
 import type pino from "pino";
 import type { ModelConfig, ModelRouteConfig } from "../config/schema.ts";
-import type { Upstream } from "../upstreams/upstream.ts";
+import type { ProxyResponse, Upstream } from "../upstreams/upstream.ts";
 import type { UpstreamRegistry } from "../upstreams/registry.ts";
 import { keyId } from "./conversation-key.ts";
 
@@ -187,7 +187,7 @@ export interface RouteBalancer {
  * route; everything else (including 4xx like 400/404, and 200/SSE) counts
  * the attempt as healthy and is relayed to the client unchanged.
  */
-export function isPreFirstByteFailure(response: Response): boolean {
+export function isPreFirstByteFailure(response: ProxyResponse): boolean {
   return response.status >= 500 || response.status === 429;
 }
 
@@ -198,7 +198,7 @@ export function isPreFirstByteFailure(response: Response): boolean {
  * reachable and the refusal names the caller's session or budget, so it
  * fails the attempt over without touching the health state.
  */
-export function isRoutePoisoningFailure(response: Response): boolean {
+export function isRoutePoisoningFailure(response: ProxyResponse): boolean {
   return response.status >= 500;
 }
 

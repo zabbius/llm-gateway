@@ -12,6 +12,8 @@
  * `auth.enabled` — no exemption of its own.
  */
 import { describe, expect, test } from "bun:test";
+import type { ProxyResponse } from "../../../upstreams/upstream.ts";
+import { toProxyResponse } from "../../../upstreams/upstream.ts";
 import { Hono } from "hono";
 import type pino from "pino";
 import type { Upstream, UpstreamConfig, ModelEntry, ProxyRequest } from "../../upstreams/upstream.ts";
@@ -88,8 +90,8 @@ class ListingUpstream implements Upstream {
     return this.behavior.models ?? [];
   }
 
-  async forward(_request: ProxyRequest): Promise<Response> {
-    return new Response(null, { status: 204 });
+  async forward(_request: ProxyRequest): Promise<ProxyResponse> {
+    return toProxyResponse(new Response(null, { status: 204 }));
   }
 }
 

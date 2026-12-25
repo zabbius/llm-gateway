@@ -59,6 +59,48 @@ export interface ProxyRequest {
   headers: Record<string, string>;
 }
 
+/**
+ * One upstream answer handed back from `forward()` — the upstream domain's
+ * own type, deliberately not the platform's `Response`: the bytes cross the
+ * boundary explicitly (status, header bag, body stream), so the gateway can
+ * inspect or transform them on the way through, and the HTTP edge (the
+ * dispatch) is the only place that wraps them into a client-facing
+ * `Response`. The body is relayed as received — streamed, never buffered
+ * whole; an upstream synthesizing a gateway-generated failure envelope
+ * (502/504 and their codes — specs/contracts/gateway-upstream.md error
+ * propagation) returns one of these too, its bytes as a stream
+ * (`byteStream`). The relayed header bag excludes hop-by-hop headers; the
+ * upstream keeps its own credentials out of it.
+ */
+export interface ProxyResponse {
+  /** The upstream's status code, relayed unchanged. */
+  readonly status: number;
+  /** The relayed response headers (hop-by-hop stripped by the upstream). */
+  readonly headers: Headers;
+  /** The body stream — SSE flows through unbuffered; `undefined` when empty. */
+  readonly body?: ReadableStream<Uint8Array>;
+}
+
+/** Wrap fixed bytes as a one-chunk body stream — the synthesized envelopes' body. */
+export function byteStream(bytes: Uint8Array): ReadableStream<Uint8Array> {
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(bytes);
+      controller.close();
+    },
+  });
+}
+
+/**
+ * Adapt a platform `Response` to the `ProxyResponse` boundary — the relay
+ * seam for an upstream whose provider leg arrives as a `Response` (a fetch
+ * answer): status, headers and the body stream cross explicitly, nothing
+ * else is carried.
+ */
+export function toProxyResponse(response: Response): ProxyResponse {
+  return { status: response.status, headers: response.headers, body: response.body ?? undefined };
+}
+
 /** The outcome of one upstream's one-shot startup probe (`connect()`). */
 export type UpstreamProbe = "ok" | "failed";
 
@@ -138,7 +180,7 @@ export interface Upstream {
   listModels(): Promise<ModelEntry[]>;
 
   /** Pure pass-through of one OpenAI-protocol request (incl. SSE streams). */
-  forward(request: ProxyRequest): Promise<Response>;
+  forward(request: ProxyRequest): Promise<ProxyResponse>;
 
   /**
    * Release what the instance owns that outlives a request — the loopback

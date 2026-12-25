@@ -7,7 +7,7 @@
  */
 import { describe, expect, test } from "bun:test";
 import type pino from "pino";
-import type { Upstream, UpstreamConfig, ModelEntry, ProxyRequest } from "../upstreams/upstream.ts";
+import type {Upstream, UpstreamConfig, ModelEntry, ProxyRequest, ProxyResponse} from "../upstreams/upstream.ts";
 import { UpstreamRegistry, type UpstreamFactories } from "../upstreams/registry.ts";
 import type { ModelConfig } from "../config/schema.ts";
 import { clientMayUse, createRebuildableRoutingTable, createRoutingTable, type GatewayClient } from "./router.ts";
@@ -41,8 +41,8 @@ class NullUpstream implements Upstream {
   async listModels(): Promise<ModelEntry[]> {
     return [];
   }
-  async forward(_request: ProxyRequest): Promise<Response> {
-    return new Response(null, { status: 204 });
+  async forward(_request: ProxyRequest): Promise<ProxyResponse> {
+    return { status: 204, headers: new Headers() };
   }
 }
 

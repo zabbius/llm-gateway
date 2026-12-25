@@ -38,7 +38,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type pino from "pino";
-import type { Upstream, UpstreamConfig, UpstreamStatus, ModelEntry, ProxyRequest } from "../../upstreams/upstream.ts";
+import { byteStream } from "../../upstreams/upstream.ts";
+import type { Upstream, UpstreamConfig, UpstreamStatus, ModelEntry, ProxyRequest, ProxyResponse } from "../../upstreams/upstream.ts";
 import { UpstreamRegistry, type UpstreamFactories } from "../../upstreams/registry.ts";
 import { createApp, type UiServingOptions } from "../app.ts";
 import { createRebuildableRoutingTable } from "../../gateway/router.ts";
@@ -128,7 +129,7 @@ class FakeUpstream implements Upstream {
     return this.spec.models ?? [];
   }
 
-  async forward(request: ProxyRequest): Promise<Response> {
+  async forward(request: ProxyRequest): Promise<ProxyResponse> {
     this.forwards += 1;
     if (request.body !== undefined) {
       try {
@@ -140,9 +141,11 @@ class FakeUpstream implements Upstream {
         this.lastBodyParsed = false;
       }
     }
-    return new Response(JSON.stringify({ id: `chatcmpl-${this.id}`, choices: [] }), {
-      headers: { "content-type": "application/json" },
-    });
+    return {
+      status: 200,
+      headers: new Headers({ "content-type": "application/json" }),
+      body: byteStream(new TextEncoder().encode(JSON.stringify({ id: `chatcmpl-${this.id}`, choices: [] }))),
+    };
   }
 }
 

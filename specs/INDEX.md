@@ -136,7 +136,8 @@ specs/
     ├── full-openai-method-surface.md         the canonical method surface: the completion pair through the shared pipeline — the method table (`upstreams/methods.ts`), SSE semantics (no injected stream:false, no parsed SSE), catalog-only `GET /models/{alias}` (ADR-019)
     ├── 020-priority-balance-error-cooldown.md the priority balance strategy (tier order, config-order ties) and the per-route `errorCooldownSeconds` — first-failure mark including quota refusals, half-open recovery (ADR-020)
     ├── 021-model-retry-policy.md             per-model routing-retry policy: the optional `models[].retry` block (`retries` 1–10 repeat routing passes after the first, `intervalMs` 0–60000 fixed pause before each repeat pass), absent block = feature off; accepted — FILE grammar, management surface and the dispatch repeat pass (error-ending passes only, servable answers final) all landed (ADR-021)
-    └── 022-comment-policy.md                 the coding standards document and its comment policy: the A–D classifier, the manifest-first pass mechanics, scope over `src/`, `upstreams/` and `web/src/` (ADR-022)
+    ├── 022-comment-policy.md                 the coding standards document and its comment policy: the A–D classifier, the manifest-first pass mechanics, scope over `src/`, `upstreams/` and `web/src/` (ADR-022)
+    └── 023-upstream-response-contract.md     the upstream response boundary: `forward()` returns the domain's own `ProxyResponse` (status/headers/body stream), the dispatch's HTTP edge is the only platform-`Response` construction (ADR-023)
 ```
 
-All 38 spec files (3 architecture + 10 domain + 3 contracts + 22 ADRs) are listed above, alongside META.md, this INDEX, and the ADR template. After adding or removing a spec file, update this listing — see [META.md](./META.md), Update Protocol.
+All 39 spec files (3 architecture + 10 domain + 3 contracts + 23 ADRs) are listed above, alongside META.md, this INDEX, and the ADR template. After adding or removing a spec file, update this listing — see [META.md](./META.md), Update Protocol.

@@ -42,9 +42,11 @@ import type {
   UpstreamConfig,
   ModelEntry,
   ProxyRequest,
+  ProxyResponse,
   UpstreamStatus,
   UpstreamFactory,
 } from "../upstream.ts";
+import { byteStream } from "../upstream.ts";
 import type { ErrorEnvelope } from "../../src/types.ts";
 import type { GatewayUpstreamModule } from "../../src/config/schema.ts";
 import { openaiCompatibleDescriptor } from "./config.ts";
@@ -261,7 +263,7 @@ export class OpenAICompatibleUpstream implements Upstream {
    * the upstream request and simply ends the client stream (no JSON error
    * after SSE started). A client disconnect cancels the upstream request.
    */
-  async forward(request: ProxyRequest): Promise<Response> {
+  async forward(request: ProxyRequest): Promise<ProxyResponse> {
     const controller = new AbortController();
     let forwardTimedOut = false;
     const forwardTimer = setTimeout(() => {
@@ -332,14 +334,6 @@ export class OpenAICompatibleUpstream implements Upstream {
       relaySource = relayBranch;
       void this.traceErrorBodyTap(tapBranch, upstream.status);
     }
-    const relayUpstream =
-      relaySource === upstream.body
-        ? upstream
-        : new Response(relaySource, {
-            status: upstream.status,
-            statusText: upstream.statusText,
-            headers: upstream.headers,
-          });
 
     // a socks5 bridge answers a failed SOCKS dial with a marked 502 — a
     // proxy failure fetch can only see as a response, since the proxy
@@ -387,7 +381,7 @@ export class OpenAICompatibleUpstream implements Upstream {
       };
 
       const chunks = { count: 0, bytes: 0 };
-      const body = relayBody(relayUpstream, {
+      const body = relayBody(relaySource, {
         onChunk: (n) => {
           chunks.count += 1;
           chunks.bytes += n;
@@ -406,17 +400,13 @@ export class OpenAICompatibleUpstream implements Upstream {
         },
       });
       armIdle();
-      return new Response(body, {
-        status: upstream.status,
-        statusText: upstream.statusText,
-        headers: relayedHeaders,
-      });
+      return { status: upstream.status, headers: relayedHeaders, body };
     }
 
     // Non-streaming: the forward budget stays armed until the body is fully
     // relayed (end-to-end budget) and is cleared the moment the body ends.
     const relayed = { bytes: 0 };
-    const body = relayBody(relayUpstream, {
+    const body = relayBody(relaySource, {
       onChunk: (n) => {
         relayed.bytes += n;
       },
@@ -432,11 +422,7 @@ export class OpenAICompatibleUpstream implements Upstream {
         controller.abort();
       },
     });
-    return new Response(body, {
-      status: upstream.status,
-      statusText: upstream.statusText,
-      headers: relayedHeaders,
-    });
+    return { status: upstream.status, headers: relayedHeaders, body };
   }
 
   /**
@@ -637,7 +623,7 @@ export class OpenAICompatibleUpstream implements Upstream {
    * scheme/host:port (a proxy URL may not carry credentials — the config
    * grammar forbids them — so none can reach the log either).
    */
-  private proxyFailureResponse(error: unknown): Response {
+  private proxyFailureResponse(error: unknown): ProxyResponse {
     const reason = describe(error);
     const proxy = this.proxyLogFields();
     this.logger.error(
@@ -663,7 +649,7 @@ export class OpenAICompatibleUpstream implements Upstream {
   }
 
   /** Upstream TLS verification failed → synthesized `502 upstream_tls_error`. */
-  private tlsFailureResponse(error: unknown): Response {
+  private tlsFailureResponse(error: unknown): ProxyResponse {
     const reason = error instanceof Error ? error.message : String(error);
     this.logger.error({ code: "upstream_tls_error", reason }, "upstream TLS verification failed — synthesizing 502");
     return synthesizedError(
@@ -704,7 +690,7 @@ export class OpenAICompatibleUpstream implements Upstream {
     error: unknown,
     timedOut: boolean,
     trace: { path: string; elapsedMs: number },
-  ): Response {
+  ): ProxyResponse {
     const reason = timedOut ? "timeout" : describe(error);
     this.logger.error({ code: "upstream_timeout", reason }, "upstream unreachable — synthesizing 504");
     if (this.traceOn) {
@@ -791,7 +777,7 @@ function concatBytes(parts: readonly Uint8Array[]): Uint8Array {
  * truncated 2xx). Client cancellation aborts the upstream request.
  */
 function relayBody(
-  upstream: Response,
+  upstreamBody: ReadableStream<Uint8Array> | null,
   hooks: {
     /** Called per relayed chunk with the chunk's byte length (trace counters). */
     onChunk?: (bytes: number) => void;
@@ -800,13 +786,13 @@ function relayBody(
     clientCancel: () => void;
   },
 ): ReadableStream<Uint8Array> {
-  if (upstream.body === null) {
+  if (upstreamBody === null) {
     hooks.onEnd();
     return new ReadableStream<Uint8Array>({ start(controller) {
       controller.close();
     } });
   }
-  const reader = upstream.body.getReader();
+  const reader = upstreamBody.getReader();
   return new ReadableStream<Uint8Array>({
     async pull(controller) {
       try {
@@ -896,9 +882,10 @@ function synthesizedError(
   status: 502 | 504,
   code: "upstream_error" | "upstream_timeout" | "upstream_tls_error" | "upstream_proxy_error",
   message: string,
-): Response {
+): ProxyResponse {
   const body = JSON.stringify({ error: { message, type: "api_error", code } } satisfies ErrorEnvelope);
-  return new Response(body, { status, headers: { "content-type": "application/json" } });
+  const headers = new Headers({ "content-type": "application/json" });
+  return { status, headers, body: byteStream(new TextEncoder().encode(body)) };
 }
 
 /** The read bound of one LM Studio native model-list answer (1 MiB). */
