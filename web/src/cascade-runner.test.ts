@@ -95,6 +95,22 @@ describe("runCascade", () => {
     expect(result.failure).toBeUndefined();
   });
 
+  test("an upstream cascade that would empty the models block sends nothing", async () => {
+    const plan = planCascade(
+      { kind: "upstream", id: "up-a" },
+      snapshot(
+        [upstream("up-a"), upstream("up-b")],
+        [model("only-a", ["up-a"])],
+      ),
+    );
+    expect(plan.blocked.some((line) => line.includes("models block"))).toBe(true);
+    const { executor, calls } = recorder();
+    const result = await runCascade(plan, executor);
+    expect(calls).toEqual([]);
+    expect(result.applied).toEqual([]);
+    expect(result.failure).toBeUndefined();
+  });
+
   test("a clean plan runs every step in order and reports them applied", async () => {
     const plan = clientThenModelPlan();
     const { executor, calls } = recorder();

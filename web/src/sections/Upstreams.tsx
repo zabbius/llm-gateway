@@ -74,8 +74,9 @@ import {
   type UpstreamUiModule,
   type UpstreamType,
 } from "../upstreams/index.ts";
-import { ConfirmModal } from "../ui/ConfirmModal.tsx";
-import { useCascadeDelete } from "../ui/useCascadeDelete.tsx";
+import { CascadePreview } from "../ui/CascadePreview.tsx";
+import { ConfirmModal, type ConfirmDialog } from "../ui/ConfirmModal.tsx";
+import { useCascadeDelete } from "../ui/useCascadeDelete.ts";
 import { EditorModal } from "../ui/EditorModal.tsx";
 
 /**
@@ -510,6 +511,18 @@ export function UpstreamsSection(): ReactNode {
   }, [refresh]);
 
   const cascade = useCascadeDelete({ refresh, setError, setBusy });
+  const pendingDelete = cascade.pending;
+  const cascadeDialog: ConfirmDialog | null =
+    pendingDelete === null
+      ? null
+      : {
+          title: "Delete upstream",
+          body: <CascadePreview target={pendingDelete.target} plan={pendingDelete.plan} />,
+          confirmLabel: "Delete",
+          destructive: true,
+          confirmDisabled: pendingDelete.plan.blocked.length > 0,
+          onConfirm: cascade.confirm,
+        };
 
   const openCreate = (): void => {
     setProbe(null);
@@ -842,7 +855,7 @@ export function UpstreamsSection(): ReactNode {
           </p>
       </EditorModal>
 
-      <ConfirmModal dialog={cascade.dialog} onDismiss={cascade.dismiss} />
+      <ConfirmModal dialog={cascadeDialog} onDismiss={cascade.dismiss} />
     </section>
   );
 }

@@ -114,6 +114,18 @@ describe("planCascade — upstream", () => {
     expect(plan.blocked.length).toBeGreaterThan(0);
   });
 
+  test("a cascade that would empty the models block is blocked", () => {
+    const plan = planCascade(
+      { kind: "upstream", id: "up-a" },
+      snapshot(
+        [upstream("up-a"), upstream("up-b")],
+        [model("only-a", [{ upstream: "up-a" }])],
+      ),
+    );
+    expect(plan.blocked.some((line) => line.includes("models block"))).toBe(true);
+    expect(plan.steps.map((step) => step.kind)).toEqual(["delete-model", "delete-upstream"]);
+  });
+
   test("a client left with no alias blocks the cascade", () => {
     const plan = planCascade(
       { kind: "upstream", id: "up-a" },

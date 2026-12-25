@@ -43,9 +43,10 @@ import {
   type ModelAliasWriteRequest,
   type UpstreamModel,
 } from "../api.ts";
-import { ConfirmModal } from "../ui/ConfirmModal.tsx";
+import { CascadePreview } from "../ui/CascadePreview.tsx";
+import { ConfirmModal, type ConfirmDialog } from "../ui/ConfirmModal.tsx";
 import { EditorModal } from "../ui/EditorModal.tsx";
-import { useCascadeDelete } from "../ui/useCascadeDelete.tsx";
+import { useCascadeDelete } from "../ui/useCascadeDelete.ts";
 
 /** The load-balancing strategies an entry's `balance` block may select
  * between — the config grammar's vocabulary (src/config/schema.ts). */
@@ -584,11 +585,19 @@ export function ModelsSection(): ReactNode {
     })();
   };
 
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
-
   const cascade = useCascadeDelete({ refresh, setError, setBusy });
+  const pendingDelete = cascade.pending;
+  const cascadeDialog: ConfirmDialog | null =
+    pendingDelete === null
+      ? null
+      : {
+          title: "Delete alias",
+          body: <CascadePreview target={pendingDelete.target} plan={pendingDelete.plan} />,
+          confirmLabel: "Delete",
+          destructive: true,
+          confirmDisabled: pendingDelete.plan.blocked.length > 0,
+          onConfirm: cascade.confirm,
+        };
 
   const editing = typeof editor === "string";
   const weighted = form.strategy === "weighted-round-robin";
@@ -916,7 +925,7 @@ export function ModelsSection(): ReactNode {
           </p>
       </EditorModal>
 
-      <ConfirmModal dialog={cascade.dialog} onDismiss={cascade.dismiss} />
+      <ConfirmModal dialog={cascadeDialog} onDismiss={cascade.dismiss} />
     </section>
   );
 }
