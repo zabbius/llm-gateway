@@ -1035,7 +1035,7 @@ describe("load balancing", () => {
   });
 });
 
-describe("session affinity (ADR-009)", () => {
+describe("session affinity (ADR-024)", () => {
   function dualAlias(): ModelConfig {
     return {
       alias: "dual",

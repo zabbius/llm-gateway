@@ -843,7 +843,7 @@ describe("validateGatewayConfig — the affinity block", () => {
       sessionIdleSeconds: DEFAULT_SESSION_IDLE_SECONDS,
       continuationWindowMessages: DEFAULT_CONTINUATION_WINDOW_MESSAGES,
     });
-    // the defaults are the pre-config derivation values (ADR-009)
+    // the defaults are the pre-config derivation values (ADR-009, carried forward by ADR-024)
     expect(validated.config.affinity.sessionIdleSeconds).toBe(3600);
     expect(validated.config.affinity.continuationWindowMessages).toBe(4);
     expect(Object.isFrozen(validated.config.affinity)).toBe(true);

@@ -11,7 +11,7 @@
  * the table is built once at startup from the validated config, upstream
  * instances are captured at build time, and a request only advances the
  * balancer's per-alias rotation pointer, health state, and session-affinity
- * bindings (ADR-009). An unregistered
+ * bindings (ADR-024). An unregistered
  * alias resolves to no routes — the HTTP layer answers `404
  * model_not_found`; ACL enforcement (who may address which alias) is
  * `clientMayUse`, consumed by the dispatch handlers.
@@ -98,7 +98,7 @@ export interface RoutingTable {
   retryPolicy(alias: string): ModelRetryConfig | null;
   /**
    * Balance- and health-aware route selection (specs/domains/load-balancing.md):
-   * with `affinityKey` (the session id, ADR-009) the bound route wins when
+   * with `affinityKey` (the session id, ADR-024) the bound route wins when
    * eligible — the key is exact, continuation matching lives in the session
    * directory — otherwise the next route the alias may be served by, skipping
    * `tried` route ids (this request already failed there) and health-excluded

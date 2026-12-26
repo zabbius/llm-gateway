@@ -193,7 +193,8 @@ export const DEFAULT_LISTEN = "127.0.0.1:8080";
 export const DEFAULT_LOG_LEVEL: LogLevel = "info";
 
 /**
- * The `affinity` defaults (ADR-009, the pre-config derivation): a derived
+ * The `affinity` defaults (the pre-config derivation — ADR-009, carried
+ * forward by ADR-024): a derived
  * session id is deleted after one hour of inactivity (3600 s), and the
  * continuation candidates look 4 messages back — minus-2/-3/-4, the keys a
  * plain (+2), agent-style (+3) or longer (+4) turn would have stored its
@@ -427,7 +428,7 @@ export interface ModelConfig {
 }
 
 /**
- * Optional session-affinity policy (`affinity` in the config file, ADR-009):
+ * Optional session-affinity policy (`affinity` in the config file, ADR-024):
  * the root block tuning the derived-conversation key behavior — how long an
  * idle derived session survives and how far back its continuation candidates
  * look. Both keys are optional, but a present block always carries at least

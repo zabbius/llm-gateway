@@ -121,7 +121,7 @@ export function createApp(
   });
   const routing = routingRef.table;
 
-  // The derived-session directory (ADR-009): content-derived conversation
+  // The derived-session directory (ADR-024): content-derived conversation
   // turns resolve to stable minted session ids here, before the table is
   // consulted. Created beside — not inside — the rebuildable holder: a
   // runtime models rebuild resets the balancer's route bindings (ADR-013 D9)

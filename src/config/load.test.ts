@@ -771,7 +771,7 @@ test("an absent affinity block normalizes to 3600 s / 4 messages", () => {
     sessionIdleSeconds: DEFAULT_SESSION_IDLE_SECONDS,
     continuationWindowMessages: DEFAULT_CONTINUATION_WINDOW_MESSAGES,
   });
-  // the pre-config derivation defaults (ADR-009)
+  // the pre-config derivation defaults (ADR-009, carried forward by ADR-024)
   expect(result.config.affinity).toEqual({ sessionIdleSeconds: 3600, continuationWindowMessages: 4 });
 });
 
