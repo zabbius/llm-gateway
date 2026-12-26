@@ -2,8 +2,10 @@
  * Session-directory contracts: content-derived continuation (a dialog grown
  * within the window — or matched by a digest an earlier turn recorded — keeps
  * one session id), idle-TTL expiry on the injected clock, the hit that
- * touches recency, and the LRU entry bound that evicts a session together
- * with its recorded digests.
+ * touches recency, the LRU entry bound that evicts a session together with
+ * its recorded digests, the per-session digest cap that unindexes the oldest
+ * recorded digests, and the sweep cadence that bounds a clock anomaly's
+ * stranding.
  */
 import { describe, expect, test } from "bun:test";
 import { conversationAffinity } from "./conversation-key.ts";
@@ -123,5 +125,33 @@ describe("createSessionDirectory", () => {
     const messages = dialog(4);
     const first = resolve(dir, messages);
     expect(resolve(dir, messages)).not.toBe(first);
+  });
+
+  test("the digest cap unindexes a session's oldest digests; live continuation holds", () => {
+    let t = 0;
+    const dir = createSessionDirectory({ idleTtlMs: 60_000, maxEntries: 100, maxDigests: 4, now: () => t });
+    const sid = resolve(dir, dialog(4));
+    for (let n = 6; n <= 24; n += 2) {
+      t += 1;
+      expect(resolve(dir, dialog(n))).toBe(sid); // every turn keeps following the session
+    }
+    // the newest digests are retained — the turn after the last still resolves
+    expect(resolve(dir, dialog(26))).toBe(sid);
+    // the first turn's digest is long unindexed — its exact replay re-mints
+    expect(resolve(dir, dialog(4))).not.toBe(sid);
+  });
+
+  test("a clock anomaly strands an idle session behind a live head only until the cadence's full pass", () => {
+    let t = 100;
+    const dir = createSessionDirectory({ idleTtlMs: 100, maxEntries: 100, fullSweepEvery: 2, now: () => t });
+    const sidB = resolve(dir, dialog(4, "b")); // minted at t:100 — the head
+    t = 50;
+    const sidA = resolve(dir, dialog(4, "a")); // the clock steps back; a minted at t:50 behind b
+    t = 160;
+    resolve(dir, dialog(4, "c")); // b's head reads fresh → the scan skips; a (idle 110ms) rides this resolve out
+    t = 170;
+    resolve(dir, dialog(4, "d")); // the second resolve since the full pass → full scan → a swept
+    expect(resolve(dir, dialog(4, "a"))).not.toBe(sidA);
+    expect(resolve(dir, dialog(4, "b"))).toBe(sidB);
   });
 });
