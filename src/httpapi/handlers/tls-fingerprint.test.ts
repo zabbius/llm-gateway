@@ -1,18 +1,9 @@
 /**
- * `POST /api/tls-fingerprint` — the management surface's TLS fingerprint
- * probe handler (ADR-016) against a REAL local TLS endpoint serving the
- * throwaway fixture certificates (the tls-pinning.test.ts pattern — mocking
- * would bypass the handshake the probe exists to perform).
- *
- * Covers the handler's acceptance criteria: the 200 answer carries the
- * openssl ground-truth pin of the served fixture certificate and NO HTTP
- * request ever reaches the endpoint (the probe is a bare handshake — no
- * credentials, nothing to relay); the wire grammar (one `url` key, https
- * only — everything else is the 400 envelope, unknown keys included); a
- * refused connection and an expired budget are the 502 `upstream_error`
- * envelope with a log-safe reason; an over-limit body is the 413 envelope.
- * The route rides the `/api/*` prefix session gate (ADR-007) by mount —
- * app.test.ts covers the gate itself.
+ * `POST /api/tls-fingerprint` (ADR-016) against a REAL local TLS endpoint
+ * (mocking would bypass the handshake the probe exists to perform): the
+ * openssl ground-truth pin with no HTTP request reaching the endpoint, the
+ * strict wire grammar, the refusal/budget 502s, the 413, and the mounted
+ * session gate (app.test.ts covers the gate itself).
  */
 import { describe, expect, test } from "bun:test";
 import { createServer, type Server } from "node:net";

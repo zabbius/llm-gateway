@@ -1,24 +1,11 @@
 /**
  * The config grammar of the `openai-compatible` upstream type (ADR-017):
- * the fields an entry of this type carries beyond the engine's `{ type, id }`
- * shell, as an `UpstreamTypeDescriptor` the engine consumes through the
- * module bundle. This file is the ONLY home of the type's grammar — the
- * schema engine and the runtime store stay type-blind (they compose problem
- * lines and apply the field classes; the formulations live here).
- *
- * The grammar migrated verbatim from the schema engine it used to be
- * hard-wired in (ADR-017 D2): `baseUrl` required and verbatim, `apiKey` a
- * required credential (masked in the management view, never echoed into a
- * problem line), the optional pin-like `tlsFingerprint` and `proxy`
- * (ADR-004 / ADR-014) with their keep / clear / reject wire grammar
- * (ADR-015). Validators and normalizers are the config domain's own helpers
- * — the type folder imports them from `src/config/` (the one downward edge
- * the domain home is allowed) so the grammar cannot drift from the engine.
- *
- * Problem-line texts are byte-identical to the pre-ADR engine's: the engine
- * composes `` `${label}: ${key} ${text}` `` — FILE labels an entry
- * `upstreams[i]`, WIRE labels it `upstream` — and the formulations below
- * supply the `text`.
+ * the type's own `UpstreamTypeDescriptor` — the only home of its grammar
+ * (the engine and the store stay type-blind; the formulations live here).
+ * Field classes follow specs/domains/configuration.md (ADR-004 / ADR-014 /
+ * ADR-015); validators and normalizers import the config domain's helpers
+ * (the one allowed downward edge). Problem-line texts stay byte-identical
+ * to the pre-ADR-017 engine's.
  */
 import type { UpstreamFieldDescriptor, UpstreamTypeDescriptor } from "../../src/config/schema.ts";
 import {

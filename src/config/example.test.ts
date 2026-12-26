@@ -1,16 +1,11 @@
 /**
  * Synchronization between `config.example.json` and the config schema
- * (specs/domains/configuration.md "Example file").
- *
- * The example file is the copy-paste starting point that documents every
- * supported option, so it must never drift from `src/config/schema.ts`.
- * These tests fail when the schema gains, drops, or renames a key without
- * the example following, when a new upstream type is registered without a
- * sample entry, when the example stops being a valid config, or when an
- * example `apiKey` / `tlsFingerprint` / `proxy` value becomes
- * whitespace-only (the file grammar rejects it — only absent, `null` or
- * `""` mean "no value") — forcing the example update into the same change
- * as the schema change.
+ * (specs/domains/configuration.md "Example file"): the example is the
+ * copy-paste starting point documenting every supported option, so these
+ * tests fail on any schema/example drift — a key gained, dropped, renamed,
+ * a type without a sample entry, an invalid example, or a whitespace-only
+ * credential value (the file grammar rejects it) — forcing the example
+ * update into the same change as the schema change.
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";

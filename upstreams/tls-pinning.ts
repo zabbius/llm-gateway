@@ -1,45 +1,17 @@
 /**
- * TLS SPKI pinning for upstream connections (ADR-004; semantics follow
- * c0wrk ADR-054): a configured `tlsFingerprint` — base64 of SHA-256 over the
- * upstream certificate's SubjectPublicKeyInfo DER — makes the upstream accept
- * ONLY the pinned key. An absent (or empty) pin leaves the default fetch
- * behavior (system CA pool) untouched. There is deliberately no mode that
- * accepts an arbitrary certificate: every mismatch fails closed.
- *
- * Enforcement on Bun (verified empirically on 1.4.4): the TLS layer inside
- * `fetch` cannot express "accept the pinned key and nothing else". Its
- * `tls.checkServerIdentity` never runs when chain verification fails, and a
- * non-self-signed leaf passed as `tls.ca` cannot anchor its own chain — an
- * upstream that presents its leaf without a full chain (the common
- * internal-PKI deployment) is unpinnable through fetch no matter what the
- * config says. The pinned path therefore bypasses fetch's TLS layer:
- *
- *   1. the upstream connection is opened here (`node:tls.connect`,
- *      `rejectUnauthorized: false` — a pinned chain need not be publicly
- *      trusted), the served leaf certificate is read, and the connection is
- *      refused unless its pin matches the configuration — before any
- *      request byte, hence any credential, is written;
- *   2. the verified socket then carries a plain `node:http` request
- *      (`createConnection`), whose response is surfaced as the same
- *      `Response` the unpinned fetch path returns — relay semantics,
- *      SSE streaming included, are unchanged.
- *
- * With a configured outbound proxy (ADR-014) step 1 changes only where the
- * TCP connection comes from: `openConnectTunnel` (`proxy.ts`) opens a
- * `CONNECT host:port` tunnel through the http proxy and hands back the
- * socket, and the TLS handshake — hence the pin check — runs over that
- * tunnel, end to end between the gateway and the origin (the proxy pumps
- * bytes; it never sees plaintext). A refused or failed CONNECT surfaces as
- * the proxy failure it is (`UpstreamProxyError` / a plain error), never as
- * a pin decision.
- *
- * Every pinned request verifies its own connection: a certificate renewed
- * with the same key pair keeps matching the pin, a key change fails closed
- * on the next request. Nothing is cached between requests.
- *
- * The bare-handshake probe (`fetchLeafCertificate`, `probePinnedLeaf`)
- * remains for the `tools/tls-fingerprint.ts` CLI — it fetches exactly the
- * pin: no HTTP request, no credentials.
+ * TLS SPKI pinning for upstream connections (ADR-004): a configured
+ * `tlsFingerprint` makes the upstream accept ONLY the pinned key — every
+ * mismatch fails closed, and there is deliberately no accept-anything
+ * mode. Bun's fetch TLS layer cannot pin (ADR-004 records why), so the
+ * pinned path opens the connection here, enforces the pin on the served
+ * leaf certificate BEFORE any request byte is written, and carries the
+ * HTTP request as plain `node:http` over the verified socket — relay
+ * semantics unchanged, SSE included. With an outbound proxy (ADR-014) the
+ * TCP leg comes from `openConnectTunnel`; the pin check runs over the
+ * tunnel unchanged, and a refused CONNECT is the proxy failure it is,
+ * never a pin decision. Every pinned request verifies its own connection
+ * (nothing cached between requests). The bare-handshake probe remains for
+ * `tools/tls-fingerprint.ts`.
  */
 import crypto from "node:crypto";
 import http from "node:http";

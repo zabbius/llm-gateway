@@ -1,17 +1,12 @@
 /**
- * Tests for startup config loading (specs/domains/configuration.md).
- *
- * Every bullet of the spec's "Validation errors" section has a case, plus:
- * problem aggregation (all problems of one start are reported together, one
- * line each), the LLM_GATEWAY_CONFIG env path and its precedence, defaults,
- * and baseUrl trailing-slash normalization.
- *
- * Reporting through the real stderr stream, and the exit-1 contract of
- * `loadConfigOrExit`, are asserted with spawned `bun` child processes — pino
- * owns fd 2, so that is the only way to observe the actual stream. The
- * failure fixture deliberately ends with `process.exit(1)` and no sleep: the
- * bootstrap logger's destination is synchronous, and these tests fail if a
- * line is ever lost to the exit.
+ * Tests for startup config loading (specs/domains/configuration.md): every
+ * "Validation errors" bullet has a case, plus problem aggregation, the
+ * env/default path precedence, defaults, and baseUrl normalization.
+ * Stderr-stream reporting and the `loadConfigOrExit` exit-1 contract are
+ * asserted with spawned `bun` child processes — pino owns fd 2, that is
+ * the only way to observe the actual stream; the failure fixture ends with
+ * `process.exit(1)` and no sleep, and these tests fail if a line is ever
+ * lost to the exit.
  */
 import { afterAll, afterEach, beforeEach, test, expect } from "bun:test";
 import { createHash } from "node:crypto";
@@ -70,9 +65,7 @@ function redactedConfigView(config: NormalizedGatewayConfig): ReturnType<typeof 
   return redactedViewWithModules(config, MODULES);
 }
 
-// ---------------------------------------------------------------------------
-// fixtures
-// ---------------------------------------------------------------------------
+// --- fixtures ---
 
 const FIXTURE_DIR = mkdtempSync(join(tmpdir(), "llm-gateway-config-"));
 let fixtureSeq = 0;
@@ -117,9 +110,7 @@ function upstreamWith(field: keyof typeof VALID_UPSTREAM, value: unknown): Recor
   return upstream;
 }
 
-// ---------------------------------------------------------------------------
-// env hygiene — LLM_GATEWAY_CONFIG is process-global
-// ---------------------------------------------------------------------------
+// --- env hygiene — LLM_GATEWAY_CONFIG is process-global ---
 
 const ENV_KEY = CONFIG_ENV_VAR;
 let savedEnvValue: string | undefined;
@@ -137,9 +128,7 @@ afterEach(() => {
   }
 });
 
-// ---------------------------------------------------------------------------
-// file location
-// ---------------------------------------------------------------------------
+// --- file location ---
 
 test("a missing explicit file is an error naming the path that was tried", () => {
   const path = join(FIXTURE_DIR, "does-not-exist.json");
@@ -235,9 +224,7 @@ test("an unreadable file is an error naming the path and the reason", () => {
   }
 });
 
-// ---------------------------------------------------------------------------
-// JSON parse errors
-// ---------------------------------------------------------------------------
+// --- JSON parse errors ---
 
 test("a JSON parse error is reported with the path and the parser's message", () => {
   const path = configFixture('{"upstreams": [');
@@ -272,9 +259,7 @@ test("describeJsonError understands direct line/column messages and positionless
   );
 });
 
-// ---------------------------------------------------------------------------
-// schema shape and unknown keys
-// ---------------------------------------------------------------------------
+// --- schema shape and unknown keys ---
 
 test("a non-object config root (array, string, null, number) is rejected", () => {
   for (const body of ["[]", '"nope"', "null", "42"]) {
@@ -315,9 +300,7 @@ test("an unknown per-upstream key is rejected and valid keys are named", () => {
   ]);
 });
 
-// ---------------------------------------------------------------------------
-// server block and listener
-// ---------------------------------------------------------------------------
+// --- server block and listener ---
 
 test("malformed server.listen values are rejected with the host:port rule", () => {
   for (const listen of [
@@ -430,9 +413,7 @@ test("an unknown key inside server is rejected and valid keys are named", () => 
   expect(result.problems).toEqual(['server: unknown key "port" (valid keys: listen, maxRequestBodyBytes, tls)']);
 });
 
-// ---------------------------------------------------------------------------
-// server.tls — listener TLS options
-// ---------------------------------------------------------------------------
+// --- server.tls — listener TLS options ---
 
 test("a non-object server.tls is rejected", () => {
   for (const tls of ["yes", 42, true, []]) {
@@ -567,9 +548,7 @@ test("a fully specified tls block is accepted and mirrored into the normalized c
   expect(result.config.server).toEqual({ listen: "0.0.0.0:8443", maxRequestBodyBytes: DEFAULT_MAX_REQUEST_BODY_BYTES, tls });
 });
 
-// ---------------------------------------------------------------------------
-// auth block (ADR-007)
-// ---------------------------------------------------------------------------
+// --- auth block (ADR-007) ---
 
 /** Syntactically valid argon2id PHC string (prefix-validated only at load). */
 const TEST_HASH = "$argon2id$v=19$m=65536,t=2,p=1$c2FsdHNhbHRzYWx0$cGFzc3dvcmRwYXNzd29yZGhlbGxv";
@@ -720,9 +699,7 @@ test("auth disabled stages user/passwordHash without requiring them; absent fiel
   expect(noAuth.config.auth).toBeUndefined();
 });
 
-// ---------------------------------------------------------------------------
-// logLevel
-// ---------------------------------------------------------------------------
+// --- logLevel ---
 
 test("an invalid logLevel is rejected with all six valid values listed", () => {
   // `null` is not in the list: a null key is not set — the default applies
@@ -759,9 +736,7 @@ test("valid logLevel spellings pass through; omitted defaults to info", () => {
   expect(defaulted.config.logLevel).toBe("info");
 });
 
-// ---------------------------------------------------------------------------
-// affinity block
-// ---------------------------------------------------------------------------
+// --- affinity block ---
 
 test("an absent affinity block normalizes to 3600 s / 4 messages", () => {
   const result = loadConfig({ path: configFixture(validConfig()) });
@@ -864,9 +839,7 @@ test("the redacted config view carries the resolved affinity values", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// upstreams array
-// ---------------------------------------------------------------------------
+// --- upstreams array ---
 
 test("upstreams missing, not an array, or empty is rejected", () => {
   for (const body of ["{}", '{"upstreams": "nope"}', '{"upstreams": []}', '{"upstreams": {}}']) {
@@ -878,9 +851,7 @@ test("upstreams missing, not an array, or empty is rejected", () => {
   }
 });
 
-// ---------------------------------------------------------------------------
-// upstream type
-// ---------------------------------------------------------------------------
+// --- upstream type ---
 
 test("a missing upstream type is rejected and registered types are listed", () => {
   const result = loadConfig({
@@ -906,9 +877,7 @@ test("an unknown upstream type is rejected and registered types are listed", () 
   ]);
 });
 
-// ---------------------------------------------------------------------------
-// upstream id
-// ---------------------------------------------------------------------------
+// --- upstream id ---
 
 test("a missing or malformed id is rejected with the grammar", () => {
   for (const id of [undefined, "OpenAI", "my_id", "a/b", "-leading", "id.dot", "", 42, null]) {
@@ -957,9 +926,7 @@ test("duplicate ids are named with their entries; unique ids are not flagged", (
   expect(result.problems).toEqual(['duplicate upstream id "openai" (entries 0, 2, 4)']);
 });
 
-// ---------------------------------------------------------------------------
-// baseUrl
-// ---------------------------------------------------------------------------
+// --- baseUrl ---
 
 test("a missing or non-absolute-http(s) baseUrl is rejected", () => {
   for (const baseUrl of [undefined, "api.openai.com/v1", "/v1", "//host/v1", "ftp://api.openai.com/v1", "", 42]) {
@@ -992,9 +959,7 @@ test("absolute http and https baseUrls are accepted, with or without /v1", () =>
   }
 });
 
-// ---------------------------------------------------------------------------
-// apiKey — the value itself must never reach a problem line
-// ---------------------------------------------------------------------------
+// --- apiKey — the value itself must never reach a problem line ---
 
 test("a missing, empty, whitespace-only, or non-string apiKey is rejected without echoing the value", () => {
   for (const apiKey of [undefined, "", "   \n\t ", 42, null]) {
@@ -1016,9 +981,7 @@ test("a missing, empty, whitespace-only, or non-string apiKey is rejected withou
   }
 });
 
-// ---------------------------------------------------------------------------
-// the null rule — a key written as JSON `null` is the key not set
-// ---------------------------------------------------------------------------
+// --- the null rule — a key written as JSON `null` is the key not set ---
 
 test("a null optional key is not set — every optional block and scalar takes its default", () => {
   const result = loadConfig({
@@ -1193,9 +1156,7 @@ test("a null array element is still a type error — the null rule covers keys, 
   expect(result.problems).toEqual(["upstreams[0] must be a JSON object"]);
 });
 
-// ---------------------------------------------------------------------------
-// tlsFingerprint — optional SPKI pin; typos fail loudly at startup
-// ---------------------------------------------------------------------------
+// --- tlsFingerprint — optional SPKI pin; typos fail loudly at startup ---
 
 /** A realistic pin: base64 of a SHA-256 digest (32 bytes decoded). */
 const VALID_PIN = createHash("sha256").update("upstream-key").digest("base64");
@@ -1315,9 +1276,7 @@ test("isValidTlsFingerprint and normalizeTlsFingerprint agree with the config-le
   expect(normalizeTlsFingerprint(42)).toBeUndefined();
 });
 
-// ---------------------------------------------------------------------------
-// proxy — optional per-upstream outbound proxy (ADR-014)
-// ---------------------------------------------------------------------------
+// --- proxy — optional per-upstream outbound proxy (ADR-014) ---
 
 /** An upstream entry carrying the given `proxy` — absent when `undefined`. */
 function upstreamWithProxy(proxy: unknown): Record<string, unknown> {
@@ -1437,9 +1396,7 @@ test("isValidProxyUrl and normalizeProxy agree with the config-level rules", () 
   expect(isValidProxyUrl("http://proxy.example:8080?x=1")).toBe(false); // a query
 });
 
-// ---------------------------------------------------------------------------
-// aggregation — every problem of one start is reported
-// ---------------------------------------------------------------------------
+// --- aggregation — every problem of one start is reported ---
 
 test("all problems of one config are collected, printed, and returned together", () => {
   const body = JSON.stringify({
@@ -1485,9 +1442,7 @@ test("all problems of one config are collected, printed, and returned together",
   expect(all).not.toContain("k-three");
 });
 
-// ---------------------------------------------------------------------------
-// defaults and normalization
-// ---------------------------------------------------------------------------
+// --- defaults and normalization ---
 
 test("omitted server.listen and logLevel get their documented defaults", () => {
   const result = loadConfig({ path: configFixture(validConfig()) });
@@ -1526,9 +1481,7 @@ test("normalizeBaseUrl strips exactly one trailing slash", () => {
   expect(normalizeBaseUrl("https://api.openai.com")).toBe("https://api.openai.com");
 });
 
-// ---------------------------------------------------------------------------
-// real stderr / exit code, through spawned `bun` child processes
-// ---------------------------------------------------------------------------
+// --- real stderr / exit code, through spawned `bun` child processes ---
 
 interface FixtureResult {
   code: number;

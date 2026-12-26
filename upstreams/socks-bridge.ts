@@ -1,55 +1,17 @@
 /**
- * The in-process HTTP→SOCKS5 bridge behind a `socks5://` outbound proxy.
- *
- * Why a bridge: Bun's `fetch` speaks one proxy protocol — a plain HTTP
- * proxy, `fetch(url, { proxy: "http://host:port" })` — and rejects
- * `socks5://` outright (UnsupportedProxyProtocol). The bridge is the
- * adapter: a loopback-only HTTP proxy (`Bun.listen` on `127.0.0.1:0`, one
- * per upstream — started by `resolveProxyTransport` in `proxy.ts`) whose
- * every dial is carried through the configured SOCKS5 server (RFC 1928,
- * no-auth only; RFC 1929 user/pass is not supported). TLS inside a CONNECT
- * tunnel is end-to-end between the client and the origin — the bridge only
- * pumps bytes, so the pinned-TLS path (`tls-pinning.ts`) is unaffected.
- *
- * Request handling:
- *   - `CONNECT host:port` → dial through SOCKS5, answer `200 Connection
- *     established`, then relay bytes both ways until either side closes.
- *   - an absolute-URI request (`GET http://host:port/path HTTP/1.1`) →
- *     rewrite the request line to origin-form, drop the hop-by-hop and
- *     `Proxy-*` headers, force `Connection: close`, dial through SOCKS5,
- *     forward, and relay the origin's bytes back untouched.
- *   - a header block above 64 KiB → `431`; a malformed request line or
- *     authority, or a non-http absolute URI → `400`; a failed or timed-out
- *     SOCKS dial → `502` carrying the marker header
- *     `x-llm-gateway-proxy: dial-failed` — the upstream maps that marker
- *     in `openai-compatible/index.ts` (only the absolute-URI path can surface it
- *     to a `fetch` caller: a CONNECT client sees a refused tunnel instead).
- *
- * Bytes that arrive while a dial is in flight (a request body streamed
- * behind its header) are buffered and written on the tunnel once it opens —
- * the request is never parsed twice.
- *
- * Tunnel lifecycle (the part the "socks bridge tunnel closed" debug line
- * is about):
- *   - Bun applies no automatic idle cutoff to the bridge's sockets — a
- *     tunnel sits idle (an SSE stall, an idle keep-alive tunnel in fetch's
- *     pool) exactly as long as both ends hold it open; every teardown has
- *     an explicit cause, logged as the close line's `reason`.
- *   - when the local client goes away (a cancelled generation, a finished
- *     request), the origin leg is ended too — the origin never streams
- *     into a dead tunnel; when the origin leg ends, the client side is
- *     ended with its un-accepted tail handed to `end()` so no bytes are
- *     lost in the close.
- *   - `socket.write()` does not buffer: it accepts what fits and drops
- *     the rest (verified on Bun 1.4.5), so every relayed chunk goes
- *     through a `TunnelWriter` — accepted bytes leave at once, the tail
- *     waits for the socket's `drain`. A peer that has stopped reading for
- *     good is cut when its queued tail crosses the pending limit.
- *
- * Ported from the opencode-poc reference bridge
- * (`opencode-proxy/src/proxy/socks.ts`): same wire logic, plus an injected
- * pino logger with English lines, a dial timeout that cuts a hanging SOCKS
- * server, the dial-failed marker header, and a forceful `stop()`.
+ * The in-process HTTP→SOCKS5 bridge behind a `socks5://` outbound proxy
+ * (ADR-014): Bun's `fetch` rejects `socks5://`, so this loopback-only HTTP
+ * proxy (one per upstream, `Bun.listen` on `127.0.0.1:0`) carries every
+ * dial through the configured SOCKS5 server (RFC 1928 no-auth only); TLS
+ * inside a CONNECT tunnel stays end-to-end — the bridge only pumps bytes.
+ * CONNECT relays both ways; absolute-URI requests are rewritten to
+ * origin-form; failures answer 400/431/502 (the dial-failed marker header
+ * `x-llm-gateway-proxy` names a failed SOCKS dial for the upstream). Two
+ * Bun facts this file is built around (verified on 1.4.5): `socket.write()`
+ * does not buffer — it drops what does not fit, so every relay goes
+ * through a `TunnelWriter` that queues the tail for `drain`; and there is
+ * no automatic idle cutoff — every tunnel teardown is explicit and logged
+ * with its cause. Ported from the opencode-poc reference bridge.
  */
 import type pino from "pino";
 import type { Socket, TCPSocketListener } from "bun";

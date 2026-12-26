@@ -1,17 +1,10 @@
 /**
  * Startup config loading (specs/domains/configuration.md "Flow" and "File
- * location").
- *
- * The config is read and validated exactly once per process start — there is
- * no hot reload. The path comes from the `LLM_GATEWAY_CONFIG` env var if set
- * (the only path tried), otherwise `./config.json` relative to the process
- * working directory.
- *
- * Failure reporting is total: every problem of one startup attempt is logged
- * as its own error line (via a logger bound to `component: "config"`) before
- * the caller exits with code 1 — the gateway never fails on the first problem
- * and hides the rest. A failed validation therefore happens before any port
- * is bound.
+ * location"): read and validated exactly once per process start — no hot
+ * reload; the path is `LLM_GATEWAY_CONFIG` when set, else `./config.json`
+ * relative to the process working directory. Failure reporting is total —
+ * every problem logged as its own error line, then exit 1 — before any
+ * port is bound.
  */
 import { readFileSync } from "node:fs";
 import pino from "pino";

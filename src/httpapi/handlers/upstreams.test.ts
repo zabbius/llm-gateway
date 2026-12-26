@@ -1,33 +1,11 @@
 /**
- * E2E tests of the upstream management CRUD surface (ADR-012; `src/httpapi/
- * handlers/upstreams.ts`) through `createApp` — the full request path with
- * the runtime configuration store wired:
- *
- *  - reads carry the credential as the fixed mask (`[Configured]`, never the
- *    real key) and the pin verbatim — public by construction (ADR-016);
- *  - create/update run validate → persist → hot-apply: the entry lands on
- *    disk and in the store, the fresh instance is probed within the budget
- *    (a failed probe is data in the answer, not a cancellation), registered,
- *    and the metadata slice follows — an updated upstream serves `/llm/v1`
- *    on the very next request, no restart;
- *  - delete refuses an in-use upstream with the `409 resource_in_use`
- *    envelope (D6) and removes an unreferenced one everywhere (store, disk,
- *    registry, metadata slice);
- *  - the write-body wire grammar over HTTP: an absent `apiKey` / pin /
- *    proxy keeps the stored value; `null` or `""` clears a pin or a proxy
- *    but never the required `apiKey` (400 `cannot be cleared`); a
- *    whitespace-only value is refused (400); the mask literal is never an
- *    input;
- *  - the live listing with `discover=1` runs one `listModels()` within the
- *    budget and swaps the alias-metadata slice wholesale before the answer
- *    (retain-last-good on failure — the 502 envelope, store untouched);
- *    without the parameter it is a pure read; an unknown id is the 404
- *    envelope before any contact; the standalone discover mount is gone
- *    (ADR-009);
- *  - rejection paths: 401 without a session (gate on), 400 validation,
- *    404 unknown id.
- *
- * Every credential in these fixtures is synthetic.
+ * E2E tests of the upstream management CRUD surface (ADR-012; specs/
+ * contracts/gateway-management.md) through `createApp` with the runtime
+ * store wired: masked reads (pin verbatim, ADR-016), the validate →
+ * persist → hot-apply sequence (probe as data, D8), the wire grammar over
+ * HTTP, the `discover=1` live listing with its slice swap, the `409
+ * resource_in_use` delete refusal, and the rejection paths. Every
+ * credential in these fixtures is synthetic.
  */
 import { afterAll, describe, expect, test } from "bun:test";
 import type { ProxyResponse } from "../../../upstreams/upstream.ts";

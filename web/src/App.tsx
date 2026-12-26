@@ -1,17 +1,8 @@
 /**
- * The SPA shell: a flex row with the dock as a sticky left aside
- * (border-end) leading and the active section as the main content following.
- * The dock header is the
- * brand — the glyph mark inlined so it inherits currentColor — above the
- * section nav; the dock nav is the only navigation surface. Routing is
- * client-side over /ui/* (router.tsx, ADR-005): "/ui" and "/ui/" replace to
- * the default section, unknown paths render the default section.
- *
- * Auth (ADR-007): when the gateway gates /api/*, the shell swaps to a login
- * card on the first 401; after a successful login (or on an ungated gateway)
- * the sections render as usual, and a session that came from a login gets a
- * Log out control in the dock. The shell itself is public — every protected
- * byte arrives from /api.
+ * The SPA shell (specs/domains/frontend.md): dock + active section,
+ * client-side routing over /ui/* (router.tsx, ADR-005). Auth (ADR-007): a
+ * 401 on mount swaps to the login card; the shell itself is public — every
+ * protected byte arrives from /api.
  */
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { LogOut } from "lucide-react";

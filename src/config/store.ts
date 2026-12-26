@@ -1,17 +1,14 @@
 /**
- * The runtime configuration store (ADR-012 D1): the holder of the current
- * normalized config whose `upstreams` / `models` / `clients` collections the
- * management boundary mutates — one synchronous validate → persist → apply
- * pass per mutation (specs/domains/configuration.md carries the invariants;
- * the write-body grammar table is normative in
- * specs/contracts/gateway-management.md, "Optional values in a write body —
- * keep / clear / reject"). Persist is a sibling temp file + atomic rename,
- * file mode preserved; only the three mutable sections are replaced, and the
- * deep-frozen snapshot is rebuilt only after the write. One wire subtlety the
- * spec leaves to this file: the three optional values (`apiKey`,
- * `tlsFingerprint`, `proxy`) are classified on the RAW body before the null
- * rule — their `null` keeps its clear meaning through `withoutNulls`, so an
- * explicit clear never collapses into "absent", which on update means keep.
+ * The runtime configuration store (ADR-012 D1): one synchronous
+ * validate → persist → apply pass per management mutation, over the config
+ * file as the single source of truth (specs/domains/configuration.md
+ * carries the invariants; the write-body table is normative in
+ * specs/contracts/gateway-management.md). One wire subtlety the spec
+ * leaves to this file: the three optional values (`apiKey`,
+ * `tlsFingerprint`, `proxy`) are classified on the RAW body before the
+ * null rule — their `null` keeps its clear meaning through `withoutNulls`,
+ * so an explicit clear never collapses into "absent", which on update
+ * means keep.
  */
 import { randomBytes } from "node:crypto";
 import { readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
@@ -391,9 +388,7 @@ export class ConfigStore {
   }
 }
 
-// ---------------------------------------------------------------------------
-// per-entry write validators — the startup grammar, point-applied
-// ---------------------------------------------------------------------------
+// --- per-entry write validators — the startup grammar, point-applied ---
 
 /**
  * Resolve the required `apiKey` of one entry under the wire grammar. `raw` is
@@ -798,9 +793,7 @@ function validateClientEntry(
   };
 }
 
-// ---------------------------------------------------------------------------
-// serialization for the write-back — descriptor-projected, never spread
-// ---------------------------------------------------------------------------
+// --- serialization for the write-back — descriptor-projected, never spread ---
 
 /**
  * The JSON shape of one upstream entry on write-back (ADR-017): the shell,
@@ -864,9 +857,7 @@ function clientEntryToJson(entry: ClientConfig): Record<string, unknown> {
   };
 }
 
-// ---------------------------------------------------------------------------
-// small helpers
-// ---------------------------------------------------------------------------
+// --- small helpers ---
 
 /** A failed StoreResult carrying the given value-free problem lines. */
 function failure(problems: string[]): StoreResult {

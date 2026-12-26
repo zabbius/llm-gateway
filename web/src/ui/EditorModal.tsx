@@ -4,24 +4,16 @@ import { Plus, Save, X } from "lucide-react";
 import "./modal.css";
 
 /**
- * The CRUD sections' shared create/edit dialog shell: a real `<form>`
- * (react-bootstrap `Form`) inside the modal body carries the caller's
- * `onSubmit`, and the footer's submit button binds to it through the HTML
- * `form` attribute — `Modal` itself must NOT be asked to root the dialog as
- * a form (`as="form"` is not consumed by `Modal`; it leaks as an inert
- * attribute onto the `.modal-dialog` div, no `<form>` element exists, and a
- * `type="submit"` button with no form owner is a dead button: the click
- * fires nothing and the refusal is silent). The footer button submits
- * through that association; Enter in an input submits via the form's
- * explicit `onKeyDown` → `requestSubmit()` — Chromium scopes native implicit
- * submission to buttons inside the `<form>` element and ignores an
- * out-of-form default button even when it is form-associated. Dialog is
- * 90% of the viewport wide, with a static backdrop and Esc disabled — a
- * typed editing session survives stray gestures and closing stays
- * explicit: Cancel or the header close button, both `onClose`. The footer
- * owns the Save/Create and Cancel buttons and the body is the caller's
- * content, so submit errors surface inside the dialog, never behind the
- * overlay.
+ * The CRUD sections' shared create/edit dialog shell (specs/domains/
+ * frontend.md). Two platform facts shape it: react-bootstrap `Modal`
+ * ignores `as="form"` (it leaks as an inert attribute — no `<form>`
+ * element, and a `type="submit"` button without a form owner is a dead
+ * button), so the `<form>` lives in the modal body and the footer button
+ * binds through the HTML `form` attribute; and Chromium scopes implicit
+ * submission to buttons inside the `<form>`, so Enter submits via the
+ * form's explicit `onKeyDown` → `requestSubmit()`. Static backdrop, Esc
+ * disabled — a typed session survives stray gestures, closing stays
+ * explicit (Cancel / header close).
  */
 export function EditorModal({
   show,

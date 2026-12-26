@@ -1,33 +1,10 @@
 /**
  * The OpenAI error envelope — the single shape for every gateway-generated
  * failure (specs/contracts/client-gateway.md, Error Propagation):
- *
- *   { "error": { "message", "type", "param"?, "code"? } }
- *
- * Constructors live in exactly one module so the envelope shape can never
- * drift between call sites; the status↔type↔code mapping follows the
- * contract's table:
- *
- *   400  invalid_request_error  provider-style message, no code
- *   401  authentication_error    code "authentication_required" (ADR-007 gate)
- *   401  authentication_error    code "invalid_credentials" (ADR-007 login)
- *   401  authentication_error    code "authentication_required" (ADR-007 client gate, no Bearer)
- *   401  authentication_error    code "invalid_api_key" (ADR-007 client gate, wrong key)
- *   403  invalid_request_error  param "model", no code (alias not allowed for this client, ADR-008)
- *   404  invalid_request_error  param "model", code "model_not_found"
- *   404  invalid_request_error  unmatched route (no code) — envelope rule
- *   409  invalid_request_error  code "resource_in_use" (runtime CRUD delete of
- *                                   a referenced resource, ADR-012 D6)
- *   413  invalid_request_error  code "request_too_large" (body size cap)
- *   502  api_error              code "upstream_error"
- *   502  api_error              code "upstream_tls_error" (ADR-004)
- *   502  api_error              code "upstream_proxy_error" (ADR-014)
- *   503  api_error              code "upstream_unavailable" (no healthy route, load-balancing.md)
- *   504  api_error              code "upstream_timeout"
- *
- * Upstream errors that are already OpenAI-shaped are NOT produced here —
- * they pass through byte-for-byte and are never wrapped
- * (specs/contracts/client-gateway.md rules; the openai-compatible upstream
+ * `{ "error": { "message", "type", "param"?, "code"? } }`. The status ↔
+ * type ↔ code mapping follows the contract's table; upstream errors that
+ * are already OpenAI-shaped are NOT produced here — they pass through
+ * byte-for-byte and are never wrapped; the openai-compatible upstream
  * synthesizes its own 502/504 per specs/contracts/gateway-upstream.md).
  */
 import type { ErrorEnvelope } from "../types.ts";

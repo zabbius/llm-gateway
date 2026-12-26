@@ -1,28 +1,12 @@
 /**
- * The build-time OpenAPI generator — `bun run apidocs`.
- *
- * The document is assembled once per build, not per request: this module
- * mounts stub routes on a scratch Hono app — one stub per `OPENAPI_ROUTES`
- * row, carrying the `describeRoute` config from `ROUTE_DESCRIPTIONS` — and
- * lets hono-openapi's `generateSpecs` turn that route table into the full
- * OpenAPI 3.1 document (no stub handler ever executes; generation reads
- * configs only). The result is serialized to `dist/openapi.json`, which the
- * server serves statically (`app.ts` reads the artifact per request; the
- * docs route answers the envelope 404 with a hint while it is absent).
- *
- * Build-time only: neither this module nor `openapi.ts` is imported by the
- * gateway at runtime — that is what keeps hono-openapi and zod in
- * devDependencies (specs/decisions/011-openapi-docs-surface.md).
- *
- * Invariant: `OPENAPI_ROUTES` (here, via openapi.ts) mirrors the app.ts
- * mounts, and the openapi.test.ts sync guard asserts document ≡ table ≡
- * mounted surface — the artifact can never silently drift from the served
- * interface.
- *
- * CLI: `bun run src/httpapi/generate-openapi.ts` (the `apidocs` script)
- * writes `dist/openapi.json` and prints a one-line summary. Tests import
- * `buildOpenApiDocument` (in memory) or `writeOpenApiArtifact` (fixture
- * paths) instead of shelling out.
+ * The build-time OpenAPI generator — `bun run apidocs`
+ * (specs/domains/api-docs.md): stub routes on a scratch Hono app, one per
+ * `OPENAPI_ROUTES` row, compiled by hono-openapi into the document that is
+ * serialized to `dist/openapi.json` and served statically. Build-time
+ * only — no runtime import (specs/decisions/011-openapi-docs-surface.md);
+ * the openapi.test.ts sync guard asserts document ≡ table ≡ mounted
+ * surface. Tests import `buildOpenApiDocument` / `writeOpenApiArtifact`
+ * instead of shelling out.
  */
 import { Hono } from "hono";
 import { describeRoute, generateSpecs } from "hono-openapi";

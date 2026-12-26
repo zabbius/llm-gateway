@@ -1,13 +1,12 @@
 /**
  * The HTTP surface end to end, driven through `app.request`
- * (specs/contracts/client-gateway.md): the alias catalog on GET
- * /llm/v1/models, alias dispatch against mock upstreams (body.model rewritten
- * to the selected route's model), the 400/403/404/413/502/504 error table,
- * unchanged relay (incl. unbuffered SSE), auth stage preceding routing, ≥1
- * log line per request, the GET /api/status health probe
- * (specs/contracts/gateway-management.md), and the /ui
- * namespace serving — root 302 redirect, static assets, SPA fallback,
- * envelope-404 fallthrough (ADR-005, specs/domains/frontend.md).
+ * (specs/contracts/client-gateway.md): the alias catalog, alias dispatch
+ * against mock upstreams (the model rewrite), the error table, unchanged
+ * relay incl. unbuffered SSE, the auth stage preceding routing, ≥1 log
+ * line per request, the /api/status probe (specs/contracts/
+ * gateway-management.md), and the /ui namespace serving — root 302
+ * redirect, static assets, SPA fallback, envelope-404 fallthrough (ADR-005,
+ * specs/domains/frontend.md).
  */
 import { describe, expect, test, beforeAll, afterAll } from "bun:test";
 import type { ProxyResponse } from "../../upstreams/upstream.ts";

@@ -1,20 +1,11 @@
 /**
  * Unit tests for the runtime configuration store (ADR-012 D1, D6, D7;
- * `src/config/store.ts`): per-entry validation of every collection write
- * (grammar, unknown keys, strategy/weight consistency, limits rules),
- * uniqueness within a collection, the cross-collection references
- * (`routes[].upstream` → `upstreams[].id`, `client.models` →
- * `models[].alias`), the wire grammar of `apiKey` / `tlsFingerprint` /
- * `proxy` (absent = keep on update; `null` and `""` = one clear signal,
- * refused for the required credential; a whitespace-only value and the
- * `[Configured]` mask literal are refused — table-driven over field × body
- * value × operation), the in-use removal refusal,
- * and the atomic write-back — a sibling temp file renamed onto the config
- * file, applied to memory only after the write succeeded, with the
- * operator-owned sections preserved verbatim and every written file still
- * passing the startup validator (`validateGatewayConfig`).
- *
- * Every credential in these fixtures is synthetic.
+ * specs/domains/configuration.md): per-collection write validation,
+ * uniqueness, the cross-collection references, the wire grammar of
+ * `apiKey` / `tlsFingerprint` / `proxy` (table-driven over field × value ×
+ * operation), the in-use removal refusal, and the atomic write-back whose
+ * result always re-passes `validateGatewayConfig`. Every credential in
+ * these fixtures is synthetic.
  */
 import { afterAll, describe, expect, test } from "bun:test";
 import {
@@ -43,9 +34,7 @@ function validateGatewayConfig(value: unknown): ReturnType<typeof validateWithMo
   return validateWithModules(value, MODULES as readonly GatewayUpstreamModule[]);
 }
 
-// ---------------------------------------------------------------------------
-// fixtures — every credential below is synthetic
-// ---------------------------------------------------------------------------
+// --- fixtures — every credential below is synthetic ---
 
 const UPSTREAM_KEY = "sk-upstream-synthetic-key";
 const CLIENT_KEY = "ck-client-synthetic-key";
@@ -152,9 +141,7 @@ function expectFileValidates(path: string): void {
   }
 }
 
-// ---------------------------------------------------------------------------
-// the wire grammar table — one cell per field × body value × operation
-// ---------------------------------------------------------------------------
+// --- the wire grammar table — one cell per field × body value × operation ---
 
 /** The table's "the key is not sent" cell — distinct from a sent `null` or `""`. */
 const ABSENT = Symbol("absent");
@@ -189,9 +176,7 @@ afterAll(() => {
 // Permission-based write failures do not fail under root.
 const RUNNING_AS_ROOT = typeof process.getuid === "function" && process.getuid() === 0;
 
-// ---------------------------------------------------------------------------
-// upstream collection writes
-// ---------------------------------------------------------------------------
+// --- upstream collection writes ---
 
 describe("ConfigStore — upstream writes", () => {
   test("add appends a valid upstream, normalizes baseUrl, and the file passes startup validation", () => {
@@ -774,9 +759,7 @@ describe("ConfigStore — upstream writes", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// model collection writes
-// ---------------------------------------------------------------------------
+// --- model collection writes ---
 
 describe("ConfigStore — model writes", () => {
   test("add creates the models block when absent; every route must name a registered upstream", () => {
@@ -1113,9 +1096,7 @@ describe("ConfigStore — model writes", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// client collection writes
-// ---------------------------------------------------------------------------
+// --- client collection writes ---
 
 describe("ConfigStore — client writes", () => {
   test("add creates the clients block when absent and validates alias cross-references", () => {
@@ -1273,9 +1254,7 @@ describe("ConfigStore — client writes", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// the atomic write-back
-// ---------------------------------------------------------------------------
+// --- the atomic write-back ---
 
 describe("ConfigStore — persist write-back", () => {
   test("the write replaces the config file via rename: the file's inode changes and no temp file remains", () => {
@@ -1458,9 +1437,7 @@ describe("ConfigStore — persist write-back", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// snapshot immutability and lookups
-// ---------------------------------------------------------------------------
+// --- snapshot immutability and lookups ---
 
 describe("ConfigStore — snapshot and lookups", () => {
   test("the config and every nested collection are deep-frozen, after construction and after mutations", () => {

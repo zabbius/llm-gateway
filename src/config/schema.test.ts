@@ -1,25 +1,11 @@
 /**
  * Unit tests for the config schema's `clients` and `models` blocks
- * (specs/domains/configuration.md): a valid config parses into a normalized,
- * deep-frozen shape; unknown keys are rejected with one problem line each at
- * every level (client entries, model entries, nested `routes`/`balance`);
- * the cross-block references — `clients[].models` → `models[].alias` and
- * `models[].routes[].upstream` → `upstreams[].id` — are validated like any
- * other config error, strategy/weight consistency is enforced, and the
- * per-entry `limits` block accepts only known keys and positive integers
- * (a present block carries at least one), and the per-entry `retry` block
- * accepts only known keys, requires `retries` (an integer in 1..10) and
- * takes the optional `intervalMs` (an integer in 0..60000), and the root
- * `affinity` block accepts only known keys, carries at least one of
- * `sessionIdleSeconds` (an integer in 1..604800) and
- * `continuationWindowMessages` (an integer in 2..16), and normalizes to the
- * defaults (3600 s / 4 messages) whenever a key is absent. The file
- * grammar's "no value"
- * rule — absent, `null` and `""` are the only unset forms for `apiKey` /
- * `tlsFingerprint` / `proxy`, whitespace-only is a problem — is covered at
- * the validator level here. The pre-existing blocks (`server`, `auth`,
- * `upstreams`) are otherwise covered through the loader in `load.test.ts`
- * and the example sync in `example.test.ts`.
+ * (specs/domains/configuration.md): normalization, unknown keys at every
+ * level, the cross-block references, strategy/weight consistency, the
+ * `limits` / `retry` / `affinity` grammar rules and bounds, and the file
+ * grammar's "no value" rule at the validator level. The pre-existing
+ * blocks (`server`, `auth`, `upstreams`) are covered through the loader
+ * (`load.test.ts`) and the example sync (`example.test.ts`).
  */
 import { describe, expect, test } from "bun:test";
 import {

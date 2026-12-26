@@ -1,24 +1,11 @@
 /**
- * The documenting surface's own contract tests: the BUILD-TIME generator
- * (src/httpapi/generate-openapi.ts over openapi.ts's tables) plus the [4c]
- * static docs mounts in app.ts. The sync guard proves three views of the
- * interface stay equal — the generated document's operations, the
- * OPENAPI_ROUTES table the generator mounts its stubs from, and the route
- * table createApp actually mounts (codegen drift fails loudly). The
- * served-surface tests read a fixture artifact through the app
- * (`openApiDocPath`) the same way production serves dist/openapi.json: the
- * two security schemes, the error envelope every gateway failure is
- * described with, the /docs shell, the namespace's deliberately ungated
- * placement outside every gate prefix, the envelope-404 fallthrough for
- * unknown /docs/* paths, and the credential-leak guard — the document
- * describes the masking rule's "[Configured]" contract forms and nothing
- * else (no credential material from a fully credentialed fixture). The
- * freshness test keeps the on-disk dist/openapi.json honest against a
- * fresh generation. The upstream union schemas are held structurally to
- * the type descriptors (ADR-017), and the model-alias entry schemas to
- * the runtime redacted view and the `BALANCE_STRATEGIES` grammar —
- * deliberate test edges importing the sources the description module
- * itself must never import.
+ * The documenting surface's contract tests (specs/domains/api-docs.md):
+ * the sync guard (document ≡ OPENAPI_ROUTES ≡ the mounted surface), the
+ * served-surface behavior through a fixture artifact (schemes, envelope,
+ * ungated placement, 404 fallthrough), the credential-leak guard, the
+ * dist/openapi.json freshness check, and the structural holds of the
+ * upstream unions to the type descriptors (ADR-017) — the deliberate test
+ * edges importing what the description module itself never imports.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { ProxyResponse } from "../../upstreams/upstream.ts";

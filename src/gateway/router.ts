@@ -1,24 +1,12 @@
 /**
- * Alias-table routing (specs/domains/routing.md, ADR-008): a client model id
- * is a configured **alias**. The
- * gateway resolves the alias against the config's `models` array, and the
- * entry's route — balance- and health-selected by the route balancer
- * (specs/domains/load-balancing.md) — names the upstream (through the
- * registry) and the provider-native model id passed upstream in `body.model`.
- *
- * Resolution is exact (no fuzzy alias matching — "gpt" never matches
- * "gpt-4o"; specs/architecture/data-flow.md anti-patterns) and synchronous:
- * the table is built once at startup from the validated config, upstream
- * instances are captured at build time, and a request only advances the
- * balancer's per-alias rotation pointer, health state, and session-affinity
- * bindings (ADR-024). An unregistered
- * alias resolves to no routes — the HTTP layer answers `404
- * model_not_found`; ACL enforcement (who may address which alias) is
- * `clientMayUse`, consumed by the dispatch handlers.
- *
- * Upstreams are referenced exclusively through the interface
- * (specs/architecture/layers.md invariant 4); the registry type is imported
- * type-only.
+ * Alias-table routing (specs/domains/routing.md, ADR-008): a client model
+ * id is a configured alias; the entry's balance- and health-selected route
+ * (specs/domains/load-balancing.md) names the upstream and the
+ * provider-native model id that replaces `body.model`. Resolution is exact
+ * and synchronous; ACL enforcement lives in `clientMayUse`, consumed by the
+ * dispatch handlers. Upstreams are referenced exclusively through the
+ * interface (specs/architecture/layers.md invariant 4); the registry type
+ * is imported type-only.
  */
 import type {
   ModelConfig,
@@ -161,19 +149,13 @@ export function createRoutingTable(
 }
 
 /**
- * The rebuildable alias table: one stable `RoutingTable` object the HTTP
- * layer's handlers capture at mount time, delegating every call to the
- * *current* build — so the management CRUD's model mutations can swap the
- * build without re-mounting anything.
- *
- * `rebuild()` constructs a fresh table over the given models block and
- * replaces the internal reference in one assignment (Bun's single-threaded
- * event loop makes the swap atomic; no request observes a half-built table).
- * A request already in flight keeps the selection it made and completes
- * against the build that served it — only requests starting after the swap
- * resolve against the new table. Health state starts fresh per rebuild:
- * the ADR-012 hot-apply swapped the upstream instances underneath, so the
- * old health bookkeeping describes routes of a prior configuration.
+ * The rebuildable alias table (ADR-012 D9, specs/architecture/data-flow.md):
+ * one stable `RoutingTable` object delegating every call to the *current*
+ * build, so a model mutation swaps the build without re-mounting. The swap
+ * is one assignment (atomic on the single-threaded event loop); in-flight
+ * requests complete against the build that served them, and health starts
+ * fresh per rebuild — the hot-apply replaced the upstream instances the old
+ * health bookkeeping described.
  */
 export interface RebuildableRoutingTable {
   /**

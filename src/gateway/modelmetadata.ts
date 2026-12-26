@@ -1,18 +1,8 @@
 /**
- * Model-metadata detectors over raw /models listing entries — the TypeScript
- * port of the c0wrk first-wins detector chain (`core/modelmetadata_detectors.go`),
- * ordered most-specific shape first: LM Studio → aggregator → OpenAI standard.
- * It is the basis for the model-metadata domain spec.
- *
- * Contract (first-wins):
- *  - `detectModelMetadata` runs the chain on one parsed entry object; the
- *    first matching detector's partial metadata wins; unmatched → `undefined`.
- *  - Numbers on `ModelMetadata` are flatly "0 == undeclared": every consumer
- *    treats 0 as absent, so no detector ever emits a negative.
- *  - Detectors never pin identity dimensions; unset fields inherit from the
- *    registry's lower tiers.
- *
- * Pure module: detectors consume `Record<string, unknown>` shapes, no imports.
+ * Model-metadata detectors over raw /models listing entries (specs/domains/
+ * model-metadata.md): the port of the c0wrk first-wins detector chain,
+ * ordered most-specific shape first — LM Studio → aggregator → OpenAI
+ * standard. Pure module over `Record<string, unknown>` shapes.
  */
 
 /** Capability flags for a model; an absent `capabilities` inherits. */

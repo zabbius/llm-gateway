@@ -1,29 +1,11 @@
 /**
  * The alias metadata builder (specs/domains/routing.md "Alias metadata"):
- * folds the metadata store's per-upstream snapshots and the config's manual
- * `limits` into one client-facing `AliasMetadata` per configured alias.
- *
- * Pure and read-only: it consumes the validated `models` block and the
- * store's current slice, runs the first-wins detector chain
- * (`src/gateway/modelmetadata.ts`) on each route's raw listing entry, and
- * freezes its output. It contacts no upstream and never mutates the store.
- *
- * Aggregation rules per alias, over its configured routes:
- *  - Each route contributes what `detectModelMetadata` finds in its upstream
- *    snapshot entry (matched by provider-native model id); a route with no
- *    entry — no snapshot, no matching id, or an undetectable shape —
- *    contributes nothing.
- *  - `contextWindow` / `outputLimit` are the element-wise minimum over the
- *    routes that declared the dimension, then the minimum with the entry's
- *    manual `limits` value when one is configured: the alias can land on any
- *    route, so its budget is the smallest budget any route can serve.
- *  - `capabilities` is the strict AND: a flag is true only when every route
- *    declared it true — one route without a full declaration (or without any
- *    metadata) leaves the alias's capabilities undeclared, because the alias
- *    might be served by that route. When every route does fully declare, the
- *    AND is authoritative and false flags are emitted as false.
- *  - An alias with not a single known dimension gets no entry at all —
- *    absent means unknown, never a fabricated zero/false.
+ * pure and read-only — folds the metadata store's per-upstream snapshots
+ * and the config's manual `limits` into one frozen `AliasMetadata` per
+ * configured alias, running the first-wins detector chain
+ * (`src/gateway/modelmetadata.ts`) per route. Contacts no upstream and
+ * never mutates the store; the aggregation rules (minima, strict AND,
+ * no-entry-when-unknown) are the spec's.
  */
 import type { ModelConfig } from "../config/schema.ts";
 import {
@@ -102,10 +84,9 @@ function aggregateEntry(entry: ModelConfig, store: MetadataStore): AliasMetadata
 }
 
 /**
- * The element-wise minimum over the routes that declared the dimension
- * ("0 == undeclared" per the detector contract, but negative values are
- * declined defensively too), then the minimum with the entry's manual
- * limits value when one is configured.
+ * The dimension minimum over the routes that declared it, then with the
+ * entry's manual `limits` value (the detector contract's "0 == undeclared"
+ * reading; negatives declined defensively too).
  */
 function minLimit(declared: readonly (number | undefined)[], manual: number | undefined): number | undefined {
   let min: number | undefined;
@@ -121,11 +102,9 @@ function minLimit(declared: readonly (number | undefined)[], manual: number | un
 }
 
 /**
- * The strict AND over the routes: a flag is true only when every route
- * declared it true. One route without metadata — or without a full
- * capabilities declaration — leaves the alias's capabilities undeclared;
- * when every route fully declares, the AND is authoritative and false
- * flags are emitted as false.
+ * The strict AND over the routes — the header's rule at one site: an
+ * incomplete declaration leaves the alias undeclared, a complete one is
+ * authoritative (false flags emitted as false).
  */
 function andCapabilities(routeMetadata: readonly (ModelMetadata | undefined)[]): ModelCapabilities | undefined {
   if (routeMetadata.length === 0) {

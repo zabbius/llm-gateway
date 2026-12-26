@@ -421,10 +421,9 @@ function dispatch(
         let answer: ProxyResponse;
         const attemptStarted = Date.now();
         try {
-/**           // The upstream never rejects — it answers with a relayed or
- *           // synthesized envelope; a throw is a contract violation: mark the
- *           // route failed, then let the app's error middleware map it.
- */
+        // The upstream never rejects — it answers with a relayed or
+        // synthesized envelope; a throw is a contract violation: mark the
+        // route failed, then let the app's error middleware map it.
           answer = await selection.upstream.forward(request);
         } catch (error) {
           table.report(selection, false, affinityKey);
@@ -483,11 +482,10 @@ function dispatch(
       }
     };
 
-/**     // The routing-pass loop (ADR-020): a failed pass is followed by up to
- *     // `retries` repeat passes after the fixed pause; the pause races the
- *     // client's signal — a disconnect ends the schedule with the accumulated
- *     // error — and a scheduled repeat pass discards the failed pass's answer.
- */
+    // The routing-pass loop (ADR-020): a failed pass is followed by up to
+    // `retries` repeat passes after the fixed pause; the pause races the
+    // client's signal — a disconnect ends the schedule with the accumulated
+    // error — and a scheduled repeat pass discards the failed pass's answer.
     const signal = c.req.raw.signal;
     for (let pass = 1; ; pass++) {
       const outcome = await runPass();

@@ -18,20 +18,10 @@
 export type LogLevel = "trace" | "debug" | "info" | "warning" | "error" | "none";
 
 /**
- * One entry of the `GET /llm/v1/models` list (ADR-008): the gateway's own
- * alias catalog, not an upstream aggregation. Every entry is gateway-shaped:
- * `id` is a configured alias, `created` is the process start epoch, and
- * `owned_by` is "llm-gateway".
- *
- * Alias metadata (specs/domains/routing.md "Alias metadata"): when the
- * routing domain's aggregated `AliasMetadata` knows something about the
- * alias, the entry gains the optional projection below — `limit` only when
- * the context window is known (context > 0 required; `output` is 0 when the
- * output limit is not declared, the c0wrk wire contract's "0 == undeclared"),
- * and `capabilities` / `modalities` only together, only when every route of
- * the alias made the full four-flag declaration. An alias with no known
- * metadata serializes exactly the four base keys — absent means unknown,
- * never a fabricated zero or false.
+ * One entry of the `GET /llm/v1/models` list (ADR-008): gateway-shaped base
+ * keys plus the optional alias-metadata projection (specs/domains/routing.md
+ * "Alias metadata" — `0 == undeclared`, the strict-AND four-flag gate; an
+ * alias with no known metadata serializes exactly the four base keys).
  */
 export interface ModelEntry {
   /** Public model id: a configured alias from the `models` block (ADR-008). */

@@ -76,9 +76,7 @@ export function planCascade(target: CascadeTarget, snapshot: CascadeSnapshot): C
     : planModelCascade(target.alias, snapshot);
 }
 
-// ---------------------------------------------------------------------------
-// target: upstream
-// ---------------------------------------------------------------------------
+// --- target: upstream ---
 
 function planUpstreamCascade(id: string, snapshot: CascadeSnapshot): CascadePlan {
   const blocked: string[] = [];
@@ -163,9 +161,7 @@ function planUpstreamCascade(id: string, snapshot: CascadeSnapshot): CascadePlan
   };
 }
 
-// ---------------------------------------------------------------------------
-// target: model alias
-// ---------------------------------------------------------------------------
+// --- target: model alias ---
 
 function planModelCascade(alias: string, snapshot: CascadeSnapshot): CascadePlan {
   const blocked: string[] = [];
@@ -207,9 +203,7 @@ function planModelCascade(alias: string, snapshot: CascadeSnapshot): CascadePlan
   };
 }
 
-// ---------------------------------------------------------------------------
-// write-body construction — mirrors the store's write grammar
-// ---------------------------------------------------------------------------
+// --- write-body construction — mirrors the store's write grammar ---
 
 /**
  * Rebuild a valid `PUT /api/models/:alias` body from a served entry, with

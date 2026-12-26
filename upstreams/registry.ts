@@ -1,36 +1,13 @@
 /**
  * The upstream registry — the upstream domain's aggregate root
- * (specs/domains/upstreams/README.md).
- *
- * Constructed exactly once at startup: one upstream per config entry, built by
- * the factory selected through the injected `type` → factory map (the entry
- * point owns the map — the registry only dispatches on `type`). Every
- * instance's `connect()` probe runs here, before the gateway starts
- * listening; a failed probe is logged as a warning naming the entry's
- * `(type, id)` and never blocks startup (specs/architecture/data-flow.md).
- *
- * After startup the registry is read-only from the request path's point of
- * view — but the management boundary's runtime CRUD (ADR-012 D2/D8) writes
- * it through exactly three operations: `add()` (a created config entry),
- * `replace()` (an updated one — a fresh instance under the same id) and
- * `remove()` (a deleted one). Each write constructs through the same
- * factory map, probes within the startup probe budget (a failed probe is
- * data — the mutation still lands), swaps the in-memory maps atomically
- * (one synchronous section on the single-threaded event loop) and refreshes
- * the retained statuses the `GET /api/status` snapshot serves. The alias
- * routing table resolves upstream instances through `find()` at selection
- * time, so a replaced or removed instance hot-applies to `/llm/v1` without
- * a routing-table rebuild or a listener restart. Each of those writes also
- * disposes the instance it retires, and teardown is the registry's one
- * read-side lifecycle call: `dispose()` releases every instance in config
- * order, driven by the entry point before it stops the listener
- * (specs/architecture/data-flow.md).
- *
- * `find()` matches upstream ids
- * exactly (never fuzzy — specs/architecture/data-flow.md anti-patterns),
- * `all()` hands out instances in config order for model aggregation, and
- * `status()` returns the retained probe outcomes in config order
- * (the `GET /api/status` snapshot — specs/contracts/gateway-management.md).
+ * (specs/domains/upstreams/README.md). Constructed once at startup (one
+ * upstream per config entry through the injected factory map, probes
+ * awaited, failures warn and never block startup); after startup the
+ * request path reads it while the management CRUD writes it through
+ * `add` / `replace` / `remove` (ADR-012 D2/D8) — probe-budgeted, atomic,
+ * disposing the retired instance. `find()` matches ids exactly, `all()`
+ * hands out config order, `status()` serves the retained probe outcomes
+ * (the `GET /api/status` snapshot).
  */
 import type pino from "pino";
 import type { Upstream, UpstreamConfig, UpstreamFactory, UpstreamStatus, UpstreamType } from "./upstream.ts";

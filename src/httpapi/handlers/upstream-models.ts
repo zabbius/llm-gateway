@@ -1,13 +1,9 @@
 /**
  * `GET /api/upstreams/:id/models` — the operator-triggered live listing
- * (ADR-009, specs/contracts/gateway-management.md): one `listModels()` call
- * on the named upstream within the startup probe budget — never the forward
- * budget, so an operator refresh stays snappy; entries are sorted ascending
- * by `id` here, after the fetch. `?discover=1` swaps the upstream's metadata
- * slice wholesale before the answer (an empty listing is a fact); a failure
- * or expired budget leaves the last good slice serving (retain-last-good)
- * and answers this endpoint's `502` envelope. Plain `GET` behind the ADR-007
- * session gate, no exemption; no answer carries credential material.
+ * (ADR-009, specs/contracts/gateway-management.md): one `listModels()`
+ * within the startup probe budget, entries sorted ascending by `id`
+ * locally; `?discover=1` swaps the metadata slice wholesale before the
+ * answer (retain-last-good on failure, this endpoint's `502` envelope).
  */
 import type pino from "pino";
 import type { Handler } from "hono";

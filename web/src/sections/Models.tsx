@@ -1,32 +1,12 @@
 /**
- * Models section — the models collection's management surface (ADR-012,
- * the ADR-008 alias table): every configured alias in config order with its
- * metadata aggregate (`meta` — the effective context window / output limit,
- * the aggregated minima over the alias's routes, and the strict-AND
- * capability badges) plus create / edit / delete.
- *
- * The form is a modal pop-up over the table (the shared EditorModal; the
- * static backdrop and the disabled Esc keep a typed editing session —
- * closing is explicit via Cancel or the header close button): the alias is
- * immutable on edit —
- * the path parameter owns it; routes, balance strategy, limits and retry are
- * replaced wholesale by an update. Client-side checks mirror the store's
- * entry grammar (the alias pattern, at least one route, non-empty
- * provider-native model, no duplicate upstream/model pair, the
- * strategy/weight consistency, the limits rules, the retry rules — a block
- * without `retries` never validates); the store stays
- * authoritative — its value-free `400` problem lines surface as the
- * envelope's message in the alert, as do `404` (unknown alias) and the `409`
- * `resource_in_use` delete refusals naming the referencing clients. Deletion
- * is gated by the shared ConfirmModal (the styled replacement for the
- * native confirm dialog). A route's `model` takes no manual input: the row's select is
- * fed by the upstream's live catalog — opening the dropdown fires the one
- * `GET /api/upstreams/:id/models` fetch per upstream per editor visit
- * (ADR-009 semantics — fired only by the operator opening the select,
- * never on mount or form open), and picking a listed id sets the field; a
- * stored value renders as a plain option — the field never annotates it
- * with catalog provenance. The per-upstream live catalogs live on the
- * Upstreams section.
+ * Models section — the models collection's management surface
+ * (specs/domains/frontend.md, ADR-012 over the ADR-008 alias table):
+ * entries with their `meta` aggregate plus create / edit / delete. The
+ * client-side checks mirror the store's entry grammar (the store stays
+ * authoritative — its value-free problem lines surface as alerts); a
+ * route's `model` takes no manual input — the select is fed by the
+ * upstream's live catalog, fetched on the dropdown's open gesture (ADR-009,
+ * never on mount). Deletion goes through the shared ConfirmModal.
  */
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";

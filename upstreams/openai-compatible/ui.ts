@@ -1,24 +1,13 @@
 /**
  * The `openai-compatible` upstream's UI descriptor (ADR-017, ui-as-data):
- * the per-type form fields, table columns, labels, hints, client-side
- * validators and submit semantics of the management SPA's Upstreams section —
- * the section renders from this descriptor through the `web/src/upstreams/`
- * shim + registry (`upstreamUiFor`), so the descriptor is the single source
- * of truth for everything per-type in the editor.
- *
- * React-free, dependency-free, browser-safe pure TypeScript: the SPA bundle
- * imports this module directly, so nothing here may reach into
- * `src/config/` — the client-side grammar mirrors are declared locally,
- * exactly as the section used to declare them, and the store re-validates
- * every submission authoritatively.
- *
- * Submit semantics are the ADR-015 wire table as UI behavior: `apiKey` and
- * `proxy` ride the body only when filled (an emptied field is omitted, the
- * wire reads that as "keep the stored value"; the `[Configured]` mask is
- * never submitted and never pre-filled), while `tlsFingerprint` is always
- * submitted trimmed — an emptied field is the exact `""` clear signal
- * (ADR-016/015: the pin is served verbatim, pre-filled, no armed-clear
- * affordance exists).
+ * the SPA's Upstreams section renders this type's editor from it — form
+ * fields, table columns, validators, submit semantics. React-free,
+ * dependency-free, browser-safe pure TypeScript (the SPA bundle imports it
+ * directly; nothing may reach into `src/config/` — the client-side grammar
+ * mirrors are local, the store re-validates authoritatively). Submit
+ * semantics are the ADR-015 wire table as UI behavior: `apiKey`/`proxy`
+ * omit-if-empty (absent = keep), `tlsFingerprint` always submitted
+ * trimmed (an emptied field is the exact `""` clear — ADR-016).
  */
 
 /** How one field's value is submitted (the wire grammar as UI behavior). */
@@ -93,9 +82,7 @@ export interface UpstreamUiDescriptor {
   readonly columns: readonly UpstreamUiColumn[];
 }
 
-// ---------------------------------------------------------------------------
-// client-side grammar mirrors (browser-safe, store re-validates)
-// ---------------------------------------------------------------------------
+// --- client-side grammar mirrors (browser-safe, store re-validates) ---
 
 /** The fixed mask replacing every credential in the management read — the display literal the wire refuses (mirrors `CONFIGURED_MASK`). */
 const CONFIGURED_MASK = "[Configured]";
@@ -164,9 +151,7 @@ export function isValidProxyUrl(value: string): boolean {
   return Number.isInteger(port) && port >= 1 && port <= 65535;
 }
 
-// ---------------------------------------------------------------------------
-// the descriptor
-// ---------------------------------------------------------------------------
+// --- the descriptor ---
 
 /**
  * The `openai-compatible` UI descriptor: the editor-modal fields (form

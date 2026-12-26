@@ -29,13 +29,10 @@ export type ConfirmDialog = {
 
 /**
  * The SPA's one confirmation surface — the styled replacement for
- * `window.confirm()`, whose native dialog blocks the event loop and cannot be
- * styled. Esc, the backdrop and the header close button all cancel
- * (react-bootstrap routes them to `onHide`), so the only way through is the
- * action button; a destructive action's confirm button carries variant
- * "danger" for the visual weight the native dialog could never convey, and
- * the focus rests on Cancel — Enter must not sit one keypress from a
- * confirmed destructive chain.
+ * `window.confirm()` (specs/domains/frontend.md): only the action button
+ * confirms (Esc / backdrop / close all cancel); a destructive action
+ * renders variant "danger" with the focus resting on Cancel, so Enter is
+ * never one keypress from a confirmed destructive chain.
  */
 export function ConfirmModal({
   dialog,

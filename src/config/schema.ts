@@ -1,27 +1,14 @@
 /**
  * The gateway config file's schema and validation rules
- * (specs/domains/configuration.md).
- *
- * Validation and normalization live in exactly one place — here. This module
- * is the config side of the plugin edge (ADR-017): it owns the COMMON engine
- * — the upstream shell (`type` + `id`), the strict-key pass, the null rule,
- * totality, and the cross-block references — while every upstream `type`
- * describes its own fields in an `UpstreamTypeDescriptor` carried by a
- * `GatewayUpstreamModule`. The module bundle is injected by the entry point
- * (`src/index.ts`); `validateGatewayConfig(raw, modules)` never names a
- * concrete upstream and this module imports nothing from `src/upstreams/` —
- * an in-tree upstream and one mounted from an external submodule are
- * indistinguishable to the grammar.
- *
- * The schema is strict: unknown keys are rejected at every level — root,
- * `server`, `server.tls`, `auth`, per-client, per-model (including the nested
- * `routes`, `balance`, `limits` and `retry` blocks), per-upstream — so typos fail
- * loudly at startup. Validation is total — every problem of one config is
- * collected and reported together, never the first one only. Cross-block
- * references
- * (`clients[].models` → `models[].alias`, `models[].routes[].upstream` →
- * `upstreams[].id`) are validated in the same pass and fail startup like any
- * other config error.
+ * (specs/domains/configuration.md). This module is the config side of the
+ * plugin edge (ADR-017): it owns the COMMON engine — the upstream shell
+ * (`type` + `id`), the strict-key pass, the null rule, totality, and the
+ * cross-block references — while every upstream `type` describes its own
+ * fields in an `UpstreamTypeDescriptor` carried by a `GatewayUpstreamModule`
+ * from the entry-point-injected bundle. Strict and total: unknown keys are
+ * rejected at every level, every problem of one config is collected and
+ * reported together in the spec's stable order
+ * (specs/domains/configuration.md "Invariants").
  */
 import type { LogLevel } from "../types.ts";
 
@@ -771,24 +758,13 @@ export function isValidProxyUrl(value: string): boolean {
 
 /**
  * Validate and normalize a parsed config value against the injected
- * upstream module bundle (ADR-017). Collects every problem — unknown keys,
- * grammar violations, missing keys, duplicate ids/aliases, broken
- * cross-block references — into one `problems` list in a stable order
- * (top level first, then the `server` block, then the `auth` block, then
- * client entries, model entries (with their nested `routes`, `balance` and
- * `limits` blocks) by index, then upstream entries by index, then the
- * cross-block reference problems); returns the normalized config only when
- * the list stays empty. A key written as JSON `null` is not set at any level
- * (`withoutNulls`): an optional key takes its default, a required key is
- * reported missing — while the strict-key pass runs over the raw object, so
- * an unknown key is reported even when its value is `null`. The returned
- * config is deep-frozen: the validated shape is immutable for the process
- * lifetime — the config is read exactly once per start and never reloaded.
- *
- * `modules` is the entry point's bundle (`GatewayUpstreamModule[]`): the
- * registered `type` keys, each type's field descriptors, and nothing else —
- * a duplicate type in the bundle is a wiring bug and throws. An empty bundle
- * is honest: every upstream entry fails its `type` check.
+ * upstream module bundle (ADR-017) — the FILE grammar's engine
+ * (specs/domains/configuration.md: the strict-key pass, the null rule,
+ * totality, the cross-block references, the deep-frozen result). Problems
+ * are collected in the stable order the spec's "Invariants" carry. The
+ * bundle is the entry point's (`GatewayUpstreamModule[]`): a duplicate
+ * `type` in it is a wiring bug and throws; an empty bundle is honest —
+ * every upstream entry fails its `type` check.
  */
 export function validateGatewayConfig(
   value: unknown,
@@ -1494,9 +1470,7 @@ export function deepFreeze<T>(value: T): T {
   return value;
 }
 
-// ---------------------------------------------------------------------------
-// the upstream engine — descriptor-driven entry validation (ADR-017)
-// ---------------------------------------------------------------------------
+// --- the upstream engine — descriptor-driven entry validation (ADR-017) ---
 
 /**
  * The fixed mask replacing every credential in the management view — and

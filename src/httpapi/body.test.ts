@@ -1,11 +1,8 @@
 /**
- * The capped request-body readers (src/httpapi/body.ts): every parsed request
- * body is bounded — an over-cap body throws `BodyLimitError` before any parse
- * ever sees it, via the declared `content-length` (fast path) or the
- * streaming byte count. Handlers map it to the 413 envelope
- * (specs/contracts/client-gateway.md); the cap itself is the configured
- * `server.maxRequestBodyBytes` (default 4 MiB — src/config/schema.ts), so
- * every call here states the cap explicitly, like the wired handlers do.
+ * The capped request-body readers (src/httpapi/body.ts): an over-cap body
+ * throws `BodyLimitError` before any parse sees it — via `content-length`
+ * (fast path) or the streaming byte count — mapped to the 413 envelope
+ * (specs/contracts/client-gateway.md).
  */
 import { describe, expect, test } from "bun:test";
 import { DEFAULT_MAX_REQUEST_BODY_BYTES } from "../config/schema.ts";

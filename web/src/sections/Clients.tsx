@@ -1,28 +1,12 @@
 /**
- * Clients section — the clients collection's management surface (ADR-012,
- * the ADR-007 per-client Bearer gate): every configured client in config
- * order (name, the key mask exactly as the redacted view serves it, the
- * alias ACL) plus create / edit / delete. Every mutation hot-applies into
- * the gate's digest registry — the very next `/llm/v1` request sees it.
- *
- * The form is a modal pop-up over the table (the shared EditorModal; the
- * static backdrop and the disabled Esc keep a typed editing session —
- * closing is explicit via Cancel or the header close button): the ACL is
- * a multi-select fed by
- * the configured aliases (`GET /api/models`); the key field is never
- * pre-filled — an empty `apiKey` (after trimming) is omitted from the
- * request body, which the boundary reads as "keep the stored credential"
- * (ADR-012 D7; sending the `[Configured]` mask back is refused, and a
- * whitespace-only value is the store's `400` — so the field is trimmed
- * before the emptiness decision and a filled one is sent trimmed). Create
- * requires a key; edit
- * leaves the field empty unless the operator wants a rotation. The name is
- * immutable. Deleting asks through the shared ConfirmModal (destructive —
- * its confirm button renders red) before the store call. Every failure —
- * the store's value-free `400` problem lines included — surfaces as an
- * alert carrying the OpenAI envelope's message (deleting the last client
- * is the store's `400` refusal; there is no `resource_in_use` class on
- * this collection).
+ * Clients section — the clients collection's management surface
+ * (specs/domains/frontend.md, ADR-012, the ADR-007 per-client Bearer
+ * gate): masked rows plus create / edit / delete; every mutation
+ * hot-applies into the gate's digest registry. The key field follows D7 —
+ * an emptied field is omitted from the body ("keep the stored
+ * credential"), the mask is never sent; every failure surfaces as an alert
+ * carrying the envelope's message; deletion goes through the shared
+ * ConfirmModal.
  */
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";

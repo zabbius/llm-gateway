@@ -1,34 +1,11 @@
 /**
- * The upstream management CRUD surface (ADR-012, decision D1–D8) — the
- * management boundary's write half for the `upstreams` collection:
- *
- *   GET    /api/upstreams               — every configured upstream, masked
- *   POST   /api/upstreams               — create (validate → persist → probe
- *                                         → register → metadata slice)
- *   GET    /api/upstreams/:id           — one configured upstream, masked
- *   PUT    /api/upstreams/:id           — update (same hot-apply sequence;
- *                                         the id is immutable — D6/D7)
- *   DELETE /api/upstreams/:id           — delete, refused with the `409`
- *                                         `resource_in_use` envelope while
- *                                         any `models[].routes[]` entry
- *                                         still names the upstream (D6)
- *
- * The mutation sequence is the store's own validate → persist → apply
- * (src/config/store.ts — the config file stays the single source of truth,
- * D1) followed by the runtime half this module owns (D2): construct through
- * the registry's retained factory map, probe within the startup probe
- * budget — a failed probe is data in the response, never a cancellation
- * (D8) — swap the instance into the registry, and seed/clear the upstream's
- * metadata slice. `applyUpstreamRuntime` is the reusable hot-apply helper
- * the sibling CRUD surfaces (models, clients) mirror.
- *
- * Responses never carry credential material: entries are served through the
- * config store's redacted view (`ConfigStore.view` — the mask literal is
- * the config domain's constant), probe outcomes carry log-safe facts only,
- * and problem lines are value-free by the store's own contract.
- *
- * Auth: plain routes under `/api/*` — behind the ADR-007 session gate
- * whenever `auth.enabled`, with no exemption of their own.
+ * The upstream management CRUD surface (ADR-012, D1–D8) — the route table,
+ * the mutation sequence and its runtime hot-apply half are normative in
+ * specs/contracts/gateway-management.md. This module owns the runtime
+ * half: `applyUpstreamRuntime`, the reusable hot-apply helper (construct,
+ * probe, registry swap, metadata seed/clear) the sibling CRUD surfaces
+ * mirror. Reads serve the store's redacted view only; plain `/api/*`
+ * routes behind the ADR-007 session gate.
  */
 import type { Handler } from "hono";
 import type pino from "pino";

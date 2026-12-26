@@ -1,15 +1,9 @@
 /**
- * The `GET /api/upstreams/:id/models` contracts (ADR-009 as amended by
- * ADR-009, specs/contracts/gateway-management.md): the operator-triggered
- * live `listModels()` through the named upstream — one of the boundary's
- * operator-triggered request-time upstream contacts (the CRUD blocking
- * probes are the others). Success carries the provider-native,
- * unprefixed catalog plus `fetchedAt` and no credential material, with the
- * catalog ascending by model `id`; an unknown
- * id is the 404 envelope answered before any upstream contact; a failing
- * upstream (rejection or probe-budget expiry) is the 502 `upstream_error`
- * envelope; and the route sits behind the ADR-007 session gate whenever
- * `auth.enabled` — no exemption of its own.
+ * The `GET /api/upstreams/:id/models` contracts (ADR-009,
+ * specs/contracts/gateway-management.md): the operator-triggered
+ * `listModels()` — unprefixed provider-native catalog + `fetchedAt`,
+ * ascending by `id`; 404 before any contact; budget expiry or failure is
+ * the `502 upstream_error` envelope; behind the ADR-007 session gate.
  */
 import { describe, expect, test } from "bun:test";
 import type { ProxyResponse } from "../../../upstreams/upstream.ts";

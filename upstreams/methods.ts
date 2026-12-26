@@ -1,28 +1,13 @@
 /**
- * The canonical OpenAI method table (ADR-018,
- * specs/decisions/018-full-openai-method-surface.md): every OpenAI-protocol
+ * The canonical OpenAI method table (ADR-018): every OpenAI-protocol
  * method the gateway exposes on the LLM surface, described once — path and
- * verb — so the client routes, the completion dispatch and the upstream
- * contract meet through this one table instead of drifting route lists.
- *
- * The table's `path` is the shared relative path of both pipeline legs: the
- * client surface mounts it under `/llm/v1` (ADR-005's LLM namespace mirrors
- * the upstream `/v1`), and the upstream leg appends it to the entry's
- * `baseUrl` (which already carries `/v1`) as the `ProxyRequest.path`. The
- * provider-native model travels inside the request body — never in the URL
- * path — for every entry.
- *
- * Surface (ADR-018 as adopted): the completion pair only — `chat/completions`
- * and `completions`, both JSON bodies carrying a `model` field the dispatch
- * resolves and rewrites. `GET /llm/v1/models` and `GET /llm/v1/models/{alias}`
- * are catalog reads served from the alias table, deliberately not table
- * entries (ADR-018 D7). Nothing outside this table is routed: a foreign path
- * answers the envelope 404 like any unknown surface path.
- *
- * This module imports nothing: it is shared vocabulary of the upstreams
- * domain, importable from the HTTP layer, the dispatch and the upstream
- * contract alike without layering violations (dependencies point downward,
- * specs/architecture/layers.md).
+ * verb — so the client routes, the dispatch and the upstream contract meet
+ * through one table instead of drifting route lists. A `path` is shared by
+ * both pipeline legs (mounted under `/llm/v1`, appended to `baseUrl`); the
+ * provider-native model travels in the body, never in the URL path.
+ * Adopted surface: the completion pair only (ADR-018); catalog reads are
+ * not table entries (D7), and nothing outside the table is routed.
+ * Imports nothing — shared domain vocabulary (specs/architecture/layers.md).
  */
 
 /**

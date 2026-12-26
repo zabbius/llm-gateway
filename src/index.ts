@@ -182,22 +182,16 @@ export async function startGateway(options: StartGatewayOptions = {}): Promise<G
 
   // [4c] Discovery at start (specs/domains/routing.md "Alias metadata"): the
   // ok startup probes' retained catalogs seed the metadata store as each
-  // upstream's initial snapshot; failed probes — and ok probes that retained
-  // no catalog — seed nothing. The store is later refreshed only by explicit
-  // discoveries; request handling reads it, never writes it, and no request
-  // ever contacts an upstream through it. A failed probe contributes
-  // nothing, so the store starts empty for that upstream (retain-last-good
-  // has nothing to retain yet).
+  // upstream's initial snapshot; failed probes seed nothing — the store
+  // later changes only through explicit discoveries.
   const metadataStore = new MetadataStore();
   metadataStore.seed(registry.status());
 
   // [5b] Startup route inventory (specs/domains/routing.md): cross-check
-  // every configured route {alias → upstream/model} against the upstreams'
-  // retained startup catalogs. A verified-missing model warns per route; an
-  // upstream whose probe failed has no catalog — its routes report "unknown"
-  // and stay silent here (the single upstream-level warning is already
-  // logged by the registry — no per-route duplication). Warn-never-abort:
-  // findings never block startup (specs/architecture/data-flow.md).
+  // every configured route against the retained startup catalogs.
+  // Verified-missing models warn per route; a failed probe's routes report
+  // "unknown" silently (the registry's one upstream-level warning covers
+  // them). Warn-never-abort (specs/architecture/data-flow.md).
   const routeHealth = crossCheckRoutes(config.models ?? [], registry.status());
   const matchedCount = routeHealth.filter((route) => route.health === "matched").length;
   const missingCount = routeHealth.filter((route) => route.health === "missing").length;
@@ -215,17 +209,13 @@ export async function startGateway(options: StartGatewayOptions = {}): Promise<G
     "route inventory cross-checked against startup catalogs",
   );
 
-  // [5] Build the Hono app (routes, middleware, error mapping). The
-  // management configuration endpoint receives the redacted view — the mask
-  // replaces key material here, at the entry point, before anything crosses
-  // into the HTTP layer (specs/architecture/layers.md,
-  // specs/architecture/security-model.md). The gates receive their
-  // validated credential slices separately (ADR-007 session, ADR-007 client
-  // Bearer) — the only path by which password hash or client apiKeys reach
-  // the HTTP layer; the redacted view never carries them. The runtime
-  // configuration store (ADR-012 D1) wires the management CRUD: mutations
-  // validate → persist → apply against the same config file this startup
-  // loaded, and reads serve the store's redacted view (masks only).
+  // [5] Build the Hono app. The management surface receives the redacted
+  // view — key material is masked here, at the entry point, before anything
+  // crosses into the HTTP layer; the gates receive their validated
+  // credential slices separately (ADR-007) — the only path by which the
+  // password hash or client apiKeys reach that layer
+  // (specs/architecture/security-model.md). The runtime store (ADR-012 D1)
+  // wires the management CRUD.
   const configStore = new ConfigStore(config, configPath, modules);
   const app = createApp(registry, logger, redactedConfigView(config, modules), {
     auth: config.auth,

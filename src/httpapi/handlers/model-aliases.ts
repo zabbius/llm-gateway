@@ -1,46 +1,13 @@
 /**
- * The model-alias management CRUD surface (ADR-012; the `models` collection
- * of ADR-008):
- *
- *   GET    /api/models         — every configured alias entry, masked view
- *                                plus the aggregated `meta`
- *   POST   /api/models         — create (validate → persist → rebuild)
- *   GET    /api/models/:alias  — one configured alias entry
- *   PUT    /api/models/:alias  — update (same sequence; the alias is
- *                                immutable — the path parameter owns it)
- *   DELETE /api/models/:alias  — delete, refused with the `409`
- *                                `resource_in_use` envelope while any
- *                                `clients[].models` entry still names the
- *                                alias (D6), or while it is the block's
- *                                last entry (the store's 400 refusal)
- *
- * The resource is one `models[]` entry — an alias (ADR-008) with its
- * routes (upstream/model/weight), `balance.strategy` and optional manual
- * `limits` — served through the config store's redacted view (the models
- * block carries no credentials, but the view keeps every read on the one
- * masked shape) plus `meta`: the alias-metadata aggregate (contextWindow /
- * outputLimit minima, strict-AND capabilities — null where unknown, the
- * `GET /api/status` `meta[]` convention) folded from the metadata store's
- * *current* slice on every read, never an upstream contact.
- *
- * The mutation sequence mirrors the upstream CRUD's: the store owns
- * validate → persist → in-memory apply (the config file stays the single
- * source of truth, D1 — every grammar rule the task names is the store's:
- * route.upstream must name a configured upstream, the alias grammar and
- * uniqueness, strategy/weight consistency, limits rules, at least one
- * route, no duplicate upstream/model pair) and this module owns the
- * runtime half: rebuild the alias routing table over the freshly persisted
- * block. The rebuild constructs a brand-new `createRoutingTable` and
- * atomically swaps the rebuildable holder's reference — in-flight requests
- * complete against the build that dispatched them, and the very next
- * request resolves the new/changed/deleted alias (ADR-008 catalog and
- * dispatch alike, no restart).
- *
- * Responses never carry credential material: alias entries have none, and
- * problem lines are value-free by the store's contract.
- *
- * Auth: plain routes under `/api/*` — behind the ADR-007 session gate
- * whenever `auth.enabled`, with no exemption of their own.
+ * The model-alias management CRUD surface (ADR-012 over the ADR-008
+ * `models` collection) — the route table and mutation sequence are
+ * normative in specs/contracts/gateway-management.md. This module owns the
+ * runtime half: rebuild the alias routing table over the freshly
+ * persisted block — an atomic swap of the rebuildable holder's reference,
+ * so the very next request resolves the change (no restart). Reads serve
+ * the store's redacted view plus the `meta` aggregate folded from the
+ * metadata store's current slice (never an upstream contact); plain
+ * `/api/*` routes behind the ADR-007 session gate.
  */
 import type { Handler } from "hono";
 import type pino from "pino";

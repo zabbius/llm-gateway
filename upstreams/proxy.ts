@@ -1,26 +1,12 @@
 /**
- * Transport primitives behind a per-upstream outbound proxy (the `proxy`
- * field of an upstream config; the transport contract is documented in
- * specs/domains/upstreams/openai-compatible.md, outbound-proxy section).
- *
- * Two proxy schemes, two transports:
- *
- *   - `http://host:port` — Bun's `fetch` speaks it natively
- *     (`fetch(url, { proxy })`); `resolveProxyTransport` hands the URL back.
- *   - `socks5://host:port` — `fetch` rejects it (UnsupportedProxyProtocol),
- *     so the gateway runs a loopback HTTP→SOCKS5 bridge per upstream
- *     (`socks-bridge.ts`) and points `fetch` at the bridge's URL instead.
- *
- * `openConnectTunnel` is the pinned-TLS leg through an http proxy: the
- * `tls-pinning.ts` path bypasses `fetch` (its TLS layer cannot pin), so it
- * needs a raw tunnel — a `node:net` socket to the proxy, one
- * `CONNECT host:port HTTP/1.1`, a bounded read of the status line and the
- * headers, and only a `200` hands the socket back as the tunnel.
- *
- * `parseProxyUrl` re-validates the proxy URL against the config grammar
- * (`src/config/schema.ts` checked it at startup; this is the defensive
- * second parse before anything dials). Its errors name the fact, never the
- * value: a proxy URL must not carry credentials, and a mistyped one might.
+ * Transport primitives behind a per-upstream outbound proxy (ADR-014; the
+ * transport contract is specs/domains/upstreams/openai-compatible.md,
+ * outbound-proxy section): `http://` rides `fetch({ proxy })` natively,
+ * `socks5://` gets a loopback HTTP→SOCKS5 bridge per upstream
+ * (`socks-bridge.ts`), and the pinned-TLS leg dials through
+ * `openConnectTunnel` (fetch's TLS layer cannot pin). `parseProxyUrl` is
+ * the defensive second parse of the config grammar — its errors name the
+ * fact, never the value.
  */
 import net from "node:net";
 import type pino from "pino";

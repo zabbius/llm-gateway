@@ -1,15 +1,13 @@
 /**
- * The capped request-body readers for the dispatch's JSON methods — chat
- * completions and completions (`upstreams/methods.ts`) — plus `POST
- * /api/login` (JSON). Both read the body under the configured byte cap
- * (`server.maxRequestBodyBytes`, default 4 MiB —
- * specs/domains/configuration.md; schema.ts owns the validation and the
- * default, this module only enforces it): an over-limit request is answered
- * 413 (specs/contracts/client-gateway.md) before any upstream contact and
- * before any parse ever sees it, so one giant body cannot buffer the whole
- * process. The listener is deliberately not given the runtime's own body
- * limit — a runtime-level rejection would bypass the OpenAI envelope; here
- * every 413 is an envelope.
+ * The capped request-body readers for the dispatch's JSON methods
+ * (`upstreams/methods.ts`) plus `POST /api/login` (JSON): every read runs
+ * under the configured `server.maxRequestBodyBytes` cap (specs/domains/
+ * configuration.md; schema.ts owns the validation and the default), an
+ * over-limit request answered 413 (specs/contracts/client-gateway.md)
+ * before any upstream contact and before any parse ever sees it. The
+ * listener is deliberately not given the runtime's own body limit — a
+ * runtime-level rejection would bypass the OpenAI envelope; here every
+ * 413 is an envelope.
  */
 
 /** The body exceeded the configured request-body cap — the caller answers 413. */

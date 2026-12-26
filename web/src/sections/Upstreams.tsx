@@ -1,53 +1,14 @@
 /**
  * Upstreams section — the upstreams collection's management surface
- * (ADR-012): every configured upstream in config order (id, type, probe
- * outcome, reason, baseUrl verbatim, the credential and pin masks exactly
- * as the redacted view serves them) plus create / edit / delete, and the
- * per-upstream live-model facility: "Load models" (`GET
- * /api/upstreams/:id/models?discover=1`, ADR-009 as amended by ADR-009 —
- * the live catalog, filterable by model id, every id click-to-copy: the
- * unprefixed provider name that `models[].routes[].model` in config
- * expects; the `discover=1` fetch also swaps the upstream's metadata
- * slice, visible in the Models section's `meta` rows on their next read,
- * retain-last-good on failure — the former standalone "Discover" button
- * is folded into this one affordance).
- *
- * The create/edit form is descriptor-driven (ADR-017, ui-as-data): the
- * shell owns only the identity keys (`type` select over the registered
- * types, the immutable-on-edit `id`) and every per-type field — labels,
- * edit notes, placeholders, per-mode hints, input kinds, the client-side
- * validators and their check order, the prefill and submit semantics, the
- * ADR-016 Get-pin flag, the table columns — is rendered from the type's
- * UI descriptor (`upstreams/<type>/ui.ts`, reached through the registry in
- * `web/src/upstreams/index.ts`); the section hard-codes no per-type
- * fields. The submit semantics are the ADR-015 wire table as UI behavior:
- * an `omit-if-empty` field rides the body only when filled (the wire reads
- * absent as "keep the stored value" — D7/ADR-014), a `send-always-clear`
- * field is submitted trimmed on every save (an emptied field is the exact
- * `""` clear, ADR-016), a `send-always` field is required client-side.
- *
- * The form is a modal pop-up over the table (the shared EditorModal; the
- * static backdrop and the disabled Esc keep a typed editing session —
- * closing is explicit via Cancel or the header close button): create
- * fills every field, edit pre-fills per the descriptor — `blank` for the
- * masked credentials (the `[Configured]` mask is display fact, never a
- * value, and the boundary refuses it on write, D7), `stored` for the
- * verbatim-served values (the pin, ADR-016, and the `proxy`, ADR-014).
- * The `tlsFingerprint` field carries one affordance of its own (ADR-016,
- * the descriptor's `tlsProbe` flag): Get — the gateway probes the form's
- * current `baseUrl` with a bare TLS handshake (`POST
- * /api/tls-fingerprint`, https-only, direct connection, the probe budget)
- * and the answered SPKI pin fills the field. A probe failure lands in the
- * shared in-modal alert. The blocking probe's outcome arrives as data in
- * the create/update answer (D8) and is rendered next to the save
- * confirmation. Client-side checks mirror the store's create grammar —
- * the shell's id pattern plus the descriptor validators in field order —
- * and surface their refusals as the in-modal alert: a refused create is
- * operator-readable, never a silent no-op (the store re-validates the
- * submitted body authoritatively). Every failure — including a `409`
- * `resource_in_use` delete — surfaces as an alert carrying the OpenAI
- * envelope's message. Deletion is confirmed through the shared
- * ConfirmModal (Esc / backdrop / Cancel dismiss; only Delete proceeds).
+ * (specs/domains/frontend.md, ADR-012): the redacted rows plus create /
+ * edit / delete and the per-upstream "Load models" affordance
+ * (`?discover=1`, ADR-009). The editor is descriptor-driven (ADR-017,
+ * ui-as-data): the shell owns only the identity keys, everything per-type
+ * renders from the type's UI descriptor — prefill and submit semantics are
+ * the ADR-015 wire table as UI behavior, the pin field carries the ADR-016
+ * Get affordance, and every refusal surfaces as an in-modal alert (the
+ * store stays authoritative). Deletion goes through the shared
+ * ConfirmModal.
  */
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Copy, Download, Fingerprint, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";

@@ -2,13 +2,11 @@
  * Descriptor-driven test fixtures for the config engine (ADR-017): the
  * tests construct their own module bundles and never import anything from
  * `src/upstreams/` — config stays upstream-free, and the engine is proven
- * to consume arbitrary descriptors rather than a hard-wired type.
- *
- * {@linkcode openaiCompatibleFixtureModule} mirrors the shipped
- * openai-compatible grammar field for field (the example file and the
- * startup problem lines assert against it); {@linkcode customFieldsModule}
- * is a second, unrelated type exercising all four field classes with its
- * own validators, normalizers and problem formulations.
+ * to consume arbitrary descriptors. {@linkcode openaiCompatibleFixtureModule}
+ * mirrors the shipped openai-compatible grammar field for field;
+ * {@linkcode customFieldsModule} is a second, unrelated type exercising all
+ * four field classes with its own validators, normalizers and problem
+ * formulations.
  */
 import type { GatewayUpstreamModule, UpstreamFieldDescriptor, UpstreamTypeDescriptor } from "../schema.ts";
 import {

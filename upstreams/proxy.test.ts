@@ -1,16 +1,10 @@
 /**
- * The outbound-proxy transport primitives (`proxy.ts`) against the local
- * doubles (`./testing/mock-http-proxy.ts`, `./testing/mock-socks.ts`) —
- * fully offline (127.0.0.1, port 0).
- *
- * parseProxyUrl — the config grammar re-parsed defensively (schemes, the
- * explicit-port rule, and every rejection as an `UpstreamProxyError` that
- * never echoes the value; cross-checked against the schema's own
- * `isValidProxyUrl`); resolveProxyTransport — `http://` is itself,
- * `socks5://` is a started per-upstream bridge; openConnectTunnel — 200 is
- * a tunnel (coalesced origin bytes preserved), non-200 is an
- * `UpstreamProxyError` carrying the status, an unreachable proxy and a
- * timeout are plain errors, and an abort is honored.
+ * The outbound-proxy transport primitives (`proxy.ts`, ADR-014) against
+ * the local doubles — fully offline: `parseProxyUrl` (cross-checked
+ * against the schema grammar), `resolveProxyTransport` (http:// as-is,
+ * socks5:// via its bridge), and `openConnectTunnel` (200 tunnels,
+ * non-200 UpstreamProxyError, plain errors for unreachable/timeout,
+ * honored aborts).
  */
 import { describe, expect, test } from "bun:test";
 import type { AddressInfo, Socket as NetSocket } from "node:net";

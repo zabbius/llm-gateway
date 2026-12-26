@@ -1,19 +1,10 @@
 /**
  * `GET /api/status` — the management surface's health probe
- * (specs/contracts/gateway-management.md): always `200`, composed entirely
- * from state the gateway already holds —
- *
- *  - `status` — the fixed `"ok"` literal: the process is up and serving.
- *    Every deeper fact (startup-probe outcomes, the route inventory) stays
- *    where it is already observable — the startup log lines (probe
- *    warnings, the crosscheck warnings); the HTTP surface carries no
- *    inventory;
- *  - `authenticated` — whether this request carries a valid session.
- *
- * Read-only observation: the handler contacts no upstream, reads no files,
- * and holds no reference to gateway state — nothing here can throw into
- * the error mapper, and the body carries no configuration or credential
- * material by construction.
+ * (specs/contracts/gateway-management.md): always `200`, the fixed
+ * `status: "ok"` literal plus the `authenticated` session bit. Read-only
+ * observation — no upstream contact, no file read, no reference to gateway
+ * state, so nothing here can throw into the error mapper and the body
+ * carries no configuration or credential material by construction.
  */
 import type { Handler } from "hono";
 import type { GatewayEnv } from "../../gateway/router.ts";

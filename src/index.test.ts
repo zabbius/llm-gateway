@@ -1,22 +1,10 @@
 /**
  * The entry point's startup contracts (specs/architecture/data-flow.md
- * "Startup Flow", specs/architecture/layers.md):
- *
- * - in-process wiring: probes run sequentially, in config order, BEFORE the
- *   listener serves; a failed probe is a warning and startup continues; the
- *   registry is fully populated; parseListen decodes every listen grammar
- *   shape the schema accepts.
- * - subprocess smoke (the real process, real factory map, mock upstreams):
- *   the new client flow end to end — client Bearer key → alias → balanced
- *   mock upstreams on GET /llm/v1/models (per-key catalog) and the canonical
- *   method table's JSON dispatch (POST /llm/v1/chat/completions,
- *   POST /llm/v1/embeddings — ADR-018), the management surface behind the
- *   cookie gate, startup lines on stderr, stdout stays empty, key material
- *   never appears, SIGTERM shuts down cleanly.
- * - invalid config: every problem on stderr, exit code 1, no port bound.
- * - TLS: https e2e with a throwaway self-signed cert (skipped when openssl is
- *   absent); tls enabled but a PEM file missing → clear stderr line, exit 1,
- *   no port bound.
+ * "Startup Flow"): in-process wiring (ordered probes before serving, the
+ * listen grammar), a subprocess smoke of the real process end to end
+ * (client key → alias → dispatch, the gated management surface, startup
+ * lines, clean SIGTERM), invalid-config and TLS-failure exits, and an
+ * https e2e over a throwaway self-signed cert (skipped without openssl).
  */
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";

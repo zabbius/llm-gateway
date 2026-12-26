@@ -1,16 +1,9 @@
 /**
  * SocksBridge against the local SOCKS5 and raw-target doubles
- * (`./testing/mock-socks.ts`) — fully offline (127.0.0.1, port 0).
- *
- * Covers the bridge's acceptance criteria: a CONNECT tunnel relays bytes
- * both ways; an absolute-URI request reaches the target as origin-form
- * without Proxy-* / Connection headers; every dial failure (a refused
- * CONNECT, a rejected no-auth, a hanging SOCKS server cut by the dial
- * timeout) answers 502 carrying the dial-failed marker; an oversized header
- * answers 431; a body arriving while the dial is in flight is forwarded on
- * the same tunnel (one SOCKS CONNECT); a closing target ends the client
- * side; stop() closes the listener and ends the live tunnels. Log lines go
- * through the injected pino child logger.
+ * (`./testing/mock-socks.ts`) — fully offline: CONNECT relay both ways,
+ * origin-form rewrite of absolute-URI requests, the dial-failure 502s with
+ * their marker, the 431 oversized head, dial-in-flight body buffering,
+ * target-close propagation, and `stop()`.
  */
 import { describe, expect, test } from "bun:test";
 import type { Socket } from "bun";

@@ -1,15 +1,9 @@
 /**
  * The client-surface Bearer gate (specs/contracts/client-gateway.md,
- * ADR-007): /llm/v1/* requires a configured client's API key as
- * `Authorization: Bearer <apiKey>` when the `clients` block is configured —
- * missing/foreign/empty credentials answer the 401 authentication_required
- * envelope, unknown keys the 401 invalid_api_key envelope, both before body
- * reads and upstream contact; valid keys pass; /api/* keeps its own ADR-007
- * session gate and stays reachable without a client key; the client's
- * Authorization header still never reaches an upstream; the mounted gate is
- * the only behavior change — no clients block, no gate. Key material — the
- * configured client apiKeys and the presented value — never appears in a
- * response body or a log line.
+ * ADR-007): 401s before body read or upstream contact (missing/foreign/
+ * empty vs unknown keys), valid keys passing, the session gate untouched,
+ * the Authorization header never forwarded, and no key material in any
+ * response body or log line. No clients block — no gate.
  */
 import { describe, expect, test } from "bun:test";
 import type { ProxyResponse } from "../../upstreams/upstream.ts";

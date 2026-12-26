@@ -1,37 +1,13 @@
 /**
  * E2E tests of the model-alias management CRUD surface (ADR-012 over the
- * ADR-008 `models` collection; `src/httpapi/handlers/model-aliases.ts`)
- * through `createApp` — the full request path with the runtime configuration
- * store wired:
- *
- *  - reads list every configured alias entry — alias, routes
- *    (upstream/model/weight), balance.strategy, limits and the `meta`
- *    aggregate folded from the metadata store's current slice (null where
- *    unknown, the /api/status meta[] convention);
- *  - create/update run validate → persist → routing-table rebuild: the
- *    entry lands on disk and in the store, and the rebuilt table serves the
- *    change on the very next `/llm/v1` request, no restart — a changed
- *    alias dispatches over its new routes immediately, a created alias
- *    turns the dispatch answer from `404 model_not_found` into `403`
- *    (configured, outside the client ACL), a deleted one turns it back
- *    into `404` (specs/contracts/client-gateway.md: unknown alias and
- *    forbidden alias are different answers). The client Bearer gate is
- *    mounted in every store-wired deployment (ADR-012: the clients CRUD
- *    can create the first client at runtime — fail-closed empty registry),
- *    so the `/llm/v1` calls here carry a fixture client's key;
- *  - the rebuild hook itself (createRebuildableRoutingTable) is covered at
- *    the unit level: the stable table object gains the new alias on
- *    `rebuild()` and loses the removed one, without an object swap;
- *  - delete refuses an alias any `clients[].models` entry still names with
- *    the `409 resource_in_use` envelope (D6) and removes an unreferenced
- *    one everywhere (store, disk, routing table); the block's last entry
- *    is the store's 400 refusal;
- *  - rejection paths: 401 without a session (gate on), 400 validation
- *    (duplicate alias, unknown route upstream, alias grammar, duplicate
- *    upstream/model pair, strategy/weight mismatch, limits rules),
- *    404 unknown alias, 400 immutable alias on update.
- *
- * Every credential in these fixtures is synthetic.
+ * ADR-008 `models` collection; specs/contracts/gateway-management.md)
+ * through `createApp` with the runtime store wired: reads (masked view +
+ * `meta`), the validate → persist → rebuild sequence visible on the next
+ * `/llm/v1` request, the unit-level rebuild hook, the `409 resource_in_use`
+ * delete refusal, and every rejection path. `/llm/v1` calls carry a
+ * fixture client's key (the fail-closed empty-registry gate mounts in
+ * every store-wired deployment). Every credential in these fixtures is
+ * synthetic.
  */
 import { afterAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";

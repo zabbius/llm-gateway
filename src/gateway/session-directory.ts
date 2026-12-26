@@ -1,19 +1,11 @@
 /**
- * The in-memory session directory: turns a content-derived conversation turn
- * (`ConversationAffinity`) into a stable, minted session id, so consecutive
- * turns of one dialog — grown within the continuation window, or matched via
- * a digest an earlier turn recorded — share one id. Process-local and purely
- * in-memory: the idle TTL, the entry bound, and the per-session digest cap
- * keep it finite, and everything it holds dies with the process.
- *
- * One `resolve` walks the whole lifecycle: idle sessions sweep first (now −
- * lastSeen > ttl — head-first while the clock is monotone, a full recency
- * pass at the sweep cadence otherwise), the turn resolves against the
- * digest index canonical-first then candidates, a hit touches the session's
- * recency and records the turn's canonical digest (the session's oldest
- * digest is unindexed past the cap), a miss mints `sid:<hex>`, and the
- * entry bound LRU-evicts the oldest sessions — each together with every
- * digest it recorded.
+ * The in-memory session directory (ADR-024, specs/domains/load-balancing.md):
+ * turns a content-derived conversation turn into a stable, minted session
+ * id, so consecutive turns of one dialog share one id. Process-local and
+ * bounded (idle TTL, entry bound, per-session digest cap); everything it
+ * holds dies with the process. One `resolve` walks the whole lifecycle:
+ * sweep → digest-index resolution → touch/record on a hit, mint on a miss,
+ * LRU eviction past the bound.
  */
 import { randomBytes } from "node:crypto";
 

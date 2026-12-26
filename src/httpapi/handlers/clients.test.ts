@@ -1,29 +1,11 @@
 /**
- * E2E tests of the client management CRUD surface (ADR-012; `src/httpapi/
- * handlers/clients.ts`) through `createApp` — the full request path with the
- * runtime configuration store wired:
- *
- *  - the mounting generalization: the client gate mounts whenever the store
- *    is wired — an empty registry answers every /llm/v1 request 401
- *    (fail-closed, the surface never opens), which is distinct from the
- *    pre-ADR-012 deployment shape where no clients block is configured at
- *    all and no gate mounts; the first client created over the API admits
- *    immediately (the 0 → 1 transition, no restart);
- *  - reads list masked entries only (`[Configured]`, never the real key);
- *  - create/update/delete run validate → persist → hot-apply: the entry
- *    lands on disk and in the store, and the LLM gate's digest registry is
- *    rebuilt — a new key admits immediately, a changed ACL cuts immediately
- *    (403 on the now-forbidden alias, upstream never contacted), a deleted
- *    key answers 401 invalid_api_key immediately;
- *  - the write-body wire grammar over HTTP: an absent `apiKey` keeps the
- *    stored credential; `null` or `""` is the clear signal, refused on the
- *    required credential (400 `cannot be cleared`); a whitespace-only value
- *    is refused (400); the mask literal is never an input;
- *  - rejection paths: 401 without a session (gate on), 400 validation
- *    (duplicate name, empty/mask-literal apiKey, empty or unknown-alias
- *    models, immutable name, the last-entry rule), 404 unknown name.
- *
- * Every credential in these fixtures is synthetic.
+ * E2E tests of the client management CRUD surface (ADR-012; specs/
+ * contracts/gateway-management.md) through `createApp` with the runtime
+ * store wired: the mounting generalization (empty-registry fail-closed vs
+ * the no-clients-block deployment), masked reads, the digest-registry
+ * hot-apply (admit/cut/revoke on the next request), the write-body wire
+ * grammar, and the rejection paths. Every credential in these fixtures is
+ * synthetic.
  */
 import { afterAll, describe, expect, test } from "bun:test";
 import type { ProxyResponse } from "../../../upstreams/upstream.ts";

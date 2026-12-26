@@ -1,39 +1,12 @@
 /**
  * The client management CRUD surface (ADR-012, decisions D1/D2/D7) — the
- * management boundary's write half for the `clients` collection:
- *
- *   GET    /api/clients        — every configured client, masked
- *   POST   /api/clients        — create (validate → persist → digest swap)
- *   GET    /api/clients/:name  — one configured client, masked
- *   PUT    /api/clients/:name  — update (same sequence; the name is
- *                                immutable, an absent `apiKey` keeps the
- *                                stored credential — D7)
- *   DELETE /api/clients/:name  — delete (no `409 resource_in_use` class:
- *                                nothing in the configuration references a
- *                                client; the reverse direction — a model
- *                                alias a client's ACL names — is guarded on
- *                                the models surface's own delete)
- *
- * The mutation sequence is the store's own validate → persist → apply
- * (src/config/store.ts — the config file stays the single source of truth,
- * D1) followed by the runtime half this module owns (D2): the client-key
- * digest registry inside the LLM gate (src/httpapi/client-auth.ts) is
- * rebuilt from the store's current entries, so the next `/llm/v1` request
- * already sees it — a new key admits immediately, a changed ACL cuts
- * immediately, a removed key answers the `401 invalid_api_key` envelope, all
- * without a restart. An empty registry stays fail-closed: the store keeps at
- * least one entry in a present clients block, and before the first client
- * exists the mounted empty gate answers every request 401 — the surface
- * never opens.
- *
- * Responses never carry credential material: entries are served through the
- * config store's redacted view (`ConfigStore.view` — the mask literal is the
- * config domain's constant) and problem lines are value-free by the store's
- * own contract; a presented or created apiKey never enters a log line, an
- * error message, or a response body.
- *
- * Auth: plain routes under `/api/*` — behind the ADR-007 session gate
- * whenever `auth.enabled`, with no exemption of their own.
+ * route table and mutation sequence are normative in specs/contracts/
+ * gateway-management.md. This module owns the runtime half: the LLM
+ * gate's client-key digest registry is rebuilt from the store's current
+ * entries after every mutation, so `/llm/v1` sees the change on its next
+ * request; the empty registry stays fail-closed. Reads serve the store's
+ * redacted view only; plain `/api/*` routes behind the ADR-007 session
+ * gate.
  */
 import type { Handler } from "hono";
 import type pino from "pino";

@@ -1,19 +1,10 @@
 /**
- * The MVP provider upstream: a pure HTTP proxy in front of any upstream that
- * speaks the OpenAI protocol at `baseUrl` (specs/domains/upstreams/openai-compatible.md).
- *
- * Header policy (out): exactly one credential — the configured `apiKey` — plus
- * a whitelisted set of relayed client headers; the client's own Authorization
- * never reaches an upstream.
- *
- * Failure mapping (never fabricates a success): a relayed 4xx/5xx passes through
- * as a ProxyResponse; connection/TLS/proxy failures synthesize the ADR-004/014
- * envelopes through synthesizedError.
- *
- * Outbound proxy (ADR-014): every outbound call rides the configured
- * http:/socks5: transport; a proxy failure is 502 upstream_proxy_error.
- *
- * The type's config grammar lives in config.ts (ADR-017 descriptor).
+ * The `openai-compatible` upstream: a pure HTTP proxy in front of any
+ * upstream speaking the OpenAI protocol at `baseUrl`
+ * (specs/domains/upstreams/openai-compatible.md): one credential, a
+ * whitelisted relayed header set, pass-through relay (never fabricates a
+ * success), ADR-004/014 failure envelopes, the ADR-014 proxy transport.
+ * The type's config grammar lives in config.ts (ADR-017).
  */
 import type pino from "pino";
 import type {

@@ -1,12 +1,6 @@
-/** The Hono app — HTTP concerns only (specs/architecture/layers.md). The
- *  middleware chain is the request lifecycle's first stages
- *  (specs/architecture/data-flow.md): auth (ADR-007, two gates), request
- *  logging, error mapping (the single exception->envelope place). Route
- *  mounting: the LLM surface GET /llm/v1/models, /llm/v1/models/:alias and
- *  the canonical table's completion pair (ADR-018), the management surface
- *  (/api — ADR-005/007/009/012/016, the CRUD blocks mounted only when the
- *  runtime store is wired), the ungated /docs namespace (ADR-011) and the
- *  /ui SPA namespace (ADR-005). Surfaces and gates in full:
+/** The Hono app — HTTP concerns only (specs/architecture/layers.md): the
+ *  request lifecycle's middleware stages (specs/architecture/data-flow.md)
+ *  and the route mounts. Surfaces and gates in full:
  *  specs/contracts/client-gateway.md, specs/contracts/gateway-management.md.
  */
 import { Hono } from "hono";

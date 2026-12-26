@@ -1,21 +1,10 @@
 /**
- * The Swagger UI shell — the body `GET /docs` serves (an HTML constant,
- * never a file: the surface is one page that reads one document, so a
- * build step would only add a second thing to sync).
- *
- * Dependency-free by design: this is the one piece of the docs surface
- * the gateway imports at runtime (`app.ts`), while the wire descriptions
- * stay in the build-time-only `openapi.ts` — keeping this module
- * import-free is what lets hono-openapi and zod remain devDependencies.
- *
- * The stylesheet and bundle are pinned (`swagger-ui-dist@5.35.0`, the
- * release the shell was written against — "latest" would let an
- * upstream UI release change this surface silently) and loaded from
- * unpkg in the *operator's browser*, each with a Subresource Integrity
- * hash so a tampered CDN answer cannot execute; the gateway itself never fetches
- * anything, and the page carries no data beyond the document URL.
- * The same no-gate rationale as `/ui/*` (ADR-005) applies: static
- * protocol metadata, no credentials, no configuration values.
+ * The Swagger UI shell — the body `GET /docs` serves (specs/domains/
+ * api-docs.md): an HTML constant, dependency-free — the one docs module
+ * the gateway imports at runtime. The assets are pinned
+ * (`swagger-ui-dist@5.35.0`) and load from unpkg in the operator's
+ * browser with Subresource Integrity hashes; the gateway itself never
+ * fetches anything, and the page carries no data beyond the document URL.
  */
 export const SWAGGER_UI_HTML = `<!doctype html>
 <html lang="en">

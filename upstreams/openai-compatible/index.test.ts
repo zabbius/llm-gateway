@@ -1,17 +1,9 @@
 /**
- * OpenAICompatibleUpstream against a mock upstream (Bun.serve).
- *
- * Covers the delegation acceptance criteria: header whitelist (client
- * Authorization and hop-by-hop never reach upstream), URL building,
- * SSE relayed chunk-by-chunk without buffering (cancel aborts upstream),
- * upstream 4xx JSON relayed as-is, 502/502-empty synthesis, 504 on timeout,
- * and connect() probe failures surfacing to the registry as a rejection with
- * a log-safe reason (the registry warns and retains the outcome).
- *
- * The outbound-proxy block (ADR-014) runs the same surface through the
- * test-only proxy doubles: an http:// proxy (absolute-form for http targets,
- * CONNECT for https), a socks5:// proxy through its in-process bridge, and
- * the failure mapping of each (upstream_proxy_error vs upstream_timeout).
+ * OpenAICompatibleUpstream against a mock upstream (Bun.serve), per
+ * specs/domains/upstreams/openai-compatible.md: header whitelist, URL
+ * building, unbuffered SSE relay, pass-through and synthesized failures,
+ * probe semantics — plus the ADR-014 outbound-proxy block through the
+ * test-only doubles (http:// and socks5:// and their failure mapping).
  */
 import { afterEach, describe, expect, test } from "bun:test";
 import net from "node:net";
@@ -821,9 +813,7 @@ describe("OpenAICompatibleUpstream", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// outbound proxy (ADR-014): every outbound call honors config.proxy
-// ---------------------------------------------------------------------------
+// --- outbound proxy (ADR-014): every outbound call honors config.proxy ---
 
 /** A loopback port nothing listens on — bound, read, released. */
 function closedPort(): number {

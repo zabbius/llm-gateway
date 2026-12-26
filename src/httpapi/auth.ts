@@ -1,30 +1,15 @@
 /**
  * The management-surface auth gate (specs/contracts/gateway-management.md,
- * ADR-007): a config-backed cookie session for `/api/*` — stage 1 of the
- * auth stage's implementation ([data-flow.md](../../specs) request lifecycle).
- *
- *   POST /api/login  — {user, password} → 200 + Set-Cookie, or 401 after a
- *                      fixed delay (never reveals which half failed)
- *   POST /api/logout — revokes the presented session, expires the cookie,
- *                      always 200 (idempotent)
- *   gate middleware  — every other /api/* request needs a valid session
- *                      cookie, else the 401 envelope (no WWW-Authenticate —
- *                      the SPA's login card is the only login affordance)
- *
- * Sessions are in-memory only (ADR-007): a 32-byte random token, an absolute
- * TTL, a bounded store, cleared on restart — a restart logs every operator
- * out by design (fail-closed). Credential verification: the user comparison
- * is timing-safe (SHA-256 digests through `timingSafeEqual`), the password
- * goes through `Bun.password.verify` against the configured PHC hash, and a
- * failed login burns a dummy verify + a fixed delay so response timing and
- * short-circuiting leak nothing about which half was wrong.
- *
- * Layering (specs/architecture/layers.md): this module is HTTP-layer code. It
- * receives the entry-point-injected auth slice as a plain value — the only
- * path by which the password hash reaches the HTTP layer — and the plain
+ * ADR-007): a config-backed cookie session for `/api/*` — the login and
+ * logout actions plus the gate middleware; with auth off nothing here
+ * exists. Sessions are in-memory only (ADR-007): a 32-byte random token,
+ * an absolute TTL, a bounded store, cleared on restart (fail-closed).
+ * Credential verification is timing-safe on both halves (SHA-256 digests
+ * through `timingSafeEqual`; the password through `Bun.password.verify`),
+ * and a failed login burns a dummy verify plus a fixed delay so the
+ * response timing leaks nothing about which half was wrong. The plain
  * password, the hash, and session tokens never appear in a log line, an
- * error message, or a response body (specs/architecture/security-model.md
- * invariant 12; the logging censor already covers cookie/authorization).
+ * error message, or a response body (specs/architecture/security-model.md).
  */
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { MiddlewareHandler, Handler } from "hono";

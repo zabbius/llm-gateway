@@ -1,25 +1,14 @@
 /**
  * The redacted management view of the gateway configuration
- * (specs/contracts/gateway-management.md): the only config shape that ever
- * crosses into the HTTP layer.
- *
- * The view is built field by field — never by spreading a config entry:
- * every `apiKey` (upstream or client) is always the fixed mask and a
- * configured `auth.passwordHash` becomes the same mask, an absent one
- * `null`; `baseUrl`, `proxy` and `tlsFingerprint` are copied verbatim —
- * none can carry a credential (the proxy grammar rejects userinfo, ADR-014;
- * the pin is base64(SHA-256(SPKI DER)) of the certificate the upstream
- * serves to every TLS client — publicly derivable, masking it carries no
- * information, ADR-016), an absent `proxy` / `tlsFingerprint` becomes
- * `null`. The real key and hash values are simply not copied, so no handler
- * downstream of this function can serialize them. `server` mirrors the
- * config's listener block verbatim — `listen`, the request-body cap and the
- * `cert`/`key` PEM paths are not secret.
- * The mask is the view's own literal `[Configured]`,
- * deliberately distinct from the logging layer's censor (`[Redacted]`,
- * src/logging/logger.ts): the view marks "a credential is configured here",
- * while the censor stands for any redacted value in a log line, including
- * client-supplied ones (specs/architecture/security-model.md).
+ * (specs/contracts/gateway-management.md, masking rule): the only config
+ * shape that ever crosses into the HTTP layer. Built field by field — never
+ * by spreading an entry — so a credential's real value is simply not copied
+ * and no handler downstream of this function can serialize it. The view's
+ * own mask literal `[Configured]` is deliberately distinct from the logging
+ * layer's censor (`[Redacted]`, src/logging/logger.ts): the view marks "a
+ * credential is configured here", the censor stands for any redacted value
+ * in a log line, including client-supplied ones
+ * (specs/architecture/security-model.md).
  */
 import type { LogLevel } from "../types.ts";
 import type {

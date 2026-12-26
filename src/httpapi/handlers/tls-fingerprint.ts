@@ -1,46 +1,12 @@
 /**
- * `POST /api/tls-fingerprint` — the management surface's operator-triggered
- * TLS fingerprint probe (ADR-016, specs/contracts/gateway-management.md):
- * a bare TLS handshake against an operator-supplied https URL that answers
- * `200` with the served certificate's SPKI pin — `{ url, pin, fetchedAt }` —
- * the exact string the upstream config entry's `tlsFingerprint` field
- * expects (ADR-004). The SPA's upstream editor "Get" button is the caller
- * this route exists for; the CLI twin is `tools/tls-fingerprint.ts`.
- *
- * The probe reuses the pinning module's `fetchLeafCertificate` — the same
- * primitive the tool and the pinned connection path are built on: no HTTP
- * request is sent, no credential is involved, certificate verification is
- * disabled because a pinned endpoint's chain need not be publicly trusted.
- * The URL comes from the request body (not a path id) because the caller
- * probes the form's current `baseUrl` — on create the upstream is not
- * saved yet, on update the typed URL may differ from the stored one.
- *
- * Wire rules:
- *   - `{"url": "https://…"}` is the only accepted body — a missing,
- *     non-string, unparseable, or non-https `url` is the 400 envelope
- *     (validation, not an upstream failure); unknown keys are refused.
- *   - The probe is direct-connection only (v1): a body carrying `proxy`
- *     is refused with the 400 envelope rather than silently ignored.
- *   - A failed handshake, a refused connection, or an expired budget
- *     (the probe's own 10 s, the same value as the live listing's
- *     `UPSTREAM_MODELS_TIMEOUT_MS`) is the 502 `api_error` /
- *     `upstream_error` envelope from the single mapper; the reason is the
- *     log-safe rejection fact (upstream-contract.md), no certificate
- *     bytes, no credentials.
- *   - The pin is served verbatim: an SPKI pin is publicly derivable by
- *     anyone who can connect — it is the fingerprint's purpose, not a
- *     secret; the `[Configured]` masking rule governs stored credentials,
- *     not this probe's answer.
- *
- * This is one of the enumerated exceptions to the management reads'
- * in-memory rule (ADR-016): the sanctioned request-time upstream contacts
- * on `/api/*` are the ADR-009 live listing (its `discover=1` variant per
- * ADR-009), the CRUD create/update blocking probes (ADR-012 D8), and this
- * probe — every other read and both auth actions stay strictly in-memory.
- *
- * Auth: a plain route under `/api/*` — behind the ADR-007 session gate
- * whenever `auth.enabled`, with no exemption of its own (the gate exempts
- * the two auth actions and nothing else).
+ * `POST /api/tls-fingerprint` — the operator-triggered TLS fingerprint
+ * probe (ADR-016, specs/contracts/gateway-management.md): a bare TLS
+ * handshake against the body's https URL, answering `{ url, pin,
+ * fetchedAt }` — the exact string an upstream entry's `tlsFingerprint`
+ * takes (ADR-004). The SPA editor's "Get" button is the caller; the CLI
+ * twin is `tools/tls-fingerprint.ts`. Reuses the pinning module's
+ * `fetchLeafCertificate` (no HTTP request, no credential). One of the
+ * three sanctioned request-time upstream contacts on `/api/*` (ADR-016).
  */
 import type pino from "pino";
 import type { Handler } from "hono";

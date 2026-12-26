@@ -1,14 +1,9 @@
 /**
  * The `redactedConfigView` contract (specs/contracts/gateway-management.md,
  * specs/architecture/security-model.md): the view carries the fixed mask in
- * place of every credential — `apiKey` (upstream and client) and
- * `auth.passwordHash`, never their configured values — and passes `server`
- * (the `tls` block becoming `null` when absent) / `logLevel` / `affinity`
- * (the resolved idle-session and continuation-window values) / `baseUrl` /
- * `proxy` / `tlsFingerprint` through verbatim (absent ones becoming `null`;
- * the pin is publicly derivable from the upstream's own certificate, so the
- * view serves it honestly — ADR-016), and neither mutates nor shares objects
- * with the config.
+ * place of every credential and passes the non-secret fields through
+ * verbatim (`null` when absent — the pin publicly derivable, ADR-016),
+ * never mutating or sharing objects with the config.
  */
 import { describe, expect, test } from "bun:test";
 import { CONFIGURED_MASK, redactedConfigView as redactedViewWithModules } from "./redact.ts";

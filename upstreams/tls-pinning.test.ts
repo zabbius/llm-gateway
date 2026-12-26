@@ -1,17 +1,10 @@
 /**
- * TLS SPKI pinning (ADR-004): the pin primitive and the bare-handshake
- * probe, plus OpenAICompatibleUpstream behavior against a REAL local TLS
- * upstream serving self-signed fixtures — the exact deployment scenario
- * pinning exists for (mocking fetch would bypass the TLS layer entirely).
- *
- * The fixtures in `fixtures/` are throwaway public test material: two
- * certificates on ONE key pair (a renewal) and one on a different key.
- * Their pins are asserted against openssl-computed constants below.
- *
- * The outbound-proxy block (ADR-014) runs the same pinned upstream through
- * the test-only http proxy double: the TLS socket comes from a CONNECT
- * tunnel, the pin check still precedes every request byte, and a refused or
- * failed CONNECT is a proxy failure — never a pin decision.
+ * TLS SPKI pinning (ADR-004) against a REAL local TLS upstream serving
+ * self-signed fixtures (mocking fetch would bypass the TLS layer): the pin
+ * primitive, the bare-handshake probe, the renewal scenario, and the
+ * ADR-014 proxy interplay (pin check over a CONNECT tunnel, before any
+ * request byte; a refused CONNECT is a proxy failure, never a pin
+ * decision).
  */
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import crypto from "node:crypto";
@@ -38,9 +31,7 @@ function toEdge(r: ProxyResponse): Response {
   return new Response(r.body ?? null, { status: r.status, headers: r.headers });
 }
 
-// ---------------------------------------------------------------------------
-// fixtures — generated once with openssl; the pins are openssl ground truth
-// ---------------------------------------------------------------------------
+// --- fixtures — generated once with openssl; the pins are openssl ground truth ---
 
 const FIXTURES = join(import.meta.dir, "fixtures");
 const PIN_CERT = "K4vmDE8v8SKXajayPc4yMc49GIvJEHyUF8mRo7bu/EM="; // openssl: x509 → pubkey → DER → sha256 → base64
@@ -90,9 +81,7 @@ function startHangingTcpEndpoint(): { port: number; stop: () => void } {
   return { port, stop: () => server.close() };
 }
 
-// ---------------------------------------------------------------------------
-// shared test helpers (mirroring openai-compatible/index.test.ts conventions)
-// ---------------------------------------------------------------------------
+// --- shared test helpers (mirroring openai-compatible/index.test.ts conventions) ---
 
 function fakeLogger(bindings: Record<string, unknown> = {}): {
   logger: pino.Logger;
@@ -194,9 +183,7 @@ afterEach(() => {
   proxies.length = 0;
 });
 
-// ---------------------------------------------------------------------------
-// the pin primitive
-// ---------------------------------------------------------------------------
+// --- the pin primitive ---
 
 describe("computeSpkiPin", () => {
   test("matches the openssl-computed pin of the fixture certificate", () => {
@@ -252,9 +239,7 @@ describe("isTlsFailure", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// the bare-handshake probe
-// ---------------------------------------------------------------------------
+// --- the bare-handshake probe ---
 
 describe("probePinnedLeaf", () => {
   test("returns the leaf PEM and pin when the pin matches", async () => {
@@ -309,9 +294,7 @@ describe("probePinnedLeaf", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// the upstream on the pinned path (real TLS provider endpoints)
-// ---------------------------------------------------------------------------
+// --- the upstream on the pinned path (real TLS provider endpoints) ---
 
 describe("OpenAICompatibleUpstream TLS pinning", () => {
   test("forward() relays through the pinned connection — exactly one upstream request", async () => {
@@ -499,9 +482,7 @@ function startTlsProviderOnPort(
   return { baseUrl: `https://localhost:${server.port}/v1`, stop: () => server.stop(true) };
 }
 
-// ---------------------------------------------------------------------------
-// the upstream through an outbound proxy (ADR-014) — pinned and unpinned
-// ---------------------------------------------------------------------------
+// --- the upstream through an outbound proxy (ADR-014) — pinned and unpinned ---
 
 describe("OpenAICompatibleUpstream through an outbound proxy", () => {
   test("pinned + proxy + the right pin: the TLS socket comes from CONNECT and the answer is relayed", async () => {

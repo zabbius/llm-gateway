@@ -1,29 +1,15 @@
 /**
  * The client-surface auth gate (specs/contracts/client-gateway.md, ADR-007):
- * stage 2 of the auth stage's implementation — the LLM surface `/llm/v1/*`
- * requires a config-backed Bearer API key whenever the `clients` block is
- * configured. The `/api/*` session gate (ADR-007, `src/httpapi/auth.ts`) is
- * a separate credential class on a separate surface and is untouched here.
- *
- *   gate middleware  — every /llm/v1/* request needs `Authorization: Bearer
- *                      <apiKey>` matching one configured client entry, else
- *                      the 401 envelope (no WWW-Authenticate — OpenAI-protocol
- *                      clients configure the header statically)
- *
- * Key verification is the `loginMatches` pattern (ADR-007): SHA-256 digests
- * on both sides through `timingSafeEqual` — no length or prefix-of-match
- * signal leaks, no throw on differing input lengths, and a request without a
- * Bearer credential burns the same one-digest work as a wrong key. The
- * configured keys are held only as digests inside the registry; the presented
- * value is never echoed into a log line, an error message, or a response body
- * (specs/architecture/security-model.md — client keys are a second credential
- * class with the same two-place storage rule as provider keys: the config
- * file and this in-memory slice).
- *
- * Layering (specs/architecture/layers.md): this module is HTTP-layer code.
- * It receives the entry-point-injected client slice as a plain value — the
- * only path by which a client apiKey reaches the HTTP layer — and the
- * logging censor already covers `authorization`/`apiKey` shapes.
+ * the LLM surface `/llm/v1/*` requires a config-backed Bearer API key
+ * whenever the `clients` block is configured — a separate credential class
+ * from the `/api/*` session gate (ADR-007, `src/httpapi/auth.ts`), which is
+ * untouched here. Key verification is the `loginMatches` pattern (ADR-007):
+ * SHA-256 digests on both sides through `timingSafeEqual`, and a request
+ * without a Bearer credential burns the same one-digest work as a wrong
+ * key. The configured keys are held only as digests inside the registry;
+ * the presented value never appears in a log line, an error message, or a
+ * response body (specs/architecture/security-model.md — client keys are a
+ * second credential class under the same two-place storage rule).
  */
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { MiddlewareHandler } from "hono";
@@ -116,19 +102,13 @@ export interface ClientAuthGate {
 
 /**
  * Build the client auth gate: the `/llm/v1/*` Bearer middleware over a
- * MUTABLE digest registry. `createApp` constructs it once at startup — when
- * the config carries a non-empty `clients` block, and also whenever the
- * runtime configuration store is wired (ADR-012): the management CRUD can
- * create the first client at runtime, so the gate must already be mounted in
- * the empty-registry state. An empty registry answers every request with the
- * 401 envelope — fail-closed: the LLM surface never opens because the
- * registry is (or became) empty; that is distinct from the pre-ADR-012
- * deployment shape where no clients block is configured at all and no gate
- * mounts. After every clients-collection mutation the handlers call
- * `replaceClients` with the store's current entries: the digests are
- * re-derived in place and the very next request sees the new registry — a
- * new key admits immediately, a changed ACL cuts immediately, a removed key
- * answers `invalid_api_key` (ADR-012 D2, no restart).
+ * MUTABLE digest registry. `createApp` mounts it whenever the config
+ * carries a non-empty `clients` block and also whenever the runtime store
+ * is wired (ADR-012) — the empty registry stays fail-closed (specs/
+ * contracts/gateway-management.md), distinct from the no-clients-block
+ * deployment where no gate mounts at all. After every clients mutation the
+ * handlers call `replaceClients`: the digests are re-derived in place and
+ * the very next request sees the new registry — no restart (ADR-012 D2).
  */
 export function createClientAuthGate(clients: readonly ClientAuthSlice[], logger: pino.Logger): ClientAuthGate {
   const log = logger.child({ component: "client-auth" });
