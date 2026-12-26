@@ -11,7 +11,7 @@
  * the table is built once at startup from the validated config, upstream
  * instances are captured at build time, and a request only advances the
  * balancer's per-alias rotation pointer, health state, and session-affinity
- * bindings (ADR-025). An unregistered
+ * bindings (ADR-024). An unregistered
  * alias resolves to no routes — the HTTP layer answers `404
  * model_not_found`; ACL enforcement (who may address which alias) is
  * `clientMayUse`, consumed by the dispatch handlers.
@@ -86,19 +86,19 @@ export interface RoutingTable {
    */
   routes(alias: string): readonly ModelRouteConfig[] | null;
   /**
-   * The alias's routing-retry policy (ADR-021): the entry's `retry` block —
+   * The alias's routing-retry policy (ADR-020): the entry's `retry` block —
    * `retries` repeat passes after the first, each preceded by `intervalMs` —
    * when the alias is configured and the block is set; null for an
    * unconfigured alias and for a configured entry without the block. A pure
    * config lookup like `routes` — no balancer state, no upstream contact.
    * Through the rebuildable holder it reads the current build at call time,
-   * so a runtime models mutation (ADR-013) changes the answer for the next
+   * so a runtime models mutation (ADR-012) changes the answer for the next
    * request without a restart.
    */
   retryPolicy(alias: string): ModelRetryConfig | null;
   /**
    * Balance- and health-aware route selection (specs/domains/load-balancing.md):
-   * with `affinityKey` (the session id, ADR-025) the bound route wins when
+   * with `affinityKey` (the session id, ADR-024) the bound route wins when
    * eligible — the key is exact, continuation matching lives in the session
    * directory — otherwise the next route the alias may be served by, skipping
    * `tried` route ids (this request already failed there) and health-excluded
@@ -172,7 +172,7 @@ export function createRoutingTable(
  * A request already in flight keeps the selection it made and completes
  * against the build that served it — only requests starting after the swap
  * resolve against the new table. Health state starts fresh per rebuild:
- * the ADR-013 hot-apply swapped the upstream instances underneath, so the
+ * the ADR-012 hot-apply swapped the upstream instances underneath, so the
  * old health bookkeeping describes routes of a prior configuration.
  */
 export interface RebuildableRoutingTable {
@@ -195,7 +195,7 @@ export interface RebuildableRoutingTable {
 
 /**
  * Create the rebuildable alias table over the validated `models` block and
- * the upstream registry. Runtime models CRUD (ADR-013) calls `rebuild()`
+ * the upstream registry. Runtime models CRUD (ADR-012) calls `rebuild()`
  * after each applied mutation; with the CRUD never mounted (no config
  * store wired) the delegating object simply serves its single startup build.
  */

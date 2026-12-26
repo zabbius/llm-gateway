@@ -1,6 +1,6 @@
 /**
- * The `GET /api/upstreams/:id/models` contracts (ADR-010 as amended by
- * ADR-010, specs/contracts/gateway-management.md): the operator-triggered
+ * The `GET /api/upstreams/:id/models` contracts (ADR-009 as amended by
+ * ADR-009, specs/contracts/gateway-management.md): the operator-triggered
  * live `listModels()` through the named upstream — one of the boundary's
  * operator-triggered request-time upstream contacts (the CRUD blocking
  * probes are the others). Success carries the provider-native,
@@ -23,7 +23,7 @@ import { MetadataStore } from "../../gateway/metastore.ts";
 import { redactedConfigView as redactedViewWithModules } from "../../config/redact.ts";
 import { openaiCompatibleModule } from "../../../upstreams/openai-compatible/index.ts";
 
-/** The descriptor bundle threaded through every view the tests build (ADR-018). */
+/** The descriptor bundle threaded through every view the tests build (ADR-017). */
 const MODULES = [openaiCompatibleModule];
 
 function redactedConfigView(config: Parameters<typeof redactedViewWithModules>[0]): ReturnType<typeof redactedViewWithModules> {
@@ -257,7 +257,7 @@ describe("handleUpstreamModels (GET /api/upstreams/:id/models)", () => {
   });
 });
 
-describe("handleUpstreamModels with discover=1 (ADR-010 — the folded discover mount)", () => {
+describe("handleUpstreamModels with discover=1 (ADR-009 — the folded discover mount)", () => {
   function appWithStore(registry: UpstreamRegistry, metadata: MetadataStore, timeoutMs?: number): Hono<GatewayEnv> {
     const app = new Hono<GatewayEnv>();
     app.get("/api/upstreams/:id/models", handleUpstreamModels(registry, metadata, fakeLogger(), timeoutMs));

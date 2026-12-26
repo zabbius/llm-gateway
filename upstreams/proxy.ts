@@ -59,7 +59,7 @@ export class UpstreamProxyError extends Error {
 /**
  * `http://host:port` | `socks5://host:port` → `{ protocol, host, port }` —
  * the config grammar of `src/config/schema.ts` (`isValidProxyUrl`,
- * ADR-015) re-parsed defensively; `proxy.test.ts` cross-checks the two on a
+ * ADR-014) re-parsed defensively; `proxy.test.ts` cross-checks the two on a
  * corpus so they cannot drift. Anything else is an `UpstreamProxyError`:
  * another scheme, credentials (the proxy URL is a secret-free channel —
  * `Proxy-Authorization` is not supported), a path, query or fragment, an

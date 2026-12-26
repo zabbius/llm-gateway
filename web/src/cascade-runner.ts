@@ -1,6 +1,6 @@
 /**
  * The executor for a cascade plan (`web/src/cascade.ts`; see
- * specs/decisions/024-spa-cascade-delete.md): walks the steps in order as
+ * specs/decisions/023-spa-cascade-delete.md): walks the steps in order as
  * ordinary management calls — a blocked plan sends nothing, a throwing step
  * stops the walk and leaves the applied prefix in the result.
  */
@@ -40,7 +40,7 @@ export async function runCascade(
   plan: CascadePlan,
   executor: CascadeExecutor = API_EXECUTOR,
 ): Promise<CascadeRunResult> {
-  // A blocked plan sends nothing (ADR-024 D3), but the outcome still says why:
+  // A blocked plan sends nothing (ADR-023 D3), but the outcome still says why:
   // the confirm button's disabled state is UI-only and must not be the only
   // thing standing between a blocked plan and a silent no-op run (D5).
   if (plan.blocked.length > 0) {
@@ -62,7 +62,7 @@ export async function runCascade(
 }
 
 /** The alert text for a failed run: how much already applied, then the
- * failure's envelope message (specs/decisions/024-spa-cascade-delete.md D5). */
+ * failure's envelope message (specs/decisions/023-spa-cascade-delete.md D5). */
 export function cascadeFailureMessage(plan: CascadePlan, result: CascadeRunResult): string | null {
   if (result.failure === undefined) return null;
   const total = plan.steps.length;
@@ -74,7 +74,7 @@ export function cascadeFailureMessage(plan: CascadePlan, result: CascadeRunResul
 /** The failure text for a run stopped before anything applied because the
  * plan was blocked — every blocker, "; "-joined, so a confirm that slips
  * past the disabled button reports the whole refusal instead of silently
- * doing nothing (specs/decisions/024-spa-cascade-delete.md D4/D5). */
+ * doing nothing (specs/decisions/023-spa-cascade-delete.md D4/D5). */
 function blockedFailureMessage(plan: CascadePlan): string {
   return `Delete is blocked, nothing was applied: ${plan.blocked.join("; ")}`;
 }
@@ -107,11 +107,11 @@ export async function runCascadeThenRefresh(
 
 /** The alert text when the configuration changed between the previewed
  * snapshot and the confirm — the shown plan is stale, so nothing may run
- * (ADR-024 D2). */
+ * (ADR-023 D2). */
 const STALE_PREVIEW_MESSAGE =
   "The configuration changed while the dialog was open — the preview is stale, nothing was applied. Reopen the delete dialog to review the current plan.";
 
-/** Confirm's pre-flight (ADR-024 D2): re-read the three-collection snapshot
+/** Confirm's pre-flight (ADR-023 D2): re-read the three-collection snapshot
  * and compare it with the one the preview was built over — any divergence
  * means the confirmed list no longer matches the configuration, so nothing
  * runs and the stale-preview line is the alert. An unchanged snapshot runs

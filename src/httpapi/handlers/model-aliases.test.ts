@@ -1,5 +1,5 @@
 /**
- * E2E tests of the model-alias management CRUD surface (ADR-013 over the
+ * E2E tests of the model-alias management CRUD surface (ADR-012 over the
  * ADR-008 `models` collection; `src/httpapi/handlers/model-aliases.ts`)
  * through `createApp` — the full request path with the runtime configuration
  * store wired:
@@ -16,7 +16,7 @@
  *    (configured, outside the client ACL), a deleted one turns it back
  *    into `404` (specs/contracts/client-gateway.md: unknown alias and
  *    forbidden alias are different answers). The client Bearer gate is
- *    mounted in every store-wired deployment (ADR-013: the clients CRUD
+ *    mounted in every store-wired deployment (ADR-012: the clients CRUD
  *    can create the first client at runtime — fail-closed empty registry),
  *    so the `/llm/v1` calls here carry a fixture client's key;
  *  - the rebuild hook itself (createRebuildableRoutingTable) is covered at
@@ -48,7 +48,7 @@ import { ConfigStore } from "../../config/store.ts";
 import { validateGatewayConfig } from "../../config/schema.ts";
 import { openaiCompatibleModule } from "../../../upstreams/openai-compatible/index.ts";
 
-/** The descriptor bundle the store and the view thread through (ADR-018). */
+/** The descriptor bundle the store and the view thread through (ADR-017). */
 const MODULES = [openaiCompatibleModule];
 import { MetadataStore } from "../../gateway/metastore.ts";
 import type { ModelConfig } from "../../config/schema.ts";
@@ -158,7 +158,7 @@ function fixtureUpstreams(): Record<string, unknown>[] {
 }
 
 /** The fixture config. With clients, `acme` may address `smart` — the client
- * Bearer gate is mounted in every store-wired deployment (ADR-013), so the
+ * Bearer gate is mounted in every store-wired deployment (ADR-012), so the
  * gated /llm/v1 assertions carry acme's key and ride its ACL. */
 function fixtureConfig(withClients: boolean): Record<string, unknown> {
   const config: Record<string, unknown> = {

@@ -20,6 +20,7 @@ Specifications provide AI coding agents with deterministic context about system 
 specs/
 ├── META.md                         this file
 ├── INDEX.md                        navigation: task -> spec file(s)
+├── CODING_STANDARDS.md             coding standards: the comment policy (the A–D classifier, manifest-first de-duplication passes), adopted by ADR-021
 │
 ├── architecture/                   system-level concerns (layers, flows, security)
 │   ├── layers.md                   layer hierarchy, import rules, responsibilities
@@ -45,24 +46,31 @@ specs/
 │   └── gateway-upstream.md         gateway upstreams <-> upstream provider APIs
 │
 └── decisions/                      Architecture Decision Records
-    ├── _template.md                        ADR template
-    ├── upstream-per-provider-type.md   upstream per provider connection, common interface
-    ├── hono-http-framework.md          Hono on Bun, edge-only handlers
-    ├── pino-stderr-logging.md          pino, JSON lines to stderr, no file logger
-    ├── per-upstream-tls-pinning.md     per-upstream TLS SPKI pinning via `tlsFingerprint`
-    ├── gateway-surface-namespace.md    surface namespace: LLM /llm/v1, management /api, SPA /ui
-    ├── tls-listener-server-block.md    listener under a `server` block, explicit TLS
-    ├── gateway-auth.md       gateway auth: one stage, two credential classes — cookie sessions for the management surface, client Bearer keys for the LLM surface
-    ├── alias-table-routing.md          model id = configured alias, per-client ACL, balance
-    ├── session-affinity.md             session affinity on the completion surface
-    ├── management-live-model-listing.md operator-triggered live model listing, discover=1 folds the metadata swap in
-    ├── alias-model-metadata.md         alias model metadata: c0wrk detector port, discovery, advisory-only
-    ├── openapi-docs-surface.md         the /docs surface: build-time OpenAPI artifact + Swagger UI shell
-    ├── runtime-management-crud.md      runtime management CRUD on /api: write-back, hot apply, the status-probe shrink
-    ├── adopt-react-bootstrap.md         react-bootstrap as the SPA component layer, the shared ConfirmModal
-    ├── per-upstream-outbound-proxy.md   per-upstream outbound proxy: the optional `proxy` field (http:/socks5: URL, explicit port, no userinfo)
-    ├── uniform-optional-value-write-policy.md  uniform keep / clear / reject grammar for `apiKey` / `tlsFingerprint` / `proxy` on the file and the wire
-    └── management-tls-fingerprint-probe.md     the TLS fingerprint probe `POST /api/tls-fingerprint`: bare handshake, https-only, direct; the pin served verbatim, empty-means-clear
+    ├── _template.md                                ADR template
+    ├── 001-upstream-per-provider-type.md           upstream per provider connection, common interface
+    ├── 002-hono-http-framework.md                  Hono on Bun, edge-only handlers
+    ├── 003-pino-stderr-logging.md                  pino, JSON lines to stderr, no file logger
+    ├── 004-per-upstream-tls-pinning.md             per-upstream TLS SPKI pinning via `tlsFingerprint`
+    ├── 005-gateway-surface-namespace.md            surface namespace: LLM /llm/v1, management /api, SPA /ui
+    ├── 006-tls-listener-server-block.md            listener under a `server` block, explicit TLS
+    ├── 007-gateway-auth.md                         gateway auth: one stage, two credential classes — cookie sessions for the management surface, client Bearer keys for the LLM surface
+    ├── 008-alias-table-routing.md                  model id = configured alias, per-client ACL, balance
+    ├── 009-management-live-model-listing.md        operator-triggered live model listing, discover=1 folds the metadata swap in
+    ├── 010-alias-model-metadata.md                 alias model metadata: c0wrk detector port, discovery at start + on demand, min-rule limits, capability-AND
+    ├── 011-openapi-docs-surface.md                 the /docs surface: build-time OpenAPI artifact + Swagger UI shell
+    ├── 012-runtime-management-crud.md              runtime management CRUD on /api: write-back, hot apply, the status-probe shrink
+    ├── 013-adopt-react-bootstrap.md                react-bootstrap as the SPA component layer, the shared ConfirmModal
+    ├── 014-per-upstream-outbound-proxy.md          per-upstream outbound proxy: the optional `proxy` field (http:/socks5: URL, explicit port, no userinfo)
+    ├── 015-uniform-optional-value-write-policy.md  uniform keep / clear / reject grammar for `apiKey` / `tlsFingerprint` / `proxy` on the file and the wire
+    ├── 016-management-tls-fingerprint-probe.md     the TLS fingerprint probe `POST /api/tls-fingerprint`: bare handshake, https-only, direct; the pin served verbatim, empty-means-clear
+    ├── 017-per-type-upstream-configs.md            per-type upstream configs: `GatewayUpstreamModule` bundles ({ type, descriptor, factory }), the config engine + descriptor field classes, root `upstreams/` domain with src shims, submodule mount → shim → register
+    ├── 018-full-openai-method-surface.md           the canonical method surface: the completion pair through the shared pipeline — the method table (`upstreams/methods.ts`), SSE semantics (no injected stream:false, no parsed SSE), catalog-only `GET /models/{alias}`
+    ├── 019-priority-balance-error-cooldown.md      the priority balance strategy (tier order, config-order ties) and the per-route `errorCooldownSeconds` — first-failure mark including quota refusals, half-open recovery
+    ├── 020-model-retry-policy.md                   per-model routing-retry policy: the optional `models[].retry` block (`retries` 1–10 repeat routing passes after the first, `intervalMs` 0–60000 fixed pause), absent block = feature off
+    ├── 021-comment-policy.md                       the coding standards document and its comment policy: the A–D classifier, the manifest-first pass mechanics
+    ├── 022-upstream-response-contract.md           the upstream response boundary: `forward()` returns the domain's own `ProxyResponse` (status/headers/body stream), the dispatch's HTTP edge is the only platform-`Response` construction
+    ├── 023-spa-cascade-delete.md                   the SPA-side cascade delete: the management API stays cascade-free (409 resource_in_use), the SPA previews a client-built plan and runs an ordered chain of ordinary CRUD steps
+    └── 024-persistent-derived-session-ids.md       persistent derived session ids: the in-memory session directory (minted `sid:` ids, digest index, `affinity` idle TTL + continuation window), the exact-key balancer bindings, rebuild-surviving identities
 ```
 
 This tree is the canonical layout of the spec system: every spec file under `specs/` lands at the path shown here.

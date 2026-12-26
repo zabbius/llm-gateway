@@ -1,6 +1,6 @@
 /**
  * `POST /api/tls-fingerprint` — the management surface's TLS fingerprint
- * probe handler (ADR-017) against a REAL local TLS endpoint serving the
+ * probe handler (ADR-016) against a REAL local TLS endpoint serving the
  * throwaway fixture certificates (the tls-pinning.test.ts pattern — mocking
  * would bypass the handshake the probe exists to perform).
  *

@@ -1,5 +1,5 @@
 /**
- * Tests for the shipped `openai-compatible` descriptor (ADR-018): the type
+ * Tests for the shipped `openai-compatible` descriptor (ADR-017): the type
  * folder owns its config grammar, so its problem formulations, field
  * classes, masking decisions, validators and normalizers are proven here —
  * through the real engine (`validateGatewayConfig` / `validateUpstreamWrite`
@@ -214,7 +214,7 @@ describe("the shipped grammar through the engine — FILE problem lines", () => 
   });
 });
 
-describe("the shipped grammar through the engine — WIRE behavior (ADR-016)", () => {
+describe("the shipped grammar through the engine — WIRE behavior (ADR-015)", () => {
   test("apiKey: keep on absent; refuse the mask, the clear signal and whitespace-only", () => {
     const existing = storedEntry();
     const update = { type: "openai-compatible", baseUrl: "https://api.openai.com/v1" };

@@ -15,7 +15,7 @@
  * else (no credential material from a fully credentialed fixture). The
  * freshness test keeps the on-disk dist/openapi.json honest against a
  * fresh generation. The upstream union schemas are held structurally to
- * the type descriptors (ADR-018), and the model-alias entry schemas to
+ * the type descriptors (ADR-017), and the model-alias entry schemas to
  * the runtime redacted view and the `BALANCE_STRATEGIES` grammar —
  * deliberate test edges importing the sources the description module
  * itself must never import.
@@ -34,7 +34,7 @@ import { redactedConfigView as redactedViewWithModules } from "../config/redact.
 import { openaiCompatibleModule } from "../../upstreams/openai-compatible/index.ts";
 import { openaiCompatibleDescriptor } from "../../upstreams/openai-compatible/config.ts";
 
-/** The descriptor bundle threaded through the tests' view and store (ADR-018). */
+/** The descriptor bundle threaded through the tests' view and store (ADR-017). */
 const MODULES = [openaiCompatibleModule];
 
 function redactedConfigView(config: Parameters<typeof redactedViewWithModules>[0]): ReturnType<typeof redactedViewWithModules> {
@@ -163,7 +163,7 @@ async function credentialedGateway() {
     clients: FIXTURE_CLIENTS,
     models: FIXTURE_MODELS,
     openApiDocPath: FIXTURE_DOC_PATH,
-    // The runtime store backs the ADR-013 CRUD mounts — the full documented
+    // The runtime store backs the ADR-012 CRUD mounts — the full documented
     // interface must mount for the sync guard below. No test in this file
     // mutates, so the (never-written) config path is a fixture-local name.
     configStore: new ConfigStore(
@@ -247,7 +247,7 @@ describe("the documenting surface: GET /docs and GET /docs/openapi.json", () => 
     const table = OPENAPI_ROUTES.map((row) => `${row.method} ${openApiPath(row.path)}`).sort();
     // View 3 — the server: what createApp actually mounts (the session gate
     // is on in this fixture, and the runtime store is wired, so the full
-    // thirty-four-operation interface mounts;
+    // twenty-four-operation interface mounts;
     // app.test.ts covers the gate-off deployment variant).
     const mounted = mountedOperations(app);
     // Not more and not less in any view: a mount without a table row, a row
@@ -331,9 +331,9 @@ describe("the documenting surface: GET /docs and GET /docs/openapi.json", () => 
     // The mask is part of the wire contract itself (gateway-management.md
     // masking rule; CONFIGURED_MASK in src/config/redact.ts), so the document
     // legitimately describes it — but only in its contract-designated forms:
-    // the ADR-013 management CRUD surfaces' own restatements of the rule —
+    // the ADR-012 management CRUD surfaces' own restatements of the rule —
     // the masked-entry schemas' apiKey literal the reads serve (the upstream
-    // and clients surfaces; since ADR-017 the pin is NOT one of them — it
+    // and clients surfaces; since ADR-016 the pin is NOT one of them — it
     // rides the view verbatim) and the create/update prose that says the
     // mask is rejected as input. Any other occurrence — a leaked rendered
     // config view, an example payload — fails here. The counts are a
@@ -442,7 +442,7 @@ function collectKeysNamed(node: unknown, names: string[], pointer: string[], fou
 }
 
 /* ------------------------------------------------------------------ */
-/* the upstream unions held to the type descriptors (ADR-018)          */
+/* the upstream unions held to the type descriptors (ADR-017)          */
 /* ------------------------------------------------------------------ */
 
 /** A union variant sliced down to what the structural hold reads. */
@@ -466,7 +466,7 @@ const MANAGED_FIELD_SHAPES: Record<string, FieldShape> = {
   "optional-pin-like": { base: "string", optional: false, nullable: true },
 };
 
-/** The write view's field class → its restated shape (ADR-016): `verbatim` required on every write, absent keeps on the others, `null`/`""` clears a pin-like. */
+/** The write view's field class → its restated shape (ADR-015): `verbatim` required on every write, absent keeps on the others, `null`/`""` clears a pin-like. */
 const WRITE_FIELD_SHAPES: Record<string, FieldShape> = {
   verbatim: { base: "string", optional: false, nullable: false },
   "required-credential": { base: "string", optional: true, nullable: false },
@@ -515,7 +515,7 @@ function fieldShape(key: string, field: z.ZodType | undefined): FieldShape {
   throw new Error(`the restated field "${key}" is neither a string nor a literal — ${cursor.constructor.name}`);
 }
 
-describe("the upstream unions stay held to the type descriptors (ADR-018)", () => {
+describe("the upstream unions stay held to the type descriptors (ADR-017)", () => {
   const readVariants = variantsOf(ManagedUpstreamSchema);
   const writeVariants = variantsOf(UpstreamWriteRequestSchema);
 
@@ -604,7 +604,7 @@ describe("the model-alias entry schemas stay held to their sources", () => {
     expect(RedactedModelSchema.safeParse(view.models![0]).success).toBe(true);
   });
 
-  test("the route schema stays exhaustive — a legacy route without the ADR-021 keys no longer parses", () => {
+  test("the route schema stays exhaustive — a legacy route without the ADR-020 keys no longer parses", () => {
     expect(RedactedModelRouteSchema.safeParse({ upstream: "alpha", model: "m-1", weight: null }).success).toBe(false);
   });
 

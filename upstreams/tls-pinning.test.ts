@@ -8,7 +8,7 @@
  * certificates on ONE key pair (a renewal) and one on a different key.
  * Their pins are asserted against openssl-computed constants below.
  *
- * The outbound-proxy block (ADR-015) runs the same pinned upstream through
+ * The outbound-proxy block (ADR-014) runs the same pinned upstream through
  * the test-only http proxy double: the TLS socket comes from a CONNECT
  * tunnel, the pin check still precedes every request byte, and a refused or
  * failed CONNECT is a proxy failure — never a pin decision.
@@ -500,7 +500,7 @@ function startTlsProviderOnPort(
 }
 
 // ---------------------------------------------------------------------------
-// the upstream through an outbound proxy (ADR-015) — pinned and unpinned
+// the upstream through an outbound proxy (ADR-014) — pinned and unpinned
 // ---------------------------------------------------------------------------
 
 describe("OpenAICompatibleUpstream through an outbound proxy", () => {

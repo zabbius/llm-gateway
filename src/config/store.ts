@@ -1,89 +1,17 @@
 /**
- * The runtime configuration store (ADR-013, decision D1): the holder of the
- * current normalized config whose `upstreams`, `models` and `clients`
- * collections the management boundary mutates at runtime.
- *
- * A mutation validates the incoming entry against the current collections
- * with the same grammar the startup validator uses (`src/config/schema.ts`
- * — patterns, `BALANCE_STRATEGIES`, `isValidModelAlias`, and — for the
- * descriptor-driven upstream entries (ADR-018) — the engine's
- * `validateUpstreamWrite` over the injected module bundle), then
- * writes the resulting
- * whole configuration back to the config file before it applies the change
- * in memory: the raw file is read, its three mutable sections are replaced,
- * the result goes to a sibling temp file and an atomic rename moves it onto
- * the config file. A validation problem or a failed write leaves both disk
- * and memory untouched — the file on disk and the state in memory never
- * diverge, and the config file stays the single source of truth a restart
- * reconstructs everything from. Hand edits made between runtime mutations
- * are preserved for the sections the store does not manage (`server`,
- * `logLevel`, `auth`) and are overwritten for the three mutable sections —
- * after the first runtime mutation the store, not the editor, owns them
- * until the next restart.
- *
- * Write-specific rules (ADR-013 D6/D7) — one grammar, one table:
- *
- *   THE RULE. Every write body reads under the wire grammar of the management
- *   contract (`specs/contracts/gateway-management.md`, "Optional values in a
- *   write body — keep / clear / reject"): an ABSENT key means "keep" on an
- *   update; `null` and the exact empty string `""` are ONE clear signal; a
- *   whitespace-only string (`trim() === ""` but not `""`) is never a value and is refused;
- *   the literal mask `[Configured]` (`CONFIGURED_MASK`, `src/config/redact.ts`)
- *   is a display fact, never an acceptable credential. Every refusal is a
- *   value-free problem line.
- *
- *   | body value      | `apiKey` (required credential)  | `tlsFingerprint` / `proxy` (optional)      |
- *   |-----------------|---------------------------------|--------------------------------------------|
- *   | absent          | update: keep the stored key     | update: keep the stored value              |
- *   |                 | create: 400, missing            | create: not set                            |
- *   | `null`          | update: 400, cannot be cleared  | clear (create: not set — as absent)        |
- *   |                 | create: 400, missing            |                                            |
- *   | `""` (exact)    | update: 400, cannot be cleared  | clear — the same signal as `null`          |
- *   |                 | create: 400, non-empty          |                                            |
- *   | whitespace-only | 400, whitespace-only            | 400, whitespace-only (send null or "")     |
- *   | `[Configured]`  | 400, mask literal               | pin: 400, mask literal; proxy: 400, URL grammar |
- *   | anything else   | a non-empty string, else 400    | the startup grammar (pin whitespace-normalized, URL trimmed), else 400 |
- *
- * - Why `apiKey` cannot be cleared: there is no credential-less upstream or
- *   client, so the clear signal on an update is refused with a line saying
- *   so; the absent field is the only honest "unchanged" because the masked
- *   view never carries the value back. Create requires a key.
- * - Why an absent pin / proxy keeps: dropping a pin silently would widen
- *   upstream trust from fail-closed pinning to system-CA verification
- *   (ADR-004), and an omitted field must never silently change the egress
- *   topology (ADR-015). An empty value normalizes to absent, so a stored
- *   entry never carries `tlsFingerprint: ""` or `proxy: ""`. The proxy URL
- *   is not a credential (the grammar admits no userinfo), so it rides the
- *   masked view verbatim, unlike `apiKey` / `tlsFingerprint`; a malformed
- *   one is still never echoed into a problem line.
- * - Every other key follows the null rule (`withoutNulls`, the startup
- *   grammar's rule, point-applied): a JSON `null` body value is the key not
- *   set — a required or inherited field (`type`, `id`, `baseUrl`, `name`,
- *   `models`, `routes`, `balance`) reads exactly as if omitted, and an
- *   optional field (a route `weight`, a single limit, the `limits` or
- *   `retry` block) is
- *   absent from the result — on update that clears it, those blocks being
- *   replaced wholesale. The three wire-grammar keys are classified on the
- *   RAW body, before the null rule; `tlsFingerprint` / `proxy` keep their
- *   `null` through `withoutNulls` so an explicit clear never collapses into
- *   "absent from the patch", which on update means keep.
- * - Deleting a resource that live configuration still references (an
- *   upstream named by a model route, a model named by a client's alias ACL)
- *   is refused with problem lines naming the referencing entries — the
- *   handler maps that answer to `409 resource_in_use`; no cascades.
- * - The identifying key of an entry (`upstreams[].id`, `models[].alias`,
- *   `clients[].name`) is immutable on update — a rename would silently
- *   strand the cross-references pointing at the old key; the operator
- *   deletes and re-creates instead.
- * - A collection that is present keeps at least one entry (exactly the
- *   startup validator's shape rule); a block absent at startup appears with
- *   the first `add` and then follows the same rule.
- *
- * Problem lines are collections of plain strings, one per problem, and are
- * value-free where it matters: `apiKey` / pin material is never echoed, and
- * persist failures name the path and the errno code without quoting file
- * content — unlike the startup loader's parse errors, these lines can cross
- * into HTTP error envelopes (specs/architecture/security-model.md).
+ * The runtime configuration store (ADR-012 D1): the holder of the current
+ * normalized config whose `upstreams` / `models` / `clients` collections the
+ * management boundary mutates — one synchronous validate → persist → apply
+ * pass per mutation (specs/domains/configuration.md carries the invariants;
+ * the write-body grammar table is normative in
+ * specs/contracts/gateway-management.md, "Optional values in a write body —
+ * keep / clear / reject"). Persist is a sibling temp file + atomic rename,
+ * file mode preserved; only the three mutable sections are replaced, and the
+ * deep-frozen snapshot is rebuilt only after the write. One wire subtlety the
+ * spec leaves to this file: the three optional values (`apiKey`,
+ * `tlsFingerprint`, `proxy`) are classified on the RAW body before the null
+ * rule — their `null` keeps its clear meaning through `withoutNulls`, so an
+ * explicit clear never collapses into "absent", which on update means keep.
  */
 import { randomBytes } from "node:crypto";
 import { readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
@@ -153,7 +81,7 @@ export class ConfigStore {
     this.current = config;
   }
 
-  /** The current normalized config (deep-frozen; rebuild the assembled graph over this, ADR-013 D2). */
+  /** The current normalized config (deep-frozen; rebuild the assembled graph over this, ADR-012 D2). */
   get config(): NormalizedGatewayConfig {
     return this.current;
   }
@@ -371,7 +299,7 @@ export class ConfigStore {
   /**
    * The write-then-apply heart of every mutation: sync the candidate
    * collections to disk first, and rebuild the frozen normalized config only
-   * after the write succeeded (ADR-013 D1 — a failed write leaves memory
+   * after the write succeeded (ADR-012 D1 — a failed write leaves memory
    * untouched, so file and memory never diverge).
    */
   private commit(changed: Partial<StoreCollections>): StoreResult {
@@ -875,7 +803,7 @@ function validateClientEntry(
 // ---------------------------------------------------------------------------
 
 /**
- * The JSON shape of one upstream entry on write-back (ADR-018): the shell,
+ * The JSON shape of one upstream entry on write-back (ADR-017): the shell,
  * then each field of the entry's own descriptor in declaration order — the
  * same projection the engine's normalized entries and the redacted view
  * follow. A field whose value is absent stays absent (the pin-like empty

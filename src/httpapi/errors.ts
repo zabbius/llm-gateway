@@ -17,11 +17,11 @@
  *   404  invalid_request_error  param "model", code "model_not_found"
  *   404  invalid_request_error  unmatched route (no code) — envelope rule
  *   409  invalid_request_error  code "resource_in_use" (runtime CRUD delete of
- *                                   a referenced resource, ADR-013 D6)
+ *                                   a referenced resource, ADR-012 D6)
  *   413  invalid_request_error  code "request_too_large" (body size cap)
  *   502  api_error              code "upstream_error"
  *   502  api_error              code "upstream_tls_error" (ADR-004)
- *   502  api_error              code "upstream_proxy_error" (ADR-015)
+ *   502  api_error              code "upstream_proxy_error" (ADR-014)
  *   503  api_error              code "upstream_unavailable" (no healthy route, load-balancing.md)
  *   504  api_error              code "upstream_timeout"
  *
@@ -168,7 +168,7 @@ export function notFoundResponse(message: string): Response {
 
 /**
  * A runtime CRUD delete whose target live configuration still references
- * (ADR-013 D6): an upstream named by a `models[].routes[]` entry, a model
+ * (ADR-012 D6): an upstream named by a `models[].routes[]` entry, a model
  * named by a client's alias ACL, an alias itself. The gateway answers `409`
  * `invalid_request_error` with code `resource_in_use` and removes nothing —
  * referential integrity stays the operator's to resolve, in the order the
@@ -235,7 +235,7 @@ export function upstreamTlsErrorResponse(message: string): Response {
 }
 
 /**
- * The configured outbound proxy refused or failed the connection (ADR-015):
+ * The configured outbound proxy refused or failed the connection (ADR-014):
  * a refused CONNECT, a SOCKS dial that could not reach the upstream, or an
  * unusable proxy URL. The upstream synthesizes this itself on the proxied
  * paths; the constructor keeps the full contract table representable in one

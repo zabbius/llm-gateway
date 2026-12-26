@@ -1,5 +1,5 @@
 /**
- * Descriptor-driven test fixtures for the config engine (ADR-018): the
+ * Descriptor-driven test fixtures for the config engine (ADR-017): the
  * tests construct their own module bundles and never import anything from
  * `src/upstreams/` — config stays upstream-free, and the engine is proven
  * to consume arbitrary descriptors rather than a hard-wired type.
@@ -137,7 +137,7 @@ const customFields: readonly UpstreamFieldDescriptor[] = [
   },
 ];
 
-/** A second, unrelated upstream type exercising all four field classes (ADR-018). */
+/** A second, unrelated upstream type exercising all four field classes (ADR-017). */
 export const customFieldsModule: GatewayUpstreamModule = {
   type: "acme-legacy",
   descriptor: { fields: customFields },

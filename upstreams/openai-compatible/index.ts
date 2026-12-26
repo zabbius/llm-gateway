@@ -7,13 +7,13 @@
  * never reaches an upstream.
  *
  * Failure mapping (never fabricates a success): a relayed 4xx/5xx passes through
- * as a ProxyResponse; connection/TLS/proxy failures synthesize the ADR-004/015
+ * as a ProxyResponse; connection/TLS/proxy failures synthesize the ADR-004/014
  * envelopes through synthesizedError.
  *
- * Outbound proxy (ADR-015): every outbound call rides the configured
+ * Outbound proxy (ADR-014): every outbound call rides the configured
  * http:/socks5: transport; a proxy failure is 502 upstream_proxy_error.
  *
- * The type's config grammar lives in config.ts (ADR-018 descriptor).
+ * The type's config grammar lives in config.ts (ADR-017 descriptor).
  */
 import type pino from "pino";
 import type {
@@ -36,8 +36,7 @@ import { isTlsFailure, pinnedUpstreamRequest } from "../tls-pinning.ts";
 /** The type key this module serves. */
 export const OPENAI_COMPATIBLE_TYPE = "openai-compatible";
 
-/**
-/** The complete upstream plugin for this module (ADR-018): `type` + descriptor +
+/** The complete upstream plugin for this module (ADR-017): `type` + descriptor +
  *  factory, registered by one entry-point bundle entry.
  */
 export const openaiCompatibleModule: GatewayUpstreamModule<UpstreamFactory> = {
@@ -55,7 +54,6 @@ export const FORWARD_TIMEOUT_MS = 120_000;
 /** Once streaming: maximum silence between SSE chunks (no total cap). */
 export const STREAM_IDLE_TIMEOUT_MS = 300_000;
 
-/**
 /** Test seam for the fixed MVP constants — never populated from config.
  */
 export interface OpenAICompatibleTimeouts {
@@ -65,7 +63,6 @@ export interface OpenAICompatibleTimeouts {
   streamIdleMs?: number;
 }
 
-/**
 /** Request init for one `upstreamFetch` call.
  */
 interface UpstreamRequestInit {
@@ -92,7 +89,6 @@ const HOP_BY_HOP_HEADERS: readonly string[] = [
   "upgrade",
 ];
 
-/**
 /** Wire-framing headers describing the pre-decode body — stripped after
  * Bun's transparent decompression (stripWireFramingHeaders below).
  */
@@ -106,11 +102,10 @@ export class OpenAICompatibleUpstream implements Upstream {
   private readonly apiKey: string;
   /** Non-empty config pin (ADR-004); undefined — and never enforced — when absent/empty. */
   private readonly tlsFingerprint: string | undefined;
-  /** The configured outbound proxy URL (ADR-015); undefined → direct connections. */
+  /** The configured outbound proxy URL (ADR-014); undefined → direct connections. */
   private readonly proxyUrl: string | undefined;
-  /**
 /** The resolved proxy transport — resolved lazily, on the first outbound call.
- *  An unparseable proxy URL rejects (ADR-015).
+ *  An unparseable proxy URL rejects (ADR-014).
  */
   private transport: ProxyTransport | undefined;
   private readonly logger: pino.Logger;
@@ -142,7 +137,6 @@ export class OpenAICompatibleUpstream implements Upstream {
     };
   }
 
-  /**
 /** Startup probe: the two-leg listing (standard + LM Studio native) fetched in
  * parallel within the probe budget; the outcome is retained via status().
  */
@@ -160,15 +154,13 @@ export class OpenAICompatibleUpstream implements Upstream {
     this.logger.info({ models: models.length }, "startup probe ok — upstream reachable");
   }
 
-  /**
 /** The frozen startup snapshot `status()` serves.
  */
   status(): UpstreamStatus | undefined {
     return this.snapshot;
   }
 
-  /**
-/** Release the socks5:// bridge listener, if any (ADR-015).
+/** Release the socks5:// bridge listener, if any (ADR-014).
  */
   dispose(): void {
     const transport = this.transport;
@@ -176,15 +168,13 @@ export class OpenAICompatibleUpstream implements Upstream {
     if (transport?.kind === "socks5") transport.bridge.stop();
   }
 
-  /**
-/** Optional on-demand re-probe (ADR-010): fresh legs; never writes the
+/** Optional on-demand re-probe (ADR-009): fresh legs; never writes the
  * startup snapshot.
  */
   async discover(): Promise<readonly ModelEntry[]> {
     return this.fetchMergedModels(this.timeouts.connectProbeMs);
   }
 
-  /**
 /** Provider-native model list, ids unprefixed; failures degrade to warnings,
  *  never fatal.
  */
@@ -192,8 +182,7 @@ export class OpenAICompatibleUpstream implements Upstream {
     return this.fetchModels(this.timeouts.forwardMs);
   }
 
-  /**
-/** Pure pass-through of one table method, streamed end to end (ADR-019 D5:
+/** Pure pass-through of one table method, streamed end to end (ADR-018 D5:
  * SSE untouched, never parsed).
  */
   async forward(request: ProxyRequest): Promise<ProxyResponse> {
@@ -229,7 +218,7 @@ export class OpenAICompatibleUpstream implements Upstream {
       clearTimeout(forwardTimer);
       if (traceEnabled) this.logger.trace({ path: request.path, ms: Date.now() - forwardStarted }, "outbound request failed before response headers");
       if (forwardTimedOut) return this.unreachableResponse(error, true, { path: request.path, elapsedMs: Date.now() - forwardStarted });
-          // a proxy failure is its own fact (ADR-015)
+          // a proxy failure is its own fact (ADR-014)
       if (isProxyFailure(error)) return this.proxyFailureResponse(error);
       // a TLS verification failure on a PINNED upstream is its own fact (ADR-004);
       // unpinned, any TLS failure stays 504 upstream_timeout
@@ -351,7 +340,6 @@ export class OpenAICompatibleUpstream implements Upstream {
     return { status: upstream.status, headers: relayedHeaders, body };
   }
 
-  /**
 /** The standard leg, `GET {baseUrl}/models` within `timeoutMs`.
  */
   private async fetchModels(timeoutMs: number): Promise<ModelEntry[]> {
@@ -398,7 +386,6 @@ export class OpenAICompatibleUpstream implements Upstream {
     }
   }
 
-  /**
 /** The standard leg both connect() and discover() share.
  */
   private async fetchMergedModels(timeoutMs: number): Promise<ModelEntry[]> {
@@ -417,7 +404,6 @@ export class OpenAICompatibleUpstream implements Upstream {
     return mergeEntries(standard, native);
   }
 
-  /**
 /** The LM Studio native leg: `GET {nativeApiRoot}/api/v0/models`.
  */
   private async fetchNativeModels(timeoutMs: number): Promise<ModelEntry[]> {
@@ -469,7 +455,6 @@ export class OpenAICompatibleUpstream implements Upstream {
     }
   }
 
-  /**
 /** The LM Studio native REST root: `baseUrl` minus its `/v1` suffix.
  */
   private nativeModelsUrl(): string {
@@ -481,7 +466,6 @@ export class OpenAICompatibleUpstream implements Upstream {
     return `${this.baseUrl}/${path}`;
   }
 
-  /**
 /** The only upstream fetch: proxy resolution, pinning, the forward-timeout
  * signal, redirect-manual.
  */
@@ -504,7 +488,6 @@ export class OpenAICompatibleUpstream implements Upstream {
     return pinnedUpstreamRequest(url, init, pin, this.timeouts.pinProbeMs, proxy === undefined ? {} : { proxy });
   }
 
-  /**
 /** What `fetch({ proxy })` — and the pinned path's CONNECT — must be handed.
  */
   private proxyFetchUrl(): string | undefined {
@@ -513,8 +496,7 @@ export class OpenAICompatibleUpstream implements Upstream {
     return this.transport.fetchUrl;
   }
 
-  /**
-/** Proxy failure → synthesized `502 upstream_proxy_error` (ADR-015).
+/** Proxy failure → synthesized `502 upstream_proxy_error` (ADR-014).
  */
   private proxyFailureResponse(error: unknown): ProxyResponse {
     const reason = describe(error);
@@ -552,7 +534,6 @@ export class OpenAICompatibleUpstream implements Upstream {
     );
   }
 
-  /**
 /** Outbound headers: the configured `apiKey` as the only credential, plus the
  *  whitelisted relayed client headers.
  */
@@ -571,7 +552,6 @@ export class OpenAICompatibleUpstream implements Upstream {
     return headers;
   }
 
-  /**
 /** Unreachable / timed out → synthesized `504 upstream_timeout`.
  */
   private unreachableResponse(
@@ -600,7 +580,6 @@ export class OpenAICompatibleUpstream implements Upstream {
     return synthesizedError(504, "upstream_timeout", `upstream "${this.id}" is unreachable: ${reason}`);
   }
 
-  /**
 /** Trace tap over a relayed upstream error body (tee branch): drain up to a cap,
  *  log the envelope's own message — never payload content.
  */
@@ -655,7 +634,6 @@ function concatBytes(parts: readonly Uint8Array[]): Uint8Array {
   return out;
 }
 
-/**
 /** Relay the body chunk-by-chunk, unbuffered, driving the idle hooks.
  */
 function relayBody(
@@ -717,7 +695,6 @@ function relayedResponseHeaders(upstream: Headers): Headers {
   return headers;
 }
 
-/**
 /** Bun's fetch decodes gzip/deflate/br/zstd yet keeps the wire framing
  * headers — strip them, or a decompressing client misreads the decoded bytes.
  */
@@ -744,7 +721,6 @@ function isJsonContentType(contentType: string): boolean {
   return mediaType === "application/json" || mediaType.endsWith("+json");
 }
 
-/**
 /** A gateway-generated failure in the OpenAI error envelope
  * (specs/contracts/gateway-upstream.md error propagation).
  */
@@ -761,7 +737,6 @@ function synthesizedError(
 /** The read bound of one LM Studio native model-list answer (1 MiB). */
 const NATIVE_MODELS_MAX_BYTES = 1024 * 1024;
 
-/**
 /** Merge the two probe legs, native-first: a native entry shadows the standard
  *  twin with the same exact id (first occurrence wins).
  */
@@ -776,7 +751,6 @@ function mergeEntries(standard: readonly ModelEntry[], native: readonly ModelEnt
   return merged;
 }
 
-/**
 /** Read a response body as text, refusing more than `maxBytes` bytes — the
  *  reader is cancelled the moment the bound is crossed.
  */
@@ -842,7 +816,6 @@ function hostOf(url: string): string | undefined {
 const CAUSE_CHAIN_DEPTH = 5;
 const CAUSE_CHAIN_HOP_MAX = 200;
 
-/**
 /** The bounded cause chain of one error for trace forensics.
  */
 function describeCauseChain(error: unknown): string | null {
@@ -858,7 +831,6 @@ function describeCauseChain(error: unknown): string | null {
   return hops.length === 0 ? null : hops.join(" <- ");
 }
 
-/**
 /** The payload-free forensics of one error for the trace lines.
  */
 function errorForensics(error: unknown): {
@@ -874,8 +846,7 @@ function errorForensics(error: unknown): {
   };
 }
 
-/**
-/** True when the failure is the configured proxy's (ADR-015): an
+/** True when the failure is the configured proxy's (ADR-014): an
  * UpstreamProxyError or the bridge's dial-failure marker header.
  */
 function isProxyFailure(error: unknown): boolean {
@@ -886,16 +857,14 @@ function isProxyFailure(error: unknown): boolean {
   return /proxy refused to open a tunnel/i.test(message);
 }
 
-/**
 /** The socks5 bridge's marker on a non-2xx answer: a SOCKS dial that failed
- *  after the proxy exchange succeeded (ADR-015).
+ *  after the proxy exchange succeeded (ADR-014).
  */
 function proxyDialFailure(upstream: Response): UpstreamProxyError | undefined {
   if (upstream.ok || upstream.headers.get(PROXY_DIAL_FAILED_HEADER) !== PROXY_DIAL_FAILED_MARKER) return undefined;
   return new UpstreamProxyError(`the SOCKS proxy could not dial the upstream (HTTP ${upstream.status})`);
 }
 
-/**
 /** A failure reason that names the proxy when the proxy is what failed.
  */
 function describeFailure(error: unknown): string {

@@ -290,7 +290,7 @@ describe("UpstreamRegistry", () => {
     ).rejects.toThrow("duplicate upstream id");
   });
 
-  test("replace() and remove() dispose the instance they retire — its proxy bridge ends with it (ADR-015)", async () => {
+  test("replace() and remove() dispose the instance they retire — its proxy bridge ends with it (ADR-014)", async () => {
     const made: DisposableUpstream[] = [];
     const factories: UpstreamFactories = {
       "openai-compatible": (config, childLogger) => {

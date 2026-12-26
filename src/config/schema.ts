@@ -3,7 +3,7 @@
  * (specs/domains/configuration.md).
  *
  * Validation and normalization live in exactly one place — here. This module
- * is the config side of the plugin edge (ADR-018): it owns the COMMON engine
+ * is the config side of the plugin edge (ADR-017): it owns the COMMON engine
  * — the upstream shell (`type` + `id`), the strict-key pass, the null rule,
  * totality, and the cross-block references — while every upstream `type`
  * describes its own fields in an `UpstreamTypeDescriptor` carried by a
@@ -27,7 +27,7 @@ import type { LogLevel } from "../types.ts";
 
 /**
  * The open set of registered upstream types: exactly the `type` keys the
- * injected module bundle carries (ADR-018) — a plain string, because the
+ * injected module bundle carries (ADR-017) — a plain string, because the
  * config grammar must stay upstream-free and is extended by descriptors,
  * never by editing this module.
  */
@@ -36,30 +36,14 @@ export type UpstreamType = string;
 /**
  * The grammar class of one per-type upstream field — how the FILE grammar
  * (`validateGatewayConfig`, the startup loader) and the WIRE grammar (the
- * runtime store's upstream writes, ADR-013/018) read it:
- *
- * - `required-credential` — required on both paths; the value is never
- *   echoed into a problem line and is masked `[Configured]` in the
- *   management view; on the wire an absent field keeps the stored value on
- *   an update, and the clear signal (`null` / `""`) is refused — there is
- *   no credential-less upstream (ADR-016).
- * - `optional-pin-like` — optional on both paths with apiKey-grade output
- *   care: absent / `null` / `""` is "no value", whitespace-only is a
- *   problem, never a clear (ADR-016); on the wire absent keeps the stored
- *   value on an update and the clear signal clears (the stored entry never
- *   carries the field as `""`).
- * - `verbatim` — required plain data: the management view serves it
- *   verbatim and problem lines may echo the value; on the wire it is
- *   required on every write (never inherited) and read under the null rule.
- * - `plain` — optional plain data: on the wire absent means "not set"
- *   (an update replaces it wholesale, like a route `weight` — ADR-016 D5),
- *   never keep.
+ * runtime store's upstream writes, ADR-012/017) read it; the normative
+ * field-class table lives in specs/domains/configuration.md.
  */
 export type UpstreamFieldClass =
-  | "required-credential"
-  | "optional-pin-like"
-  | "verbatim"
-  | "plain";
+  | "required-credential" // both paths; never echoed, masked `[Configured]` in the view; absent keeps, the clear signal refused — no credential-less upstream (ADR-015)
+  | "optional-pin-like" // absent / `null` / `""` = no value; whitespace-only refused, never a clear; absent keeps, the clear signal clears
+  | "verbatim" // required plain data: problem lines may echo it, the view serves it verbatim; required on every write (never inherited)
+  | "plain"; // optional plain data: absent = not set, replaced wholesale on an update — never keep (ADR-015 D5)
 
 /**
  * The masking class of one per-type field — how the redacted management
@@ -85,14 +69,14 @@ export interface UpstreamFieldProblems {
   invalid(value: unknown): string;
   /** The not-a-string refusal (optional-pin-like fields, both paths). */
   notString?(): string;
-  /** FILE grammar only: the whitespace-only refusal (optional-pin-like fields — ADR-016). */
+  /** FILE grammar only: the whitespace-only refusal (optional-pin-like fields — ADR-015). */
   whitespaceOnly?(): string;
-  /** WIRE grammar only: the whitespace-only refusal (optional-pin-like and required-credential fields — ADR-016). */
+  /** WIRE grammar only: the whitespace-only refusal (optional-pin-like and required-credential fields — ADR-015). */
   blank?(): string;
   /**
    * WIRE grammar only: the `[Configured]` mask-literal refusal. Absent →
    * the mask literal flows into the field grammar and fails there (the
-   * proxy's URL verdict, ADR-016 D4).
+   * proxy's URL verdict, ADR-015 D4).
    */
   mask?(): string;
   /** WIRE grammar only: the clear-signal refusal on an update (required-credential fields — a credential is never cleared). */
@@ -116,7 +100,7 @@ export interface UpstreamFieldDescriptor {
 }
 
 /**
- * One upstream type's config grammar (ADR-018): the fields an entry of this
+ * One upstream type's config grammar (ADR-017): the fields an entry of this
  * `type` may carry beyond the engine's shell. Declaration order is the
  * management view's key order for the type's entries.
  */
@@ -125,7 +109,7 @@ export interface UpstreamTypeDescriptor {
 }
 
 /**
- * One upstream plugin as the entry point's bundle carries it (ADR-018):
+ * One upstream plugin as the entry point's bundle carries it (ADR-017):
  * the `type` key, the config grammar its entries obey, and the factory the
  * registry constructs instances through. The factory slot is GENERIC — the
  * config domain declares the contract and consumes only `type` +
@@ -173,19 +157,24 @@ export const UPSTREAM_ID_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
  */
 export const MODEL_ALIAS_PATTERN = /^[^\s/]+$/;
 
-/** The gateway log-level vocabulary (also `LogLevel` in src/types.ts). */
-export const LOG_LEVELS = ["trace", "debug", "info", "warning", "error", "none"] as const;
+/** The gateway log-level vocabulary (also `LogLevel` in src/types.ts); the
+ *  per-level content contract is specs/domains/observability.md. */
+export const LOG_LEVELS = [
+  "trace", // per-request forensics — shapes, sizes, hashes, header names; never payload content
+  "debug", // the request-handled summary and the per-attempt dispatch lines
+  "info", // startup facts, recoveries, management mutations, shutdown
+  "warning", // degraded but continuing — failed probes, failovers, cooldowns
+  "error", // request failures, unhandled exceptions, fatal startup errors
+  "none", // nothing — the logger stays silent
+] as const;
 
-/**
- * Load-balancing strategies a `models` entry's `balance` block may select
- * between. `"round-robin"` rotates routes in config order and rejects route
- * weights; `"weighted-round-robin"` requires a positive integer `weight` on
- * every route and repeats routes proportionally to their weight;
- * `"priority"` always serves the highest-priority route first (equal
- * priorities — any of them: the schedule keeps config order within a tier)
- * and fails over down the tiers (specs/domains/load-balancing.md).
- */
-export const BALANCE_STRATEGIES = ["round-robin", "weighted-round-robin", "priority"] as const;
+/** The balance strategies a `models` entry's `balance` block may select
+ *  between; the selection rules live in specs/domains/load-balancing.md. */
+export const BALANCE_STRATEGIES = [
+  "round-robin", // config-order rotation; route weights rejected
+  "weighted-round-robin", // positive `weight` required on every route; routes repeat proportionally to it
+  "priority", // the highest tier serves, failover descends the tiers; equal tiers keep config order, no rotation pointer
+] as const;
 
 export type BalanceStrategy = (typeof BALANCE_STRATEGIES)[number];
 
@@ -193,8 +182,8 @@ export const DEFAULT_LISTEN = "127.0.0.1:8080";
 export const DEFAULT_LOG_LEVEL: LogLevel = "info";
 
 /**
- * The `affinity` defaults (the pre-config derivation — ADR-009, carried
- * forward by ADR-025): a derived
+ * The `affinity` defaults (the pre-config derivation — ADR-024, carried
+ * forward by ADR-024): a derived
  * session id is deleted after one hour of inactivity (3600 s), and the
  * continuation candidates look 4 messages back — minus-2/-3/-4, the keys a
  * plain (+2), agent-style (+3) or longer (+4) turn would have stored its
@@ -239,14 +228,14 @@ export const MAX_REQUEST_BODY_BYTES_LIMIT = 64 * 1024 * 1024;
 /**
  * One provider connection entry of the `upstreams` array. The shell
  * (`type` + `id`) is the engine's; the remaining documented keys are the
- * fields the shipped `openai-compatible` descriptor declares (ADR-018) —
+ * fields the shipped `openai-compatible` descriptor declares (ADR-017) —
  * the typed accessors its implementation reads. A future upstream type's
  * extra fields ride the index signature and are read (narrowed) by that
  * type's own implementation; the engine validates them from the type's
  * descriptor, never from this interface.
  */
 export interface UpstreamConfig {
-  /** selects the upstream module through the injected bundle (ADR-018) */
+  /** selects the upstream module through the injected bundle (ADR-017) */
   type: UpstreamType;
   /** ^[a-z0-9][a-z0-9-]*$ — unique across the config; never contains "/" */
   id: string;
@@ -268,7 +257,7 @@ export interface UpstreamConfig {
  */
   tlsFingerprint?: string;
   /**
-   * Optional outbound proxy this upstream's requests go through (ADR-015):
+   * Optional outbound proxy this upstream's requests go through (ADR-014):
    * an `http:` or `socks5:` URL with a non-empty host, an explicit port in
    * 1..65535, no username/password (proxy credentials never enter the
    * config) and no path (beyond `/`), query or fragment. Absent, `null` or
@@ -279,7 +268,7 @@ export interface UpstreamConfig {
    * — a pasted `user:pass@host` URL must not reach stderr.
    */
   proxy?: string;
-  /** per-type fields of other registered upstreams, validated from their descriptors (ADR-018) */
+  /** per-type fields of other registered upstreams, validated from their descriptors (ADR-017) */
   [field: string]: unknown;
 }
 
@@ -399,7 +388,7 @@ export interface ModelLimitsConfig {
 
 /**
  * Optional routing-retry policy of a `models` entry (`retry` in the config
- * file, ADR-021). A present block always states `retries` explicitly — like
+ * file, ADR-020). A present block always states `retries` explicitly — like
  * `balance.strategy`, the block without it never validates — while
  * `intervalMs` is optional. The block governs the whole routing pass, not one
  * HTTP attempt: every pass re-runs balancer selection, health checks and
@@ -428,7 +417,7 @@ export interface ModelConfig {
 }
 
 /**
- * Optional session-affinity policy (`affinity` in the config file, ADR-025):
+ * Optional session-affinity policy (`affinity` in the config file, ADR-024):
  * the root block tuning the derived-conversation key behavior — how long an
  * idle derived session survives and how far back its continuation candidates
  * look. Both keys are optional, but a present block always carries at least
@@ -571,7 +560,7 @@ const TLS_FINGERPRINT_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/;
  * normalization in `validateGatewayConfig`: `normalizeTlsFingerprint` /
  * `normalizeProxy` still map whitespace-only to `undefined` because the
  * management surface's clear-on-write path relies on that reading
- * (ADR-013 D7) — it never reaches them from the file path.
+ * (ADR-012 D7) — it never reaches them from the file path.
  */
 function isWhitespaceOnly(value: unknown): boolean {
   return typeof value === "string" && value !== "" && value.trim() === "";
@@ -580,7 +569,7 @@ function isWhitespaceOnly(value: unknown): boolean {
 /**
  * Normalize an upstream `tlsFingerprint` value: a non-string (absent /
  * `null`), `""` — and, so the management surface's clear-on-write path keeps
- * working (ADR-013 D7), a whitespace-only string — → `undefined` (no pin,
+ * working (ADR-012 D7), a whitespace-only string — → `undefined` (no pin,
  * never an empty string on the entry); any other string → stripped of every
  * whitespace character (a pin pasted with line wraps still matches). In the
  * FILE grammar a whitespace-only value is a validation problem:
@@ -722,13 +711,13 @@ export function normalizeBaseUrl(url: string): string {
   return url.endsWith("/") ? url.slice(0, -1) : url;
 }
 
-/** The proxy schemes an upstream `proxy` may name (ADR-015). */
+/** The proxy schemes an upstream `proxy` may name (ADR-014). */
 export const PROXY_SCHEMES = ["http:", "socks5:"] as const;
 
 /**
  * Normalize an upstream `proxy` value: a non-string (absent / `null`), `""`
  * — and, so the management surface's clear-on-write path keeps working
- * (ADR-013 D7), a whitespace-only string — → `undefined` (a direct
+ * (ADR-012 D7), a whitespace-only string — → `undefined` (a direct
  * connection); any other string → trimmed. In the FILE grammar a
  * whitespace-only value is a validation problem: `validateGatewayConfig`
  * checks it BEFORE calling this, so only the management surface ever reaches
@@ -757,7 +746,7 @@ function explicitPort(value: string): string | undefined {
 }
 
 /**
- * True when `value` is a usable outbound proxy URL (ADR-015): it parses with
+ * True when `value` is a usable outbound proxy URL (ADR-014): it parses with
  * `new URL`, its scheme is `http:` or `socks5:`, its host is non-empty, it
  * carries an explicit port in 1..65535, and it carries no username/password,
  * no path (beyond `/`), no query and no fragment. A syntactically wrong
@@ -782,7 +771,7 @@ export function isValidProxyUrl(value: string): boolean {
 
 /**
  * Validate and normalize a parsed config value against the injected
- * upstream module bundle (ADR-018). Collects every problem — unknown keys,
+ * upstream module bundle (ADR-017). Collects every problem — unknown keys,
  * grammar violations, missing keys, duplicate ids/aliases, broken
  * cross-block references — into one `problems` list in a stable order
  * (top level first, then the `server` block, then the `auth` block, then
@@ -1506,13 +1495,13 @@ export function deepFreeze<T>(value: T): T {
 }
 
 // ---------------------------------------------------------------------------
-// the upstream engine — descriptor-driven entry validation (ADR-018)
+// the upstream engine — descriptor-driven entry validation (ADR-017)
 // ---------------------------------------------------------------------------
 
 /**
  * The fixed mask replacing every credential in the management view — and
- * the literal the WIRE grammar refuses as a credential value (ADR-013 D7,
- * ADR-016 D4). Declared here because the wire grammar needs the literal;
+ * the literal the WIRE grammar refuses as a credential value (ADR-012 D7,
+ * ADR-015 D4). Declared here because the wire grammar needs the literal;
  * `src/config/redact.ts` re-exports it.
  */
 export const CONFIGURED_MASK = "[Configured]";
@@ -1558,7 +1547,7 @@ function upstreamEntryKeysUnion(moduleByType: ReadonlyMap<string, GatewayUpstrea
 }
 
 /**
- * The FILE grammar for one upstream entry (ADR-018): the engine owns the
+ * The FILE grammar for one upstream entry (ADR-017): the engine owns the
  * shell — `type` resolves against the bundle, `id` obeys
  * `UPSTREAM_ID_PATTERN` — and hands every remaining key to the resolved
  * descriptor's fields. When the type does not resolve, the entry already
@@ -1634,11 +1623,11 @@ function validateUpstreamEntryFile(
 }
 
 /**
- * The FILE grammar for one descriptor field (ADR-018). Required classes
+ * The FILE grammar for one descriptor field (ADR-017). Required classes
  * (`required-credential`, `verbatim`) report a missing key; the
  * `optional-pin-like` class reads absent / `null` (stripped) as no value,
  * refuses a non-string and a whitespace-only value BEFORE its own grammar
- * (ADR-016 — never a silent clear), and normalizes `""` to "not set" — the
+ * (ADR-015 — never a silent clear), and normalizes `""` to "not set" — the
  * stored entry never carries the key empty. `plain` is optional and read
  * under the null rule. Every class validates the normalized value and is
  * stored only when it held; problem texts come from the descriptor, the
@@ -1676,7 +1665,7 @@ function validateFieldFile(field: UpstreamFieldDescriptor, raw: unknown, label: 
 }
 
 /**
- * How one write-body value reads under the WIRE grammar (ADR-016's table):
+ * How one write-body value reads under the WIRE grammar (ADR-015's table):
  * `absent` (the key was not sent), `clear` (`null` or the exact empty
  * string — one signal), `blank` (whitespace-only but not `""` — never a
  * value), or `value` (anything else). Classified on the RAW body, before
@@ -1692,7 +1681,7 @@ export function wireKind(raw: unknown): WireKind {
 }
 
 /**
- * The WIRE grammar for one upstream entry (ADR-018): the runtime store's
+ * The WIRE grammar for one upstream entry (ADR-017): the runtime store's
  * whole-upstream validation, descriptor-driven like the FILE grammar. The
  * three wire-grammar classes are classified on the RAW body — a required
  * credential keeps when absent and refuses the clear signal; an
@@ -1805,7 +1794,7 @@ export function validateUpstreamWrite(
 }
 
 /**
- * The WIRE grammar for one descriptor field (ADR-018) — the class flows of
+ * The WIRE grammar for one descriptor field (ADR-017) — the class flows of
  * {@link validateUpstreamWrite}, one field at a time. `raw` is the body
  * value BEFORE the null rule (a `null` must not read as "absent from the
  * patch"); `existing` is the stored value on an update (absent on a

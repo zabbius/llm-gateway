@@ -1,5 +1,5 @@
 /**
- * Clients section — the clients collection's management surface (ADR-013,
+ * Clients section — the clients collection's management surface (ADR-012,
  * the ADR-007 per-client Bearer gate): every configured client in config
  * order (name, the key mask exactly as the redacted view serves it, the
  * alias ACL) plus create / edit / delete. Every mutation hot-applies into
@@ -12,7 +12,7 @@
  * the configured aliases (`GET /api/models`); the key field is never
  * pre-filled — an empty `apiKey` (after trimming) is omitted from the
  * request body, which the boundary reads as "keep the stored credential"
- * (ADR-013 D7; sending the `[Configured]` mask back is refused, and a
+ * (ADR-012 D7; sending the `[Configured]` mask back is refused, and a
  * whitespace-only value is the store's `400` — so the field is trimmed
  * before the emptiness decision and a filled one is sent trimmed). Create
  * requires a key; edit

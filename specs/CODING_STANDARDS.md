@@ -4,7 +4,7 @@
 
 ## Comment Policy
 
-Adopted by [ADR-022](./decisions/022-comment-policy.md), which records why the
+Adopted by [ADR-021](./decisions/021-comment-policy.md), which records why the
 policy exists as a standalone document; the policy text itself lives here and
 evolves here.
 

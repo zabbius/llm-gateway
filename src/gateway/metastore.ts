@@ -68,7 +68,7 @@ export class MetadataStore {
    * `seed()`: a deleted upstream's metadata must not keep serving alias
    * metadata (its slice names a provider that no longer exists), and an
    * updated upstream whose fresh probe retained no catalog has nothing
-   * truthful to serve for the new instance (ADR-013 D2/D8 — the write
+   * truthful to serve for the new instance (ADR-012 D2/D8 — the write
    * replaced the instance the old snapshot described). Idempotent: clearing
    * an unknown id is a no-op.
    */

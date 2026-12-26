@@ -10,7 +10,7 @@
  *   the new client flow end to end — client Bearer key → alias → balanced
  *   mock upstreams on GET /llm/v1/models (per-key catalog) and the canonical
  *   method table's JSON dispatch (POST /llm/v1/chat/completions,
- *   POST /llm/v1/embeddings — ADR-019), the management surface behind the
+ *   POST /llm/v1/embeddings — ADR-018), the management surface behind the
  *   cookie gate, startup lines on stderr, stdout stays empty, key material
  *   never appears, SIGTERM shuts down cleanly.
  * - invalid config: every problem on stderr, exit code 1, no port bound.
@@ -143,7 +143,7 @@ function configJson(
 
 /**
  * The e2e client credential: production wiring always constructs the runtime
- * store, and since the clients CRUD (ADR-013) the client gate mounts over it
+ * store, and since the clients CRUD (ADR-012) the client gate mounts over it
  * even before the first client exists — every /llm/v1 request below carries
  * this Bearer value, admitted by the `clients` block each affected fixture
  * configures.
@@ -162,7 +162,7 @@ function entry(id: string, baseUrl = "https://upstream.example/v1"): UpstreamCon
   return { type: "openai-compatible", id, baseUrl, apiKey: `sk-${id}-secret` };
 }
 
-describe("the production module bundle (ADR-018)", () => {
+describe("the production module bundle (ADR-017)", () => {
   test("carries exactly the shipped upstream types, one module each", () => {
     expect(UPSTREAM_MODULES.map((module) => module.type)).toEqual(["openai-compatible", "opencode-free"]);
   });
@@ -746,7 +746,7 @@ describe("startGateway (subprocess, real process)", () => {
       // POST /llm/v1/chat/completions — dispatch resolves the alias and the
       // round-robin schedule rotates the alias's two routes. Four DISTINCT
       // conversations: each derives its own affinity key from its messages
-      // (ADR-009), every key is unbound, and unbound keys follow the
+      // (ADR-024), every key is unbound, and unbound keys follow the
       // rotation — an identical repeated dialog would stick to one route
       // (src/httpapi/app.test.ts).
       for (let i = 0; i < 4; i++) {
@@ -792,7 +792,7 @@ describe("startGateway (subprocess, real process)", () => {
       expect(unknown.status).toBe(404);
       expect(((await unknown.json()) as { error: { code: string } }).error.code).toBe("model_not_found");
 
-      // The canonical method surface end to end (ADR-019): the completion
+      // The canonical method surface end to end (ADR-018): the completion
       // pair is the whole POST surface — the unadopted methods and the
       // deferred group-C paths answer the envelope 404 without any upstream
       // contact.

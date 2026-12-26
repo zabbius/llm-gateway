@@ -1,10 +1,10 @@
 /**
- * The `openai-compatible` upstream's UI descriptor (ADR-018, ui-as-data):
+ * The `openai-compatible` upstream's UI descriptor (ADR-017, ui-as-data):
  * the per-type form fields, table columns, labels, hints, client-side
- * validators and submit semantics of the management SPA's Upstreams section,
- * migrated verbatim from `web/src/sections/Upstreams.tsx` — where the SPA
- * still hard-codes them until the renderer consumes this descriptor
- * (temporary mirroring; the descriptor is the source of truth afterward).
+ * validators and submit semantics of the management SPA's Upstreams section —
+ * the section renders from this descriptor through the `web/src/upstreams/`
+ * shim + registry (`upstreamUiFor`), so the descriptor is the single source
+ * of truth for everything per-type in the editor.
  *
  * React-free, dependency-free, browser-safe pure TypeScript: the SPA bundle
  * imports this module directly, so nothing here may reach into
@@ -12,12 +12,12 @@
  * exactly as the section used to declare them, and the store re-validates
  * every submission authoritatively.
  *
- * Submit semantics are the ADR-016 wire table as UI behavior: `apiKey` and
+ * Submit semantics are the ADR-015 wire table as UI behavior: `apiKey` and
  * `proxy` ride the body only when filled (an emptied field is omitted, the
  * wire reads that as "keep the stored value"; the `[Configured]` mask is
  * never submitted and never pre-filled), while `tlsFingerprint` is always
  * submitted trimmed — an emptied field is the exact `""` clear signal
- * (ADR-017/020: the pin is served verbatim, pre-filled, no armed-clear
+ * (ADR-016/015: the pin is served verbatim, pre-filled, no armed-clear
  * affordance exists).
  */
 
@@ -32,9 +32,9 @@ export type UpstreamUiSubmit =
 
 /** How the edit form pre-fills a field from the redacted read. */
 export type UpstreamUiEditPrefill =
-  /** Left empty on edit — the stored value is never served back (credentials, ADR-013 D7). */
+  /** Left empty on edit — the stored value is never served back (credentials, ADR-012 D7). */
   | "blank"
-  /** Pre-filled with the stored (redacted) value — verbatim, not secret (ADR-015/020). */
+  /** Pre-filled with the stored (redacted) value — verbatim, not secret (ADR-014/016). */
   | "stored";
 
 /** One per-type form field of the editor modal. */
@@ -68,7 +68,7 @@ export interface UpstreamUiField {
    */
   readonly validate: (value: string, editing: boolean) => string | null;
   /**
-   * The ADR-017 Get affordance: the gateway probes the form's current
+   * The ADR-016 Get affordance: the gateway probes the form's current
    * `baseUrl` with a bare TLS handshake and fills the field with the
    * answered SPKI pin (https-only input — see {@linkcode isHttpsUrl}).
    */
@@ -111,7 +111,7 @@ export function isHttpUrl(value: string): boolean {
   return url.protocol === "http:" || url.protocol === "https:";
 }
 
-/** An absolute https URL — the fingerprint probe's input rule (ADR-017: the
+/** An absolute https URL — the fingerprint probe's input rule (ADR-016: the
  * probe IS a TLS handshake, so a plain-http endpoint has no pin to take). */
 export function isHttpsUrl(value: string): boolean {
   let url: URL;
@@ -123,7 +123,7 @@ export function isHttpsUrl(value: string): boolean {
   return url.protocol === "https:";
 }
 
-/** The proxy schemes the config grammar admits (ADR-015) — `https:` is not
+/** The proxy schemes the config grammar admits (ADR-014) — `https:` is not
  * among them; mirrors `PROXY_SCHEMES` in src/config/schema.ts. */
 const PROXY_SCHEMES = ["http:", "socks5:"] as const;
 
@@ -146,7 +146,7 @@ function explicitPort(value: string): string | undefined {
  * src/config/schema.ts, where the store re-validates authoritatively: an
  * absolute `http:` or `socks5:` URL with a non-empty host, an explicit port
  * in 1–65535, and no username/password, path (beyond `/`), query or
- * fragment (ADR-015).
+ * fragment (ADR-014).
  */
 export function isValidProxyUrl(value: string): boolean {
   let url: URL;
@@ -208,7 +208,7 @@ export const openaiCompatibleUi: UpstreamUiDescriptor = {
         edit: "Leave empty to keep the stored credential — the stored value is never served back.",
       },
       // Never pre-filled on edit: the mask is display fact, not a credential
-      // (ADR-013 D7) — an empty field means "keep what is stored".
+      // (ADR-012 D7) — an empty field means "keep what is stored".
       editPrefill: "blank",
       submit: "omit-if-empty",
       validate: (value: string, editing: boolean): string | null => {
@@ -233,9 +233,9 @@ export const openaiCompatibleUi: UpstreamUiDescriptor = {
       hint: {
         create: "Необязательный SPKI-пин (ADR-004); пусто = без пина.",
         edit:
-          "Показан сохранённый пин — он публичен и выводится без маски (ADR-017). Очистите поле и сохраните, чтобы удалить пин.",
+          "Показан сохранённый пин — он публичен и выводится без маски (ADR-016). Очистите поле и сохраните, чтобы удалить пин.",
       },
-      // The pin is served verbatim — public by construction (ADR-017) — so
+      // The pin is served verbatim — public by construction (ADR-016) — so
       // the stored value is shown and editable; an emptied field is the
       // explicit `""` clear on submit.
       editPrefill: "stored",
@@ -252,12 +252,12 @@ export const openaiCompatibleUi: UpstreamUiDescriptor = {
       width: "col-md-12",
       hint: {
         create:
-          "Optional outbound proxy (ADR-015): an `http://` or `socks5://` URL with an explicit port, no username/password. Leave empty to connect directly.",
+          "Optional outbound proxy (ADR-014): an `http://` or `socks5://` URL with an explicit port, no username/password. Leave empty to connect directly.",
         edit:
-          "Optional outbound proxy (ADR-015): an `http://` or `socks5://` URL with an explicit port, no username/password. Shown as stored — it is not secret. Leave empty to keep the stored proxy.",
+          "Optional outbound proxy (ADR-014): an `http://` or `socks5://` URL with an explicit port, no username/password. Shown as stored — it is not secret. Leave empty to keep the stored proxy.",
       },
       // The proxy is served verbatim (not secret — the grammar admits no
-      // userinfo, ADR-015), so the current value is shown and editable;
+      // userinfo, ADR-014), so the current value is shown and editable;
       // empty still means "keep what is stored" on submit.
       editPrefill: "stored",
       submit: "omit-if-empty",
@@ -266,7 +266,7 @@ export const openaiCompatibleUi: UpstreamUiDescriptor = {
         // connection, on edit it keeps the stored proxy (the field is
         // omitted from the body) — so only a filled field is checked. The
         // refusal names the rule and never the typed value, like the
-        // store's own proxy problem line (ADR-015: a pasted `user:pass@`
+        // store's own proxy problem line (ADR-014: a pasted `user:pass@`
         // URL must not reach an error line).
         const proxy = value.trim();
         if (proxy !== "" && !isValidProxyUrl(proxy)) {
@@ -281,9 +281,9 @@ export const openaiCompatibleUi: UpstreamUiDescriptor = {
     // The mask renders exactly as the read returned it.
     { key: "apiKey", label: "apiKey", render: "text", dashOnNull: false },
     // Verbatim, not masked: a pin is publicly derivable from the upstream's
-    // own certificate (ADR-017); null is no pin.
+    // own certificate (ADR-016); null is no pin.
     { key: "tlsFingerprint", label: "tls pin", render: "code", dashOnNull: true },
-    // Verbatim, not masked: the proxy carries no credentials (ADR-015);
+    // Verbatim, not masked: the proxy carries no credentials (ADR-014);
     // null is a direct connection.
     { key: "proxy", label: "proxy", render: "code", dashOnNull: true },
   ],

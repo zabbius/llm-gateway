@@ -1,6 +1,6 @@
 /**
  * Status section — the boundary's inventory read (`GET /api/upstreams`)
- * plus the slim mount probe (`GET /api/status`, ADR-013 D3). The table is
+ * plus the slim mount probe (`GET /api/status`, ADR-012 D3). The table is
  * one row per configured upstream, in config order: id, type, the probe
  * outcome badge with its failure reason, and the baseUrl (verbatim — it is
  * not secret; credentials ride the rows only as the fixed mask and are not
@@ -25,7 +25,7 @@ export function StatusSection(): ReactNode {
     setError(null);
     try {
       // Two reads per refresh: the inventory table and the slim probe that
-      // carries the gateway's overall verdict (ADR-013 D3).
+      // carries the gateway's overall verdict (ADR-012 D3).
       const [list, status] = await Promise.all([fetchUpstreams(), fetchStatus()]);
       setUpstreams(list.upstreams);
       setVerdict(status);
@@ -108,7 +108,7 @@ export function StatusSection(): ReactNode {
                   </td>
                   <td>{upstream.reason ?? "—"}</td>
                   <td>
-                    {/* The redacted view read per type descriptor (ADR-018):
+                    {/* The redacted view read per type descriptor (ADR-017):
                         `baseUrl` is the openai-compatible grammar's field —
                         a type whose descriptor declares none (the stub)
                         renders the dash, not a fabricated value. */}

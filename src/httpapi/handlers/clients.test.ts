@@ -1,12 +1,12 @@
 /**
- * E2E tests of the client management CRUD surface (ADR-013; `src/httpapi/
+ * E2E tests of the client management CRUD surface (ADR-012; `src/httpapi/
  * handlers/clients.ts`) through `createApp` — the full request path with the
  * runtime configuration store wired:
  *
  *  - the mounting generalization: the client gate mounts whenever the store
  *    is wired — an empty registry answers every /llm/v1 request 401
  *    (fail-closed, the surface never opens), which is distinct from the
- *    pre-ADR-013 deployment shape where no clients block is configured at
+ *    pre-ADR-012 deployment shape where no clients block is configured at
  *    all and no gate mounts; the first client created over the API admits
  *    immediately (the 0 → 1 transition, no restart);
  *  - reads list masked entries only (`[Configured]`, never the real key);
@@ -40,7 +40,7 @@ import { ConfigStore } from "../../config/store.ts";
 import { validateGatewayConfig } from "../../config/schema.ts";
 import { openaiCompatibleModule } from "../../../upstreams/openai-compatible/index.ts";
 
-/** The descriptor bundle the store and the view thread through (ADR-018). */
+/** The descriptor bundle the store and the view thread through (ADR-017). */
 const MODULES = [openaiCompatibleModule];
 import { MetadataStore } from "../../gateway/metastore.ts";
 
@@ -146,7 +146,7 @@ interface FixtureApp {
 }
 
 /** Build one gateway: config file on disk → store → registry of fakes → app.
- * `withStore` false is the pre-ADR-013 deployment shape (no runtime CRUD,
+ * `withStore` false is the pre-ADR-012 deployment shape (no runtime CRUD,
  * no management store) — the mounting-distinction control group; its caller
  * reads only `app`. */
 async function gateway(
@@ -205,7 +205,7 @@ async function createEntry(app: ReturnType<typeof createApp>, body: Record<strin
 /* the mounting generalization: empty registry = fail-closed            */
 /* ------------------------------------------------------------------ */
 
-describe("the client gate over the runtime store (ADR-013 D2)", () => {
+describe("the client gate over the runtime store (ADR-012 D2)", () => {
   test("an empty registry answers every /llm/v1 request 401 — the surface never opens (distinct from 'block not configured')", async () => {
     const { app } = await gateway(false);
 
@@ -223,7 +223,7 @@ describe("the client gate over the runtime store (ADR-013 D2)", () => {
     expect(((await wrong.json()) as Envelope).error.code).toBe("invalid_api_key");
   });
 
-  test("a store-less deployment without a clients block keeps the gate unmounted — the pre-ADR-013 shape", async () => {
+  test("a store-less deployment without a clients block keeps the gate unmounted — the pre-ADR-012 shape", async () => {
     const { app } = await gateway(false, {}, false);
 
     // No clients block configured AND no runtime store: no gate mounts —

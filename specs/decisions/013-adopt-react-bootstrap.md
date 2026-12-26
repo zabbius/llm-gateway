@@ -1,4 +1,4 @@
-# ADR-014: `react-bootstrap` as the SPA's component layer
+# ADR-013: `react-bootstrap` as the SPA's component layer
 
 ## Status
 

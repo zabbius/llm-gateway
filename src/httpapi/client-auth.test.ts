@@ -23,7 +23,7 @@ import { createApp, type UiServingOptions } from "./app.ts";
 import { redactedConfigView as redactedViewWithModules } from "../config/redact.ts";
 import { openaiCompatibleModule } from "../../upstreams/openai-compatible/index.ts";
 
-/** The descriptor bundle threaded through every view the tests build (ADR-018). */
+/** The descriptor bundle threaded through every view the tests build (ADR-017). */
 const MODULES = [openaiCompatibleModule];
 
 function redactedConfigView(config: Parameters<typeof redactedViewWithModules>[0]): ReturnType<typeof redactedViewWithModules> {

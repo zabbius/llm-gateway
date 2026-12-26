@@ -1,5 +1,5 @@
 /**
- * The model-alias management CRUD surface (ADR-013; the `models` collection
+ * The model-alias management CRUD surface (ADR-012; the `models` collection
  * of ADR-008):
  *
  *   GET    /api/models         — every configured alias entry, masked view

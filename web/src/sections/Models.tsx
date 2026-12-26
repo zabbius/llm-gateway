@@ -1,5 +1,5 @@
 /**
- * Models section — the models collection's management surface (ADR-013,
+ * Models section — the models collection's management surface (ADR-012,
  * the ADR-008 alias table): every configured alias in config order with its
  * metadata aggregate (`meta` — the effective context window / output limit,
  * the aggregated minima over the alias's routes, and the strict-AND
@@ -22,7 +22,7 @@
  * native confirm dialog). A route's `model` takes no manual input: the row's select is
  * fed by the upstream's live catalog — opening the dropdown fires the one
  * `GET /api/upstreams/:id/models` fetch per upstream per editor visit
- * (ADR-010 semantics — fired only by the operator opening the select,
+ * (ADR-009 semantics — fired only by the operator opening the select,
  * never on mount or form open), and picking a listed id sets the field; a
  * stored value renders as a plain option — the field never annotates it
  * with catalog provenance. The per-upstream live catalogs live on the
@@ -163,7 +163,7 @@ const IDLE_CATALOG: Catalog = { kind: "idle" };
 
 /** One route row's `model` select — no manual input: the options come from
  * the upstream's live catalog (fetched by the select's open gesture,
- * ADR-010); a stored value renders as a plain option (no catalog
+ * ADR-009); a stored value renders as a plain option (no catalog
  * annotation) until the loaded catalog supersedes it, and the loading /
  * error / empty states are options inside the dropdown. `Form.Select`
  * renders the native `<select>` (props pass straight through), so the open
@@ -425,7 +425,7 @@ export function ModelsSection(): ReactNode {
   const [editor, setEditor] = useState<null | typeof NEW_ALIAS | string>(null);
   const [form, setForm] = useState<FormState>(EMPTY_FORM);
   const [busy, setBusy] = useState(false);
-  /** Per-upstream live-catalog state within this editor visit (ADR-010). */
+  /** Per-upstream live-catalog state within this editor visit (ADR-009). */
   const [catalogs, setCatalogs] = useState<Record<string, Catalog>>({});
   /** Synchronous snapshot of `catalogs` for the open-gesture guard, and the
    * upstreams with a fetch in flight (mousedown and focus fire together). */
@@ -479,7 +479,7 @@ export function ModelsSection(): ReactNode {
   };
 
   /** The model select's open gesture (mousedown or focus) fires the one
-   * live-catalog fetch per upstream per editor visit (ADR-010 — never on
+   * live-catalog fetch per upstream per editor visit (ADR-009 — never on
    * mount or form open). A loaded catalog is reused for the visit; a
    * failed one retries on the next open. Errors stay select state, not
    * alerts. */

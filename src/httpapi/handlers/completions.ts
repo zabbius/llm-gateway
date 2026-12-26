@@ -1,13 +1,13 @@
 /**
  * Dispatch handlers for the canonical method table's completion pair
- * (`upstreams/methods.ts`, ADR-019): parse the JSON body, resolve `model` as
+ * (`upstreams/methods.ts`, ADR-018): parse the JSON body, resolve `model` as
  * a configured alias, enforce the per-client ACL, forward through the
  * balance-selected route with `model` rewritten to the route's provider-native
  * name — the single body transformation — and relay the answer unchanged.
  *
 /** The semantics this module implements are specified, not retold:
  *  specs/domains/load-balancing.md (failover, health classes, the 429
- *  quota carve-out), ADR-021 (the routing-pass retry), ADR-025 (the
+ *  quota carve-out), ADR-020 (the routing-pass retry), ADR-024 (the
  *  affinity keys), specs/contracts/client-gateway.md (the error table,
  *  the header policy, the size cap).
  */
@@ -30,8 +30,7 @@ import {
 } from "../errors.ts";
 import { BodyLimitError, readRawBody } from "../body.ts";
 
-/**
-/** The canonical-table lookup behind every dispatch mount (ADR-019): the
+/** The canonical-table lookup behind every dispatch mount (ADR-018): the
  *  forwarded upstream `path` is the table's shared path; a foreign path
  *  here is a mount-time programming error.
  */
@@ -39,13 +38,12 @@ function jsonMethod(upstreamPath: string): string {
   const method = findOpenAiMethod(upstreamPath, "POST");
   if (method === undefined) {
     throw new Error(
-      `"${upstreamPath}" is not a method of the canonical table (upstreams/methods.ts, ADR-019)`,
+      `"${upstreamPath}" is not a method of the canonical table (upstreams/methods.ts, ADR-018)`,
     );
   }
   return method.path;
 }
 
-/**
 /** Client headers never handed to an upstream: the client credential and
  *  the hop-by-hop set (RFC 9110 §7.6.1) — the upstream whitelists the rest.
  */
@@ -130,7 +128,7 @@ function affinityUser(user: unknown): string | undefined {
   return typeof user === "string" && user.length > 0 ? user : undefined;
 }
 
-/** The explicit session-affinity key (ADR-025): `X-Session-Id`, else the
+/** The explicit session-affinity key (ADR-024): `X-Session-Id`, else the
  *  `user` field, else undefined — the `messages` derivation runs only when
  *  this is absent.
  */
@@ -141,7 +139,7 @@ function affinityKeyFor(headers: Headers, user: unknown): string | undefined {
 }
 
 /** One parsed request body plus what the dispatch loop needs: the alias,
- *  the ADR-025 affinity key, the per-attempt upstream build (the
+ *  the ADR-024 affinity key, the per-attempt upstream build (the
  *  re-serialized body with the rewritten model + relay headers), and the
  *  trace-only forensics.
  */
@@ -149,7 +147,7 @@ interface RequestBodyPlan {
   /** The client's alias — routing resolution and the per-client ACL read it. */
   readonly alias: string;
   /**
-   * The affinity key (ADR-025): the explicit X-Session-Id, else the body's
+   * The affinity key (ADR-024): the explicit X-Session-Id, else the body's
    * user, else — keyless chat bodies with a history — the session id the
    * directory resolved (or minted) for this conversation turn. One dialog's
    * turns resolve to the same id, so the balancer binds once per session.
@@ -192,7 +190,7 @@ async function jsonPlan(
     return badRequestResponse("you must provide a model parameter");
   }
   const headers = relayedRequestHeaders(raw.headers);
-  // Session affinity (ADR-025): the explicit key always wins; only a
+  // Session affinity (ADR-024): the explicit key always wins; only a
   // keyless request derives from `messages` — and resolves through the
   // session directory first, so every turn of one dialog carries the same
   // minted session id into the balancer's binding.
@@ -218,7 +216,7 @@ async function jsonPlan(
 }
 
 /**
- * The pause between repeat routing passes (ADR-021) as an injection point:
+ * The pause between repeat routing passes (ADR-020) as an injection point:
  * production sleeps on the default timer; tests substitute a recording
  * fake, so the fixed `intervalMs` pause is asserted rather than awaited.
  */
@@ -227,7 +225,7 @@ export type SleepFn = (ms: number) => Promise<void>;
 /** The production sleep: the fixed pause on the default timer. */
 const defaultSleep: SleepFn = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** The fixed pause before a repeat pass (ADR-021), raced against the
+/** The fixed pause before a repeat pass (ADR-020), raced against the
  *  client's disconnect: false = the request aborted, the schedule ends.
  */
 const pauseBeforeRepeatPass = async (
@@ -250,8 +248,7 @@ const pauseBeforeRepeatPass = async (
   return !signal.aborted;
 };
 
-/**
-/** One routing pass's outcome (ADR-021): the client-facing answer — the
+/** One routing pass's outcome (ADR-020): the client-facing answer — the
  *  upstream's ProxyResponse relayed through the HTTP edge, or the
  *  gateway's own 503 — and whether the pass ended on a retryable failure.
  *  A servable answer is never retryable.
@@ -267,7 +264,6 @@ interface PassOutcome {
   readonly retryable: boolean;
 }
 
-/**
 /** The HTTP edge: a ProxyResponse becomes the client-facing Response here
  *  and nowhere else; a gateway-fabricated answer arrives already built.
  */
@@ -315,7 +311,6 @@ export function handleCompletions(
   );
 }
 
-/**
 /** The shared resolution path — both table methods differ only in the
  *  forwarded upstream `path`.
  */
@@ -360,17 +355,17 @@ function dispatch(
       "dispatch — request accepted",
     );
 
-    // The retry policy (ADR-021): read per request from the rebuildable
+    // The retry policy (ADR-020): read per request from the rebuildable
     // table, after the 404/403 gates. `retries` counts the repeat passes
     // after the first; without the block there is exactly one pass.
     const policy = table.retryPolicy(alias);
     const maxPasses = (policy?.retries ?? 0) + 1;
     const intervalMs = policy?.intervalMs ?? 0;
 
-    const affinityKey = plan.affinityKey; // ADR-025: X-Session-Id, else user, else the resolved session id
+    const affinityKey = plan.affinityKey; // ADR-024: X-Session-Id, else user, else the resolved session id
 
     // One failover pass (specs/domains/load-balancing.md): one upstream per
-    // attempt; `tried` is fresh per pass, so a repeat pass (ADR-021) re-runs
+    // attempt; `tried` is fresh per pass, so a repeat pass (ADR-020) re-runs
     // selection exactly like a new request.
     const runPass = async (): Promise<PassOutcome> => {
       const tried = new Set<string>();
@@ -380,7 +375,7 @@ function dispatch(
         const selection = table.select(alias, tried, affinityKey);
         if (selection === null) {
           if (lastFailure !== undefined) {
-            // The pass ends on the last upstream failure (ADR-021).
+            // The pass ends on the last upstream failure (ADR-020).
             log.debug(
               { alias, attempts: tried.size, upstreamId: c.get("upstreamId") },
               "every eligible route failed — the pass ends on the last upstream failure",
@@ -481,14 +476,14 @@ function dispatch(
           continue;
         }
 
-        // A servable answer — final at the pass level too (ADR-021).
+        // A servable answer — final at the pass level too (ADR-020).
         table.report(selection, true, affinityKey);
         if (lastFailure !== undefined) void lastFailure.body?.cancel();
         return { response: answer, retryable: false };
       }
     };
 
-/**     // The routing-pass loop (ADR-021): a failed pass is followed by up to
+/**     // The routing-pass loop (ADR-020): a failed pass is followed by up to
  *     // `retries` repeat passes after the fixed pause; the pause races the
  *     // client's signal — a disconnect ends the schedule with the accumulated
  *     // error — and a scheduled repeat pass discards the failed pass's answer.

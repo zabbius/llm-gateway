@@ -1,5 +1,5 @@
 /**
- * The upstream management CRUD surface (ADR-013, decision D1–D8) — the
+ * The upstream management CRUD surface (ADR-012, decision D1–D8) — the
  * management boundary's write half for the `upstreams` collection:
  *
  *   GET    /api/upstreams               — every configured upstream, masked
@@ -77,7 +77,7 @@ export interface UpstreamManagementDeps {
 type AppliedUpstream = { upstream: RedactedUpstreamConfig; probe: UpstreamProbeReport };
 
 /**
- * The runtime half of one upstream create/update (ADR-013 D2/D8) — the
+ * The runtime half of one upstream create/update (ADR-012 D2/D8) — the
  * reusable hot-apply step after the store's validate → persist → in-memory
  * apply succeeded. It resolves the stored (normalized) entry, constructs and
  * probes a fresh upstream instance through the registry within the probe
@@ -294,7 +294,7 @@ export function handleDeleteUpstream(deps: UpstreamManagementDeps): Handler<Gate
 }
 
 /** All five upstream CRUD mounts, wired to one deps object — the app mounts
- * them as a single management-CRUD block (ADR-013 D2). */
+ * them as a single management-CRUD block (ADR-012 D2). */
 export function upstreamManagementHandlers(deps: UpstreamManagementDeps): {
   list: Handler<GatewayEnv>;
   get: Handler<GatewayEnv>;

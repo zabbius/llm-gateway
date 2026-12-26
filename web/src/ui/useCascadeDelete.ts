@@ -1,6 +1,6 @@
 /**
  * The cascade-delete flow shared by the Models and Upstreams sections
- * (specs/decisions/024-spa-cascade-delete.md D2): reads a fresh
+ * (specs/decisions/023-spa-cascade-delete.md D2): reads a fresh
  * snapshot, exposes the pending plan for the section's ConfirmModal, and on
  * confirm re-checks the snapshot before running — the previewed plan only
  * ever runs over the configuration it previewed.
@@ -32,7 +32,7 @@ export interface CascadeDeleteDeps {
 /** The plan awaiting the operator's confirmation: the target it was built
  * for, the plan, and the snapshot both were computed over — the confirm
  * re-reads and refuses to run when the live configuration has moved on
- * (ADR-024 D2). */
+ * (ADR-023 D2). */
 export interface CascadePending {
   readonly target: CascadeTarget;
   readonly snapshot: CascadeSnapshot;
@@ -50,7 +50,7 @@ export interface CascadeDelete {
 }
 
 /** The fresh three-collection snapshot — the planner's input and the
- * confirm's comparison basis (ADR-024 D2). */
+ * confirm's comparison basis (ADR-023 D2). */
 async function readSnapshot(): Promise<CascadeSnapshot> {
   const [upstreamList, modelList, clientList] = await Promise.all([
     fetchUpstreams(),

@@ -1,5 +1,5 @@
 /**
- * The client management CRUD surface (ADR-013, decisions D1/D2/D7) — the
+ * The client management CRUD surface (ADR-012, decisions D1/D2/D7) — the
  * management boundary's write half for the `clients` collection:
  *
  *   GET    /api/clients        — every configured client, masked
@@ -61,7 +61,7 @@ export interface ClientManagementDeps {
 }
 
 /**
- * The runtime half of one client create/update/delete (ADR-013 D2) — the
+ * The runtime half of one client create/update/delete (ADR-012 D2) — the
  * step after the store's validate → persist → in-memory apply succeeded:
  * rebuild the gate's digest registry from the store's current clients. The
  * rebuild is atomic (one array swap inside the gate) and synchronous — no
@@ -219,7 +219,7 @@ export function handleDeleteClient(deps: ClientManagementDeps): Handler<GatewayE
 }
 
 /** All five client CRUD mounts, wired to one deps object — the app mounts
- * them as a single management-CRUD block (ADR-013 D2). */
+ * them as a single management-CRUD block (ADR-012 D2). */
 export function clientManagementHandlers(deps: ClientManagementDeps): {
   list: Handler<GatewayEnv>;
   get: Handler<GatewayEnv>;

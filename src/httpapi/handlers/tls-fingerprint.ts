@@ -1,6 +1,6 @@
 /**
  * `POST /api/tls-fingerprint` — the management surface's operator-triggered
- * TLS fingerprint probe (ADR-017, specs/contracts/gateway-management.md):
+ * TLS fingerprint probe (ADR-016, specs/contracts/gateway-management.md):
  * a bare TLS handshake against an operator-supplied https URL that answers
  * `200` with the served certificate's SPKI pin — `{ url, pin, fetchedAt }` —
  * the exact string the upstream config entry's `tlsFingerprint` field
@@ -33,9 +33,9 @@
  *     not this probe's answer.
  *
  * This is one of the enumerated exceptions to the management reads'
- * in-memory rule (ADR-017): the sanctioned request-time upstream contacts
- * on `/api/*` are the ADR-010 live listing (its `discover=1` variant per
- * ADR-010), the CRUD create/update blocking probes (ADR-013 D8), and this
+ * in-memory rule (ADR-016): the sanctioned request-time upstream contacts
+ * on `/api/*` are the ADR-009 live listing (its `discover=1` variant per
+ * ADR-009), the CRUD create/update blocking probes (ADR-012 D8), and this
  * probe — every other read and both auth actions stay strictly in-memory.
  *
  * Auth: a plain route under `/api/*` — behind the ADR-007 session gate

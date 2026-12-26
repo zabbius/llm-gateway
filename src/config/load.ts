@@ -41,7 +41,7 @@ export interface LoadConfigOptions {
   /** Where problems are reported; defaults to {@link bootstrapConfigLogger}. */
   log?: ConfigProblemLogger;
   /**
-   * The upstream module bundle the grammar validates against (ADR-018) —
+   * The upstream module bundle the grammar validates against (ADR-017) —
    * injected by the entry point, never imported from `src/upstreams/`
    * here: config stays upstream-free.
    */

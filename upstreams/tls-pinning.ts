@@ -24,7 +24,7 @@
  *      `Response` the unpinned fetch path returns — relay semantics,
  *      SSE streaming included, are unchanged.
  *
- * With a configured outbound proxy (ADR-015) step 1 changes only where the
+ * With a configured outbound proxy (ADR-014) step 1 changes only where the
  * TCP connection comes from: `openConnectTunnel` (`proxy.ts`) opens a
  * `CONNECT host:port` tunnel through the http proxy and hands back the
  * socket, and the TLS handshake — hence the pin check — runs over that
@@ -202,7 +202,7 @@ export async function probePinnedLeaf(
 /** Options of one pinned upstream request beyond the request itself. */
 export interface PinnedRequestOptions {
   /**
-   * The http: proxy URL the upstream is reached through (ADR-015): the TCP
+   * The http: proxy URL the upstream is reached through (ADR-014): the TCP
    * connection comes from a `CONNECT host:port` tunnel through that proxy
    * (`openConnectTunnel`) instead of a direct `tls.connect`; the TLS
    * handshake and the pin check run over the tunnel. Absent → a direct
@@ -354,7 +354,7 @@ export async function pinnedUpstreamRequest(
  * Open the pinned upstream TLS connection and enforce the pin on it — the
  * connection is refused unless the served certificate's pin matches, before
  * any request data flows over it. Without a proxy the TLS socket connects
- * directly; with one (`proxy`, ADR-015) the TCP socket comes from a CONNECT
+ * directly; with one (`proxy`, ADR-014) the TCP socket comes from a CONNECT
  * tunnel through the proxy and the TLS handshake runs over it — the pin
  * check is the same either way, and still happens before any request byte.
  * Plain errors for timeouts, aborts, and network failures (unreachable

@@ -27,7 +27,7 @@ import { type GatewayEnv, createRebuildableRoutingTable } from "../gateway/route
 import { handleChatCompletions } from "./handlers/completions.ts";
 import { createSessionDirectory } from "../gateway/session-directory.ts";
 
-/** The descriptor bundle threaded through every view the tests build (ADR-018). */
+/** The descriptor bundle threaded through every view the tests build (ADR-017). */
 const MODULES = [openaiCompatibleModule];
 
 function redactedConfigView(config: Parameters<typeof redactedViewWithModules>[0]): ReturnType<typeof redactedViewWithModules> {
@@ -613,7 +613,7 @@ describe("POST /llm/v1/chat/completions and /llm/v1/completions", () => {
 });
 
 /* ------------------------------------------------------------------ */
-/* the canonical method table's JSON surface (ADR-019)                 */
+/* the canonical method table's JSON surface (ADR-018)                 */
 describe("gateway-generated errors", () => {
   test("404 model_not_found for an unconfigured alias — upstream never called", async () => {
     const { logger } = fakeLogger();
@@ -1035,7 +1035,7 @@ describe("load balancing", () => {
   });
 });
 
-describe("session affinity (ADR-025)", () => {
+describe("session affinity (ADR-024)", () => {
   function dualAlias(): ModelConfig {
     return {
       alias: "dual",
@@ -1213,7 +1213,7 @@ describe("session affinity (ADR-025)", () => {
   });
 
   /**
-   * The conversation-derived key (ADR-009 + src/gateway/conversation-key.ts):
+   * The conversation-derived key (ADR-024 + src/gateway/conversation-key.ts):
    * a chat request without `X-Session-Id` and without `user` derives its
    * affinity key from the `messages` history — the rolling-chain key of the
    * full input, probed against the minus-2/-3/-4 continuation candidates a
@@ -1356,7 +1356,7 @@ describe("session affinity (ADR-025)", () => {
     expect(upstreams.get("bravo")?.received).toHaveLength(0); // plain RR would have served two of these
   });
 
-  test("a models rebuild resets the route bindings but keeps the session id — the directory survives (ADR-013 D9)", async () => {
+  test("a models rebuild resets the route bindings but keeps the session id — the directory survives (ADR-012 D9)", async () => {
     const { logger, lines } = fakeLogger();
     const entries: UpstreamConfig[] = [
       { type: "openai-compatible", id: "alpha", baseUrl: "https://alpha.example/v1", apiKey: "sk-a" },
@@ -1403,7 +1403,7 @@ describe("session affinity (ADR-025)", () => {
     expect(upstreams.get("alpha")?.received).toHaveLength(1);
 
     // The rebuild swaps a fresh build: its balancer starts with NO bindings
-    // (ADR-013 D9) — while the directory keeps the turn → session mapping.
+    // (ADR-012 D9) — while the directory keeps the turn → session mapping.
     holder.rebuild([dualAlias()]);
 
     // A separately-keyed warm-up advances the fresh build's rotation (alpha),
@@ -1565,7 +1565,7 @@ describe("docs namespace: GET /docs and GET /docs/openapi.json", () => {
   });
 
   /**
-   * The twenty-five operation paths the artifact always describes — the document
+   * The fifteen operation paths the artifact always describes — the document
    * is deployment-independent: the auth actions belong to the interface
    * whether or not a given deployment enables the session gate (`:id`/
    * `:alias`/`:name` render as `{id}`/`{alias}`/`{name}` in the OpenAPI
@@ -1617,7 +1617,7 @@ describe("docs namespace: GET /docs and GET /docs/openapi.json", () => {
     };
     expect(document.openapi).toMatch(/^3\./);
     expect(document.info.title).toBe("llm-gateway");
-    // The artifact describes the full interface — all fourteen operations,
+    // The artifact describes the full interface — all twenty-four operations,
     // independent of this deployment's auth block: a static document is
     // deployment-independent, and the auth actions' own descriptions state
     // the auth.enabled condition.
@@ -1883,10 +1883,10 @@ describe("cross-cutting middleware", () => {
 });
 
 /* ------------------------------------------------------------------ */
-/* routing-pass retry (ADR-021)                                        */
+/* routing-pass retry (ADR-020)                                        */
 /* ------------------------------------------------------------------ */
 
-describe("routing-pass retry (ADR-021)", () => {
+describe("routing-pass retry (ADR-020)", () => {
   /** A fake pause: records every interval instead of awaiting it. */
   function recordingSleep(): { sleep: (ms: number) => Promise<void>; pauses: number[] } {
     const pauses: number[] = [];
@@ -2113,7 +2113,7 @@ describe("routing-pass retry (ADR-021)", () => {
     const solo = new FakeUpstream(entries[0] as UpstreamConfig, { respond });
     const registry = await UpstreamRegistry.create(entries, { "openai-compatible": () => solo }, logger);
     // The dispatch captures the rebuildable holder; a rebuild swaps the build
-    // the next request's policy read sees (ADR-013 hot-apply).
+    // the next request's policy read sees (ADR-012 hot-apply).
     const holder = createRebuildableRoutingTable([aliasTo("smart", "solo", "gpt-x")], registry);
     const bare = new Hono<GatewayEnv>();
     bare.post(

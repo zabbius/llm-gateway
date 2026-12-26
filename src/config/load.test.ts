@@ -53,7 +53,7 @@ const LOAD_PATH = join(import.meta.dir, "load.ts");
 const FIXTURES_PATH = join(import.meta.dir, "testing/descriptor-fixtures.ts");
 
 /**
- * Every load test validates through the injected fixture bundle (ADR-018):
+ * Every load test validates through the injected fixture bundle (ADR-017):
  * the grammar consumes descriptors, so the tests carry their own module —
  * never a hard-wired type registry.
  */
@@ -771,7 +771,7 @@ test("an absent affinity block normalizes to 3600 s / 4 messages", () => {
     sessionIdleSeconds: DEFAULT_SESSION_IDLE_SECONDS,
     continuationWindowMessages: DEFAULT_CONTINUATION_WINDOW_MESSAGES,
   });
-  // the pre-config derivation defaults (ADR-009, carried forward by ADR-025)
+  // the pre-config derivation defaults (ADR-024)
   expect(result.config.affinity).toEqual({ sessionIdleSeconds: 3600, continuationWindowMessages: 4 });
 });
 
@@ -1079,7 +1079,7 @@ test("a null required key is reported missing exactly like an absent one — at 
     // the entry's `type` is null — it resolves to no module, so the engine
     // reports the shell problems (type, id) and skips the per-type fields:
     // their grammar is the missing descriptor's, and guessing it would
-    // fabricate problems (ADR-018). Engine-owned blocks still report their
+    // fabricate problems (ADR-017). Engine-owned blocks still report their
     // missing keys above.
   ]);
 });
@@ -1316,7 +1316,7 @@ test("isValidTlsFingerprint and normalizeTlsFingerprint agree with the config-le
 });
 
 // ---------------------------------------------------------------------------
-// proxy — optional per-upstream outbound proxy (ADR-015)
+// proxy — optional per-upstream outbound proxy (ADR-014)
 // ---------------------------------------------------------------------------
 
 /** An upstream entry carrying the given `proxy` — absent when `undefined`. */
@@ -1448,7 +1448,7 @@ test("all problems of one config are collected, printed, and returned together",
     server: { listen: "localhost" }, // malformed server.listen
     upstreams: [
       // unknown key + unknown type + bad id — the type does not resolve to a
-      // module, so the entry's per-type fields are not guessed at (ADR-018);
+      // module, so the entry's per-type fields are not guessed at (ADR-017);
       // the known-type entries carry the grammar checks in their own tests
       { type: "azure", id: "Bad_ID", baseUrl: "ftp://x/v1", apiKey: "   ", retry: true, tlsFingerprint: "   ", proxy: "   " },
       // entry 1 is valid

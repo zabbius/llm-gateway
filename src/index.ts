@@ -1,35 +1,13 @@
 /**
- * The process entry point (specs/architecture/layers.md): the single place
- * that reads the config file, names concrete upstream classes, wires the
- * registry, builds the Hono app, and starts the listener. It constructs and
- * starts — it never serves requests itself.
- *
- * Startup order is fixed (specs/architecture/data-flow.md): config →
- * upstreams → registry → route inventory → app → listen. The registry's
- * `create()` awaits every upstream's `connect()` probe before resolving, so
- * the listener never accepts traffic before the registry is populated and
- * every probe has finished (ok or logged). A failed probe is a warning naming
- * the upstream's (type, id) — never fatal; the route inventory cross-check
- * that follows (specs/domains/routing.md) likewise only warns — every
- * startup finding here is data, never an abort.
- *
- * Failure reporting: an invalid config has already been fully reported to
- * stderr (one error line per problem, via src/config/load.ts) by the time
- * `loadConfigOrExit` exits with code 1 — before any port is bound. A missing
- * or unreadable TLS certificate/key file and a bind failure (port taken) are
- * logged and exit non-zero as well — also before any port is bound.
- *
- * Startup logging (specs/domains/observability.md, security-model.md
- * invariant 7): config loaded (path + upstream id/type pairs), per-upstream
- * probe results, listening address (with the fact of TLS — never the PEM
- * contents), shutdown. The raw config and key material are never logged.
- *
- * Shutdown (SIGINT/SIGTERM in production, `GatewayHandles.stop()` in tests
- * and embedding) runs in a fixed order too: the registry disposes every
- * upstream first — in config order, each instance's optional `dispose()` —
- * so a resource owned beyond a request (a `socks5://` proxy's bridge
- * listener, ADR-015) never outlives the gateway; only then does the
- * listener stop, aborting in-flight connections.
+ * The process entry point (specs/architecture/layers.md): the single place that
+ * reads the config file, names concrete upstream classes, wires the registry,
+ * builds the Hono app, and starts the listener — it never serves requests.
+ * Startup order is fixed (specs/architecture/data-flow.md): config → upstreams →
+ * registry → route inventory → app → listen; probe and inventory findings warn
+ * and never abort. Fatal before any port binds: a config `loadConfigOrExit`
+ * already reported to stderr, an unreadable TLS PEM, a bind failure. Startup
+ * logging follows specs/domains/observability.md (security-model.md invariant 7);
+ * shutdown runs registry.dispose() in config order before the listener stops.
  */
 import { loadConfigOrExit, resolveConfigPath } from "./config/load.ts";
 import type { GatewayUpstreamModule, NormalizedGatewayConfig } from "./config/schema.ts";
@@ -47,11 +25,11 @@ import type { GatewayEnv } from "./gateway/router.ts";
 import type { Hono } from "hono";
 import type pino from "pino";
 
-/** The concrete upstream module type the entry point's bundle carries (ADR-018). */
+/** The concrete upstream module type the entry point's bundle carries (ADR-017). */
 export type UpstreamModule = GatewayUpstreamModule<UpstreamFactory>;
 
 /**
- * The production module bundle (ADR-018) — the ONLY place the shipped
+ * The production module bundle (ADR-017) — the ONLY place the shipped
  * plugin set is named. Each module arrives complete from its own type
  * folder (`{ type, descriptor, factory }`): the config grammar validates
  * through `descriptor`, the registry constructs through `factory`, and an
@@ -61,12 +39,12 @@ export type UpstreamModule = GatewayUpstreamModule<UpstreamFactory>;
  */
 export const UPSTREAM_MODULES: readonly UpstreamModule[] = [openaiCompatibleModule, opencodeFreeModule];
 
-/** The bundle accessor production startup uses (ADR-018). */
+/** The bundle accessor production startup uses (ADR-017). */
 export function defaultUpstreamModules(): readonly UpstreamModule[] {
   return UPSTREAM_MODULES;
 }
 
-/** The bundle's factories as the registry's `type` → factory map (ADR-018). */
+/** The bundle's factories as the registry's `type` → factory map (ADR-017). */
 export function upstreamFactoriesOf(modules: readonly UpstreamModule[]): UpstreamFactories {
   return Object.fromEntries(modules.map((module) => [module.type, module.factory])) as UpstreamFactories;
 }
@@ -78,7 +56,7 @@ export type GatewayServer = ReturnType<typeof Bun.serve>;
 /** A running gateway: the wired pieces plus the listener, and how to stop it. */
 export interface GatewayHandles {
   readonly config: NormalizedGatewayConfig;
-  /** The runtime configuration store (ADR-013): `config` reflects its state after any management mutation. */
+  /** The runtime configuration store (ADR-012): `config` reflects its state after any management mutation. */
   readonly configStore: ConfigStore;
   readonly registry: UpstreamRegistry;
   readonly app: Hono<GatewayEnv>;
@@ -101,7 +79,7 @@ export interface StartGatewayOptions {
    */
   configPath?: string;
   /**
-   * Overrides the upstream module bundle (ADR-018) — tests inject a
+   * Overrides the upstream module bundle (ADR-017) — tests inject a
    * bundle with their own descriptors; production startup never passes
    * this. The grammar validates upstream entries against the bundle's
    * descriptors, the registry constructs through its factories.
@@ -173,7 +151,7 @@ async function readTlsFileOrExit(
  * when the configured address cannot be bound.
  */
 export async function startGateway(options: StartGatewayOptions = {}): Promise<GatewayHandles> {
-  // [1][2] Load + validate against the injected module bundle (ADR-018).
+  // [1][2] Load + validate against the injected module bundle (ADR-017).
   // `loadConfigOrExit` reports every problem (one error line each, sync
   // stderr) and exits 1 before anything is bound.
   const modules = options.modules ?? defaultUpstreamModules();
@@ -245,7 +223,7 @@ export async function startGateway(options: StartGatewayOptions = {}): Promise<G
   // validated credential slices separately (ADR-007 session, ADR-007 client
   // Bearer) — the only path by which password hash or client apiKeys reach
   // the HTTP layer; the redacted view never carries them. The runtime
-  // configuration store (ADR-013 D1) wires the management CRUD: mutations
+  // configuration store (ADR-012 D1) wires the management CRUD: mutations
   // validate → persist → apply against the same config file this startup
   // loaded, and reads serve the store's redacted view (masks only).
   const configStore = new ConfigStore(config, configPath, modules);
@@ -308,7 +286,7 @@ export async function startGateway(options: StartGatewayOptions = {}): Promise<G
     logger,
     stop: () => {
       // Dispose first: every upstream releases what it owns beyond a request
-      // (a socks5 bridge's listener, ADR-015) while the gateway is still
+      // (a socks5 bridge's listener, ADR-014) while the gateway is still
       // whole; only then do in-flight connections abort with the listener.
       registry.dispose();
       server.stop(true);

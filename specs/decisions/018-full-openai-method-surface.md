@@ -1,4 +1,4 @@
-# ADR-019: The canonical method surface — the completion pair through one shared pipeline
+# ADR-018: The canonical method surface — the completion pair through one shared pipeline
 
 ## Status
 
@@ -12,7 +12,7 @@ The question stays the one this decision originally answered: how does the serve
 
 ## Decision
 
-- **D1 — Full-pipeline extension.** Every method on the surface crosses the whole pipeline: the client route mounts under `/llm/v1` behind the client Bearer gate ([ADR-007](./007-gateway-auth.md)), the dispatch resolves the alias and enforces the per-client ACL ([ADR-008](./008-alias-table-routing.md)), selects a route with failover and session affinity ([ADR-009](./009-session-affinity.md)), rewrites `model` to the selected route's provider-native model, and forwards through the unchanged `Upstream.forward()` contract. No method gets a special-purpose path around the pipeline; a method's only per-method knowledge is its table entry.
+- **D1 — Full-pipeline extension.** Every method on the surface crosses the whole pipeline: the client route mounts under `/llm/v1` behind the client Bearer gate ([ADR-007](./007-gateway-auth.md)), the dispatch resolves the alias and enforces the per-client ACL ([ADR-008](./008-alias-table-routing.md)), selects a route with failover and session affinity ([ADR-024](./024-persistent-derived-session-ids.md)), rewrites `model` to the selected route's provider-native model, and forwards through the unchanged `Upstream.forward()` contract. No method gets a special-purpose path around the pipeline; a method's only per-method knowledge is its table entry.
 - **D2 — The canonical method table** (`upstreams/methods.ts`) **is the single registry of the surface.** Per method: `path` (the `/llm/v1` suffix and the upstream path relative to `baseUrl` are the same string — the LLM namespace mirrors the upstream `/v1`) and `httpMethod`. The table is frozen shared vocabulary with no imports; client routes, the dispatch and the upstream contract consume it. Nothing outside the table is routed — an unknown path answers the envelope 404.
 - **D3 — Method set = the completion pair.** `chat/completions` and `completions`, both POST, both JSON bodies carrying a required `model` field. The previously adopted embeddings, moderations, responses, reasoning, image and audio methods are not on the surface: they are not in the table, not routed, and answer the envelope 404 like any unknown path — as do the always-deferred group-C management objects (files, fine-tuning, batches).
 - **D4 — Every adopted method is model-scoped.** Both request schemas carry `model` (required), so alias resolution and the model rewrite apply uniformly.
@@ -54,5 +54,5 @@ Negative:
 - [upstream-contract.md](../domains/upstreams/upstream-contract.md) — the contract this ADR shapes: the table reference, the dialect/SSE language
 - [gateway-upstream.md](../contracts/gateway-upstream.md) — the mirrored boundary contract
 - [client-gateway.md](../contracts/client-gateway.md) — the client surface the table mounts onto (Bearer gate, error envelope, streaming rules)
-- [ADR-007](./007-gateway-auth.md), [ADR-008](./008-alias-table-routing.md), [ADR-009](./009-session-affinity.md) — the pipeline every table method crosses
+- [ADR-007](./007-gateway-auth.md), [ADR-008](./008-alias-table-routing.md), [ADR-024](./024-persistent-derived-session-ids.md) — the pipeline every table method crosses
 - [ADR-005](./005-gateway-surface-namespace.md) — the `/llm/v1` namespace the table's paths mount under

@@ -1,13 +1,13 @@
 /**
- * Typed access to the gateway's management surface (ADR-013 — the
+ * Typed access to the gateway's management surface (ADR-012 — the
  * mutation-capable boundary, specs/contracts/gateway-management.md) — the
  * only gateway calls the SPA makes: the slim session-gated mount probe
- * (`GET /api/status`, ADR-013 D3), the three CRUD collections (upstreams,
+ * (`GET /api/status`, ADR-012 D3), the three CRUD collections (upstreams,
  * model aliases, clients), the operator-triggered live model listing
- * (`GET /api/upstreams/:id/models`, ADR-010 as amended by ADR-010 —
+ * (`GET /api/upstreams/:id/models`, ADR-009 as amended by ADR-009 —
  * `?discover=1` folds the metadata-slice swap into the listing), the
  * operator-triggered TLS fingerprint probe (`POST /api/tls-fingerprint`,
- * ADR-017), plus the auth actions (`POST /api/login`, `POST /api/logout`,
+ * ADR-016), plus the auth actions (`POST /api/login`, `POST /api/logout`,
  * ADR-007).
  *
  * Response shapes mirror the wire contract; the session cookie is HttpOnly
@@ -19,11 +19,11 @@
  */
 
 /** The fixed credential mask the redacted views serve — display fact only,
- * never an acceptable credential on a write (ADR-013 D7 rejects it). */
+ * never an acceptable credential on a write (ADR-012 D7 rejects it). */
 export const CONFIGURED_MASK = "[Configured]";
 
 /* ------------------------------------------------------------------ *
- * `GET /api/status` — the session-gated mount probe (ADR-013 D3).
+ * `GET /api/status` — the session-gated mount probe (ADR-012 D3).
  * ------------------------------------------------------------------ */
 
 /**
@@ -49,17 +49,17 @@ export interface GatewayStatus {
  * store's redacted view: credentials and the TLS pin are the fixed mask
  * literal (or JSON null when the pin is absent), never the values. The
  * `proxy` is served verbatim (null = a direct connection) — it is not key
- * material, the grammar forbids userinfo in a proxy URL (ADR-015). The
- * probe fields ride the rows on the boundary's inventory read (ADR-013 D3's
+ * material, the grammar forbids userinfo in a proxy URL (ADR-014). The
+ * probe fields ride the rows on the boundary's inventory read (ADR-012 D3's
  * re-homed probe outcome); the SPA renders them when present.
  *
  * The type is a discriminated union over the config entry's `type`
- * (ADR-018): one per-type view per implementation, each mirroring that
+ * (ADR-017): one per-type view per implementation, each mirroring that
  * type's descriptor grammar — a new upstream type widens the union.
  */
 export type ManagedUpstream = OpenAICompatibleUpstreamView | OpenCodeFreeUpstreamView;
 
-/** The redacted read of one `openai-compatible` upstream (ADR-018). */
+/** The redacted read of one `openai-compatible` upstream (ADR-017). */
 export interface OpenAICompatibleUpstreamView {
   /** Implementation discriminator, mirrors the config entry's `type`. */
   readonly type: "openai-compatible";
@@ -69,11 +69,11 @@ export interface OpenAICompatibleUpstreamView {
   /** Always the fixed mask literal — presence visible, value never. */
   readonly apiKey: string;
   /** Verbatim, not secret — a pin is publicly derivable from the
-   * upstream's own certificate (ADR-017); null when absent. */
+   * upstream's own certificate (ADR-016); null when absent. */
   readonly tlsFingerprint: string | null;
   /** The outbound proxy URL verbatim — `http://host:port` or
    * `socks5://host:port`; null when the upstream connects directly
-   * (ADR-015). Not masked: the grammar admits no credentials in it. */
+   * (ADR-014). Not masked: the grammar admits no credentials in it. */
   readonly proxy: string | null;
   /** The upstream's probe outcome ("ok" | "failed") when the row carries it. */
   readonly probe?: "ok" | "failed";
@@ -82,9 +82,9 @@ export interface OpenAICompatibleUpstreamView {
 }
 
 /**
- * The redacted read of one `opencode-free` upstream (ADR-018): the
+ * The redacted read of one `opencode-free` upstream (ADR-017): the
  * submodule-mounted type's grammar — the engine shell plus the type's one
- * per-type field, the optional outbound `proxy` (ADR-015) — plus the
+ * per-type field, the optional outbound `proxy` (ADR-014) — plus the
  * probe-outcome rider.
  */
 export interface OpenCodeFreeUpstreamView {
@@ -93,7 +93,7 @@ export interface OpenCodeFreeUpstreamView {
   readonly id: string;
   /** The outbound proxy URL verbatim — `http://host:port` or
    * `socks5://host:port`; null when the upstream connects directly
-   * (ADR-015). Not masked: the grammar admits no credentials in it. */
+   * (ADR-014). Not masked: the grammar admits no credentials in it. */
   readonly proxy: string | null;
   /** The upstream's probe outcome ("ok" | "failed") when the row carries it. */
   readonly probe?: "ok" | "failed";
@@ -114,7 +114,7 @@ export interface UpstreamProbeReport {
 }
 
 /** The create/update answer: the entry as it now reads (the credential
- * masked, the pin/proxy verbatim — ADR-017), plus the blocking probe's
+ * masked, the pin/proxy verbatim — ADR-016), plus the blocking probe's
  * outcome — data, not a gate (D8). */
 export interface UpstreamWriteResponse {
   readonly upstream: ManagedUpstream;
@@ -125,7 +125,7 @@ export interface UpstreamWriteResponse {
  * The create/update request body — the config entry's grammar, one write
  * policy for its three credential-class keys. An absent key keeps the
  * stored value on update (`apiKey` is required on create, D7). The two
- * optional keys — `tlsFingerprint` and `proxy` (ADR-015) — take `null` or
+ * optional keys — `tlsFingerprint` and `proxy` (ADR-014) — take `null` or
  * `""` as the same clear signal (no pin / a direct connection); a `proxy`
  * value is an `http://` or `socks5://` URL with an explicit port and no
  * userinfo. `apiKey` is the exception: a required credential can never be
@@ -135,21 +135,21 @@ export interface UpstreamWriteResponse {
  * `400` whitespace-only problem and the `[Configured]` mask is rejected
  * (D7), so the SPA trims before it decides: `apiKey` and `proxy` ride the
  * body only when filled, while `tlsFingerprint` — the view serves the pin
- * honestly (ADR-017) — is always sent trimmed, an emptied field being the
+ * honestly (ADR-016) — is always sent trimmed, an emptied field being the
  * explicit `""` clear. A JSON `null` on any other key is the key
  * not set — it reads exactly as if omitted (a `null` required key is
  * reported missing).
  *
  * The type is a discriminated union over the config entry's `type`
- * (ADR-018): one per-type write body per implementation, each mirroring
+ * (ADR-017): one per-type write body per implementation, each mirroring
  * that type's descriptor grammar — a new upstream type widens the union.
  */
 export type UpstreamWriteRequest = OpenAICompatibleUpstreamWriteRequest | OpenCodeFreeUpstreamWriteRequest;
 
 /**
- * The create/update body of one `opencode-free` upstream (ADR-018): the
+ * The create/update body of one `opencode-free` upstream (ADR-017): the
  * engine shell — `type`, `id` required — plus the type's one per-type key,
- * the optional `proxy` (ADR-015), with the pin-like wire grammar: absent
+ * the optional `proxy` (ADR-014), with the pin-like wire grammar: absent
  * keeps the stored value on update, `null` or `""` clears it to a direct
  * connection; any other key is rejected by the store's strict-key pass.
  */
@@ -157,11 +157,11 @@ export interface OpenCodeFreeUpstreamWriteRequest {
   readonly type: "opencode-free";
   readonly id: string;
   /** Absent keeps the stored proxy (a direct connection on create); `null`
-   * or `""` clears it to a direct connection (ADR-015). */
+   * or `""` clears it to a direct connection (ADR-014). */
   readonly proxy?: string | null;
 }
 
-/** The create/update body of one `openai-compatible` upstream (ADR-018). */
+/** The create/update body of one `openai-compatible` upstream (ADR-017). */
 export interface OpenAICompatibleUpstreamWriteRequest {
   readonly type: "openai-compatible";
   readonly id: string;
@@ -172,7 +172,7 @@ export interface OpenAICompatibleUpstreamWriteRequest {
   /** Absent keeps the stored pin (none on create); `null` or `""` clears it. */
   readonly tlsFingerprint?: string | null;
   /** Absent keeps the stored proxy (a direct connection on create); `null`
-   * or `""` clears it to a direct connection (ADR-015). */
+   * or `""` clears it to a direct connection (ADR-014). */
   readonly proxy?: string | null;
 }
 
@@ -224,7 +224,7 @@ export interface AliasLimits {
   readonly output: number | null;
 }
 
-/** The routing-retry policy of an alias entry (ADR-021) — null when absent;
+/** The routing-retry policy of an alias entry (ADR-020) — null when absent;
  * a present block always carries `retries` (the read mirror, like limits). */
 export interface AliasRetry {
   readonly retries: number;
@@ -333,7 +333,7 @@ export interface ClientDeleteResponse {
 
 /* ------------------------------------------------------------------ *
  * `GET /api/upstreams/:id/models` — the operator-triggered live listing
- * (ADR-010), preserved verbatim.
+ * (ADR-009), preserved verbatim.
  * ------------------------------------------------------------------ */
 
 /** One provider-native model entry of a live listing (unprefixed ids). */
@@ -346,7 +346,7 @@ export interface UpstreamModel {
 }
 
 /**
- * The `GET /api/upstreams/:id/models` body (ADR-010) — one live upstream
+ * The `GET /api/upstreams/:id/models` body (ADR-009) — one live upstream
  * listing: the named upstream's current provider-native catalog plus the
  * ISO-8601 instant the gateway completed the fetch.
  */
@@ -361,7 +361,7 @@ export interface UpstreamModels {
 
 /* ------------------------------------------------------------------ *
  * `POST /api/tls-fingerprint` — the operator-triggered TLS fingerprint
- * probe (ADR-017): a bare TLS handshake against the body's https URL —
+ * probe (ADR-016): a bare TLS handshake against the body's https URL —
  * no HTTP request, no credentials — answered with the served leaf
  * certificate's SPKI pin, the exact string the upstream editor's
  * `tlsFingerprint` field takes (ADR-004).
@@ -373,7 +373,7 @@ export interface TlsFingerprintProbeRequest {
 }
 
 /**
- * The `POST /api/tls-fingerprint` body (ADR-017). `pin` is
+ * The `POST /api/tls-fingerprint` body (ADR-016). `pin` is
  * `base64(SHA-256(SPKI DER))` of the served leaf certificate — a publicly
  * derivable fact, served verbatim (the `[Configured]` masking rule governs
  * stored credentials, not this answer). A `400` (the wire grammar: the url
@@ -455,7 +455,7 @@ async function send<T>(method: string, path: string, body: unknown): Promise<T> 
  * Helpers — one per management route, grouped by collection.
  * ------------------------------------------------------------------ */
 
-/** The slim session-gated mount probe (`GET /api/status`, ADR-013 D3). */
+/** The slim session-gated mount probe (`GET /api/status`, ADR-012 D3). */
 export function fetchStatus(): Promise<GatewayStatus> {
   return request<GatewayStatus>("/api/status");
 }
@@ -502,7 +502,7 @@ export function deleteUpstream(id: string): Promise<UpstreamDeleteResponse> {
 
 /**
  * Fetch an upstream's live model list (`GET /api/upstreams/:id/models`,
- * ADR-010 as amended by ADR-010) — one of the boundary's operator-triggered
+ * ADR-009 as amended by ADR-009) — one of the boundary's operator-triggered
  * request-time upstream contacts, triggered only by this explicit call.
  * With `discover: true` the fetched catalog swaps the upstream's metadata
  * slice wholesale before the answer (retain-last-good on failure — the
@@ -520,7 +520,7 @@ export function fetchUpstreamModels(
 
 /**
  * Probe an https endpoint's TLS fingerprint (`POST /api/tls-fingerprint`,
- * ADR-017): the gateway performs a bare TLS handshake against `url` — the
+ * ADR-016): the gateway performs a bare TLS handshake against `url` — the
  * form's current `baseUrl`, saved or not — and answers the SPKI pin the
  * upstream editor's Get button fills the `tlsFingerprint` field with.
  * The probe is direct-connection only and touches nothing: no HTTP request,

@@ -1,7 +1,7 @@
 /**
  * The route balancer (specs/domains/load-balancing.md): per-alias strategy
  * schedules, selection, in-memory per-route health, and the session-affinity
- * map (ADR-025). Dependencies point downward only
+ * map (ADR-024). Dependencies point downward only
  * (specs/architecture/layers.md): config vocabulary type-only, upstreams
  * exclusively through the interface and the registry.
  */
@@ -19,7 +19,7 @@ export const ROUTE_FAILURE_THRESHOLD = 3;
 export const ROUTE_COOLDOWN_MS = 30_000;
 
 /** Session→route bindings the affinity map holds at most, LRU-evicted, across
- *  all aliases (ADR-025) — client-supplied keys cannot grow it without bound. */
+ *  all aliases (ADR-024) — client-supplied keys cannot grow it without bound. */
 export const AFFINITY_MAX_ENTRIES = 10_000;
 
 /** Injectable knobs — tests pin `now`, the threshold, the cooldown, and the affinity bound. */
@@ -59,7 +59,7 @@ export interface RouteBalancer {
    *  dispatch answers 404; pure, reads no state (specs/domains/load-balancing.md). */
   routesOf(alias: string): readonly ModelRouteConfig[] | null;
   /** Pick the next eligible route — an eligible affinity binding (the
-   *  session id's bound route, ADR-025) wins first, else the strategy scan
+   *  session id's bound route, ADR-024) wins first, else the strategy scan
    *  skips tried and unhealthy slots; null → nothing eligible, the dispatch
    *  answers `503` and the rotation pointer stays untouched
    *  (load-balancing.md, Flow). The key is exact: continuation matching
@@ -67,7 +67,7 @@ export interface RouteBalancer {
   select(alias: string, tried?: ReadonlySet<string>, affinityKey?: string): RouteSelection | null;
   /** Record one attempt's outcome — the only state-mutating call: health
    *  bookkeeping plus the affinity lifecycle (bind/re-bind on success, release
-   *  a binding naming the failed route — ADR-025,
+   *  a binding naming the failed route — ADR-024,
    *  specs/domains/load-balancing.md). */
   report(
     selection: RouteSelection,
@@ -294,7 +294,7 @@ export function createRouteBalancer(
       const at = now();
       const count = schedule.slots.length;
 
-      // Session affinity (ADR-025): a live binding naming an eligible slot
+      // Session affinity (ADR-024): a live binding naming an eligible slot
       // wins before the strategy scan. The key is the session id the session
       // directory resolved for this turn — an exact composite, nothing to
       // probe: continuation matching lives in the directory. An ineligible
@@ -389,7 +389,7 @@ export function createRouteBalancer(
         return;
       }
       const at = now();
-      // Per-route error cooldown (ADR-020, config `errorCooldownSeconds`):
+      // Per-route error cooldown (ADR-019, config `errorCooldownSeconds`):
       // EVERY failed attempt closes the route on the FIRST failure for the
       // interval, before any threshold logic; 0 falls through to the built-in
       // threshold health, where quota refusals poison nothing.

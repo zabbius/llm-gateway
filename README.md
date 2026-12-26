@@ -12,20 +12,20 @@ MVP scope implemented:
 - `GET /llm/v1/models` — the gateway's alias catalog ([ADR-008](specs/decisions/alias-table-routing.md)),
   client-scoped when a `clients` block is configured; `GET /llm/v1/models/:alias` serves one entry of
   the same catalog; no upstream contact
-- The OpenAI method surface ([ADR-019](specs/decisions/full-openai-method-surface.md)) — twelve model-scoped
+- The OpenAI method surface ([ADR-018](specs/decisions/full-openai-method-surface.md)) — twelve model-scoped
   POST methods through one shared dispatch: `chat/completions`, `completions`, `embeddings`, `moderations`,
   `responses`, `reasoning`, `images/generations`, `audio/speech` (JSON bodies) and `images/edits`, `images/variations`,
   `audio/transcriptions`, `audio/translations` (multipart forms) — the model alias resolves through the config
   `models` table to a balance-selected route and the `model` field / form part is rewritten to the route's
   provider-native model; SSE streaming passes through chunk-by-chunk, no buffering
-- Two upstream types ([ADR-018](specs/decisions/per-type-upstream-configs.md)), registered in the entry
+- Two upstream types ([ADR-017](specs/decisions/per-type-upstream-configs.md)), registered in the entry
   point's module bundle: `openai-compatible` — a pure proxy to any OpenAI-compatible REST API (Bearer auth,
   header whitelist, fixed timeouts, optional `tlsFingerprint` TLS SPKI pinning, optional per-upstream outbound
-  `proxy` — `http://` or `socks5://`, ADR-015; upstream 4xx/5xx relayed as-is) — and `opencode-free` (the git
+  `proxy` — `http://` or `socks5://`, ADR-014; upstream 4xx/5xx relayed as-is) — and `opencode-free` (the git
   submodule `upstreams/opencode-free/`): lists the opencode.ai free-models catalog and relays `chat/completions`
   over the free tier's wire contract (the minted `ses_…` session pool, slim tools merged into every body, the
   `<env>`-span normalization, conversation attribution, a 429 exhaustion short-circuit; every other path answers
-  the `501 not_implemented` envelope); its one config field is the optional ADR-015 outbound `proxy`
+  the `501 not_implemented` envelope); its one config field is the optional ADR-014 outbound `proxy`
 - JSON config with total validation; pino logging to stderr with credential redaction
 - Management auth (stage 1): a config-backed cookie session gates `/api/*` — the SPA shows a
   login card ([ADR-007](specs/decisions/gateway-auth.md))
@@ -35,24 +35,24 @@ MVP scope implemented:
   `models` aliases — unknown alias 404, registered but not allowed 403 ([ADR-008](specs/decisions/alias-table-routing.md));
   without the block the surface stays open and the loopback bind is the protection
 - Static SPA served at `/ui/*` when `web/dist` exists (`/` redirects to `/ui`)
-- Alias model metadata ([ADR-011](specs/decisions/alias-model-metadata.md)): context/output limits and capability flags
+- Alias model metadata ([ADR-010](specs/decisions/alias-model-metadata.md)): context/output limits and capability flags
   detected from upstream `/models` listings (LM Studio's native API included), aggregated per alias —
   min-rule limits, strict-AND capabilities — with the optional per-alias `limits` block, projected onto
   `GET /llm/v1/models` entries (optional `limit`/`capabilities`/`modalities`) and the `meta` aggregate on
   `GET /api/models`; advisory data the gateway never enforces, refreshed on operator demand via the live
-  listing's `discover=1` variant ([ADR-010](specs/decisions/management-live-model-listing.md)) and the
+  listing's `discover=1` variant ([ADR-009](specs/decisions/management-live-model-listing.md)) and the
   CRUD's synchronous probes
-- Runtime management CRUD ([ADR-013](specs/decisions/runtime-management-crud.md)): create/update/delete
+- Runtime management CRUD ([ADR-012](specs/decisions/runtime-management-crud.md)): create/update/delete
   upstreams, model aliases, and clients over the session-gated API — every mutation validates with the
   startup grammar, writes `config.json` back (temp file + atomic rename), and hot-applies into the running
   gateway without a restart; deletes of referenced resources answer `409 resource_in_use`
-- `/docs` surface ([ADR-012](specs/decisions/openapi-docs-surface.md)): the build-time OpenAPI document
+- `/docs` surface ([ADR-011](specs/decisions/openapi-docs-surface.md)): the build-time OpenAPI document
   at `GET /docs/openapi.json` (`bun run apidocs`) and the Swagger UI shell at `GET /docs`
 
 Not in the MVP yet: upstream types beyond the two shipped ones, request/response
 transformation beyond the model-id rewrite and the `opencode-free` relay's own free-tier
 body adaptation, and the file-management / fine-tuning / batch
-methods ([ADR-019](specs/decisions/full-openai-method-surface.md) group C — deferred:
+methods ([ADR-018](specs/decisions/full-openai-method-surface.md) group C — deferred:
 not routed, answered by the envelope 404).
 
 ## Requirements
@@ -112,7 +112,7 @@ in sync with the schema by `src/config/example.test.ts` (field descriptions and 
 | `server.maxRequestBodyBytes` | integer (bytes) | `4194304` (4 MiB) | Request-body cap: every parsed JSON body (LLM surface and login alike) is read under it, an over-limit body is answered `413 request_too_large` before parsing; schema-bounded at `67108864` (64 MiB) |
 | `auth` | object | — (no `auth` block → the management surface is ungated) | Management auth: `enabled` (boolean, required in the block), `user` + `passwordHash` (required when enabled) — see "Management auth" below |
 | `clients` | array | — (no `clients` block → no client is configured, the LLM surface is ungated) | Client credentials: each entry has `name` (unique), `apiKey` (non-empty; never logged), `models` (aliases this client may address — every entry must name a defined `models[].alias`); a configured block enables the client Bearer gate on `/llm/v1/*` ("Client auth" below) |
-| `models` | array | — (no `models` block → no alias is configured) | Aliased, load-balanced models: each entry has `alias` (unique, client-facing model id, never `/`), `routes` (each: `upstream` naming an existing upstream id, `model`, optional `weight`), `balance.strategy` (`round-robin` or `weighted-round-robin` — weights required on every route under the weighted strategy), optional `limits` (`context` / `output` positive integers in tokens — the operator's ground truth, folded into the alias's advertised limits by min, [ADR-011](specs/decisions/alias-model-metadata.md)) |
+| `models` | array | — (no `models` block → no alias is configured) | Aliased, load-balanced models: each entry has `alias` (unique, client-facing model id, never `/`), `routes` (each: `upstream` naming an existing upstream id, `model`, optional `weight`), `balance.strategy` (`round-robin` or `weighted-round-robin` — weights required on every route under the weighted strategy), optional `limits` (`context` / `output` positive integers in tokens — the operator's ground truth, folded into the alias's advertised limits by min, [ADR-010](specs/decisions/alias-model-metadata.md)) |
 | `logLevel` | `trace`, `debug`, `info`, `warning`, `error`, `none` | `info` | `none` silences logging entirely |
 | `upstreams` | array | — (required) | At least one entry; `id` unique, `^[a-z0-9][a-z0-9-]*$` — never `/` |
 
@@ -123,7 +123,7 @@ cut, no alias).
 
 Each upstream entry: `type` (registered: `openai-compatible`, `opencode-free`) and `id`
 (unique, `^[a-z0-9][a-z0-9-]*$`). The rest of the field set is the type's own
-([ADR-018](specs/decisions/per-type-upstream-configs.md)): `openai-compatible` carries
+([ADR-017](specs/decisions/per-type-upstream-configs.md)): `openai-compatible` carries
 `baseUrl` (absolute http(s) URL including the API root, e.g. `https://api.openai.com/v1`; one trailing slash
 is stripped), `apiKey` (non-empty; sent to the provider API as the Bearer credential only),
 optional `tlsFingerprint` (TLS SPKI pin — see "TLS pinning" below) and optional `proxy`
@@ -196,7 +196,7 @@ Rules the config grammar enforces at startup and again on every runtime mutation
 
 A proxy that refuses or fails the connection surfaces as `502 upstream_proxy_error`; a proxy
 that is merely unreachable or times out is `504 upstream_timeout`, like any unreachable
-upstream. Details: `specs/decisions/per-upstream-outbound-proxy.md` (ADR-015),
+upstream. Details: `specs/decisions/per-upstream-outbound-proxy.md` (ADR-014),
 `specs/domains/upstreams/openai-compatible.md`.
 
 ### TLS listener (HTTPS)
@@ -328,7 +328,7 @@ Details: [ADR-007](specs/decisions/gateway-auth.md),
 With a session cookie, the same authenticated surface that reports on the gateway
 reconfigures it — every mutation is validated with the startup grammar, persisted to
 `config.json` (temp file + atomic rename), and hot-applied without a restart
-([ADR-013](specs/decisions/runtime-management-crud.md)):
+([ADR-012](specs/decisions/runtime-management-crud.md)):
 
 ```sh
 # create an upstream (the provider is probed synchronously; a failed probe is data, not a cancellation)
@@ -347,27 +347,27 @@ curl -b cookies.txt http://127.0.0.1:8080/api/models
 Deletes of referenced resources answer `409 resource_in_use` — an upstream named by a model
 route, a client whose alias ACL names a model, a model alias itself; resolve the references
 in the order you choose. The machine-readable mirror of the whole surface lives at
-`GET /docs/openapi.json` ([ADR-012](specs/decisions/openapi-docs-surface.md)).
+`GET /docs/openapi.json` ([ADR-011](specs/decisions/openapi-docs-surface.md)).
 
 ## Endpoints
 
 | Method | Path | Behavior |
 | --- | --- | --- |
-| `GET` | `/llm/v1/models` | The alias catalog: `{ id: alias, object: "model", created: <process start>, owned_by: "llm-gateway" }`, scoped to the client's aliases when clients are configured; entries gain optional `limit` / `capabilities` / `modalities` when the alias's detected metadata knows a dimension ([ADR-011](specs/decisions/alias-model-metadata.md)) |
-| `POST` | `/llm/v1/chat/completions` | Alias resolved to a balance-selected route; `body.model` rewritten to the route's upstream model; session affinity keyed by `X-Session-Id`, then `user`, else derived from the conversation history ([ADR-009](specs/decisions/session-affinity.md)); SSE streaming passthrough |
+| `GET` | `/llm/v1/models` | The alias catalog: `{ id: alias, object: "model", created: <process start>, owned_by: "llm-gateway" }`, scoped to the client's aliases when clients are configured; entries gain optional `limit` / `capabilities` / `modalities` when the alias's detected metadata knows a dimension ([ADR-010](specs/decisions/alias-model-metadata.md)) |
+| `POST` | `/llm/v1/chat/completions` | Alias resolved to a balance-selected route; `body.model` rewritten to the route's upstream model; session affinity keyed by `X-Session-Id`, then `user`, else derived from the conversation history ([ADR-024](specs/decisions/session-affinity.md)); SSE streaming passthrough |
 | `POST` | `/llm/v1/completions` | Same dispatch |
 | `GET` | `/llm/v1/models/:alias` | One catalog entry — byte-for-byte the list's item for the alias (metadata projection included); unknown alias `404 model_not_found`, an alias outside the client's ACL `403` — existence ≠ permission ([ADR-008](specs/decisions/alias-table-routing.md)); no upstream contact |
-| `POST` | `/llm/v1/embeddings`, `/llm/v1/moderations`, `/llm/v1/images/generations`, `/llm/v1/audio/speech`, `/llm/v1/responses`, `/llm/v1/reasoning` | The canonical method table's JSON methods ([ADR-019](specs/decisions/full-openai-method-surface.md)): the same dispatch as the completions — alias resolution, per-client ACL, balancing/failover, session affinity, `body.model` rewrite; the upstream path mirrors the client route under the upstream `baseUrl` |
-| `POST` | `/llm/v1/images/edits`, `/llm/v1/images/variations`, `/llm/v1/audio/transcriptions`, `/llm/v1/audio/translations` | The method table's multipart branch ([ADR-019](specs/decisions/full-openai-method-surface.md) D6): the `multipart/form-data` body is buffered under the same request-body cap (over-limit `413 request_too_large` before any parse or upstream contact; a missing or empty `model` part `400`), the `model` part is rewritten per failover attempt and the form rebuilt at a fresh gateway boundary — every other part byte-for-byte, the client's boundary never crosses |
+| `POST` | `/llm/v1/embeddings`, `/llm/v1/moderations`, `/llm/v1/images/generations`, `/llm/v1/audio/speech`, `/llm/v1/responses`, `/llm/v1/reasoning` | The canonical method table's JSON methods ([ADR-018](specs/decisions/full-openai-method-surface.md)): the same dispatch as the completions — alias resolution, per-client ACL, balancing/failover, session affinity, `body.model` rewrite; the upstream path mirrors the client route under the upstream `baseUrl` |
+| `POST` | `/llm/v1/images/edits`, `/llm/v1/images/variations`, `/llm/v1/audio/transcriptions`, `/llm/v1/audio/translations` | The method table's multipart branch ([ADR-018](specs/decisions/full-openai-method-surface.md) D6): the `multipart/form-data` body is buffered under the same request-body cap (over-limit `413 request_too_large` before any parse or upstream contact; a missing or empty `model` part `400`), the `model` part is rewritten per failover attempt and the form rebuilt at a fresh gateway boundary — every other part byte-for-byte, the client's boundary never crosses |
 | `GET` | `/api/status` | The mount probe `{ status: "ok", authenticated }` — session-gated when `auth.enabled` (see "Management auth") |
-| `GET` | `/api/upstreams`, `/api/models`, `/api/clients` | The CRUD collection reads: every configured entry in config order, credentials masked as `[Configured]`; `/api/models` entries carry the `meta` aggregate ([ADR-011](specs/decisions/alias-model-metadata.md)) |
-| `POST` | `/api/upstreams`, `/api/models`, `/api/clients` | Create: validated with the startup grammar, persisted to `config.json` (temp file + atomic rename), hot-applied without a restart ([ADR-013](specs/decisions/runtime-management-crud.md)); an upstream create/update probes the provider synchronously within the startup budget — a failed probe is reported as data, the mutation still lands |
-| `PUT` | `/api/upstreams/:id`, `/api/models/:alias`, `/api/clients/:name` | Update: the same validate → persist → apply pass; the optional values follow one grammar ([ADR-016](specs/decisions/uniform-optional-value-write-policy.md)): an absent `apiKey` / `tlsFingerprint` / `proxy` keeps the stored one; `null` or `""` clears `tlsFingerprint` / `proxy` (a direct connection for `proxy`) but is refused with `400 cannot be cleared` on the required `apiKey`; a whitespace-only value is a `400`; the mask literal `[Configured]` is rejected as a value |
-| `DELETE` | `/api/upstreams/:id`, `/api/models/:alias`, `/api/clients/:name` | Delete: a target referenced by live configuration answers `409 resource_in_use` and nothing is removed with it — the API cascades nothing; the SPA previews the consequence list and runs the ordered chain of ordinary CRUD calls after the operator confirms ([ADR-024](specs/decisions/024-spa-cascade-delete.md)) |
-| `GET` | `/api/upstreams/:id/models` | The operator-triggered live listing ([ADR-010](specs/decisions/management-live-model-listing.md)): one `listModels()` within the probe budget, `{ upstream, models, fetchedAt }`; unknown id `404`, failed listing `502` |
-| `GET` | `/api/upstreams/:id/models?discover=1` | The live listing's discovery variant ([ADR-010](specs/decisions/management-live-model-listing.md)): the fetched catalog swaps the alias-metadata slice wholesale, retain-last-good on failure; `200` with `{ upstream, models, fetchedAt }`, a failure is the `502` envelope |
+| `GET` | `/api/upstreams`, `/api/models`, `/api/clients` | The CRUD collection reads: every configured entry in config order, credentials masked as `[Configured]`; `/api/models` entries carry the `meta` aggregate ([ADR-010](specs/decisions/alias-model-metadata.md)) |
+| `POST` | `/api/upstreams`, `/api/models`, `/api/clients` | Create: validated with the startup grammar, persisted to `config.json` (temp file + atomic rename), hot-applied without a restart ([ADR-012](specs/decisions/runtime-management-crud.md)); an upstream create/update probes the provider synchronously within the startup budget — a failed probe is reported as data, the mutation still lands |
+| `PUT` | `/api/upstreams/:id`, `/api/models/:alias`, `/api/clients/:name` | Update: the same validate → persist → apply pass; the optional values follow one grammar ([ADR-015](specs/decisions/uniform-optional-value-write-policy.md)): an absent `apiKey` / `tlsFingerprint` / `proxy` keeps the stored one; `null` or `""` clears `tlsFingerprint` / `proxy` (a direct connection for `proxy`) but is refused with `400 cannot be cleared` on the required `apiKey`; a whitespace-only value is a `400`; the mask literal `[Configured]` is rejected as a value |
+| `DELETE` | `/api/upstreams/:id`, `/api/models/:alias`, `/api/clients/:name` | Delete: a target referenced by live configuration answers `409 resource_in_use` and nothing is removed with it — the API cascades nothing; the SPA previews the consequence list and runs the ordered chain of ordinary CRUD calls after the operator confirms ([ADR-023](specs/decisions/023-spa-cascade-delete.md)) |
+| `GET` | `/api/upstreams/:id/models` | The operator-triggered live listing ([ADR-009](specs/decisions/management-live-model-listing.md)): one `listModels()` within the probe budget, `{ upstream, models, fetchedAt }`; unknown id `404`, failed listing `502` |
+| `GET` | `/api/upstreams/:id/models?discover=1` | The live listing's discovery variant ([ADR-009](specs/decisions/management-live-model-listing.md)): the fetched catalog swaps the alias-metadata slice wholesale, retain-last-good on failure; `200` with `{ upstream, models, fetchedAt }`, a failure is the `502` envelope |
 | `POST` | `/api/login`, `/api/logout` | The auth actions: mint / revoke the session cookie |
-| `GET` | `/docs/openapi.json`, `/docs` | The build-time OpenAPI document and the Swagger UI shell ([ADR-012](specs/decisions/openapi-docs-surface.md)); static protocol metadata, no gate |
+| `GET` | `/docs/openapi.json`, `/docs` | The build-time OpenAPI document and the Swagger UI shell ([ADR-011](specs/decisions/openapi-docs-surface.md)); static protocol metadata, no gate |
 | `GET` | `/ui/*`, `/` | The static SPA mount (root `302` → `/ui`); unmatched paths get the error envelope |
 
 All `/llm/v1/*` rows are Bearer-gated when a `clients` block is configured — 401 envelope
@@ -420,16 +420,16 @@ src/
                   the runtime store (CRUD write-back + hot apply)
   logging/      — pino-to-stderr logger with credential redaction
   upstreams/    — 1:1 re-export shims over the repo-root `upstreams/` domain home
-                  (`export * from "../../upstreams/<module>.ts"`, ADR-018 D6); nothing
+                  (`export * from "../../upstreams/<module>.ts"`, ADR-017 D6); nothing
                   in-tree imports them — src imports the bundle folders directly
   gateway/      — alias-table routing (ADR-008): alias → balance-selected route → upstream;
                   balancer (health, failover, session affinity), metadata store, detector port
   httpapi/      — Hono app, routes, the OpenAI error envelope, handlers (completions,
                   the management CRUD, live listing, discover), the /docs mount
-upstreams/      — the upstreams domain home (repo root, ADR-018): the Upstream contract, the
-                  canonical OpenAI method table (methods.ts, ADR-019), registry, TLS SPKI
+upstreams/      — the upstreams domain home (repo root, ADR-017): the Upstream contract, the
+                  canonical OpenAI method table (methods.ts, ADR-018), registry, TLS SPKI
                   pinning, the outbound-proxy transport (proxy.ts) and the per-upstream
-                  loopback HTTP→SOCKS5 bridge (socks-bridge.ts, ADR-015); per-type modules
+                  loopback HTTP→SOCKS5 bridge (socks-bridge.ts, ADR-014); per-type modules
                   in subfolders — `openai-compatible/` and the git submodule
                   `opencode-free/` (mount → shim → register), each a complete bundle
                   (implementation + config descriptor + UI descriptor)

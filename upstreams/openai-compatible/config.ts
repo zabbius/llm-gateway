@@ -1,5 +1,5 @@
 /**
- * The config grammar of the `openai-compatible` upstream type (ADR-018):
+ * The config grammar of the `openai-compatible` upstream type (ADR-017):
  * the fields an entry of this type carries beyond the engine's `{ type, id }`
  * shell, as an `UpstreamTypeDescriptor` the engine consumes through the
  * module bundle. This file is the ONLY home of the type's grammar — the
@@ -7,11 +7,11 @@
  * lines and apply the field classes; the formulations live here).
  *
  * The grammar migrated verbatim from the schema engine it used to be
- * hard-wired in (ADR-018 D2): `baseUrl` required and verbatim, `apiKey` a
+ * hard-wired in (ADR-017 D2): `baseUrl` required and verbatim, `apiKey` a
  * required credential (masked in the management view, never echoed into a
  * problem line), the optional pin-like `tlsFingerprint` and `proxy`
- * (ADR-004 / ADR-015) with their keep / clear / reject wire grammar
- * (ADR-016). Validators and normalizers are the config domain's own helpers
+ * (ADR-004 / ADR-014) with their keep / clear / reject wire grammar
+ * (ADR-015). Validators and normalizers are the config domain's own helpers
  * — the type folder imports them from `src/config/` (the one downward edge
  * the domain home is allowed) so the grammar cannot drift from the engine.
  *
@@ -45,7 +45,7 @@ const PROXY_INVALID =
   "must be an http: or socks5: URL with a non-empty host, an explicit port in 1-65535, no username/password, and no path, query or fragment";
 
 /**
- * The per-type config fields of the `openai-compatible` upstream (ADR-018):
+ * The per-type config fields of the `openai-compatible` upstream (ADR-017):
  * the same grammar the engine used to hard-code, declared next to the
  * implementation that reads it — the type's folder owns its config grammar.
  * Declaration order is the serialized field order of a write-back and the
@@ -106,7 +106,7 @@ export const openaiCompatibleDescriptor: UpstreamTypeDescriptor = {
         whitespaceOnly: (): string => PROXY_WS_ONLY_FILE,
         blank: (): string => PROXY_WS_ONLY_WIRE,
         // no mask formulation — the mask literal is not a URL and fails the
-        // proxy's own grammar (ADR-016 D4)
+        // proxy's own grammar (ADR-015 D4)
       },
     },
   ] satisfies readonly UpstreamFieldDescriptor[],

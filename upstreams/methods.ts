@@ -1,6 +1,6 @@
 /**
- * The canonical OpenAI method table (ADR-019,
- * specs/decisions/019-full-openai-method-surface.md): every OpenAI-protocol
+ * The canonical OpenAI method table (ADR-018,
+ * specs/decisions/018-full-openai-method-surface.md): every OpenAI-protocol
  * method the gateway exposes on the LLM surface, described once — path and
  * verb — so the client routes, the completion dispatch and the upstream
  * contract meet through this one table instead of drifting route lists.
@@ -12,11 +12,11 @@
  * provider-native model travels inside the request body — never in the URL
  * path — for every entry.
  *
- * Surface (ADR-019 as adopted): the completion pair only — `chat/completions`
+ * Surface (ADR-018 as adopted): the completion pair only — `chat/completions`
  * and `completions`, both JSON bodies carrying a `model` field the dispatch
  * resolves and rewrites. `GET /llm/v1/models` and `GET /llm/v1/models/{alias}`
  * are catalog reads served from the alias table, deliberately not table
- * entries (ADR-019 D7). Nothing outside this table is routed: a foreign path
+ * entries (ADR-018 D7). Nothing outside this table is routed: a foreign path
  * answers the envelope 404 like any unknown surface path.
  *
  * This module imports nothing: it is shared vocabulary of the upstreams
@@ -49,10 +49,10 @@ export interface OpenAiMethod {
 }
 
 /**
- * The canonical method set — the completion pair of ADR-019. Frozen: the
+ * The canonical method set — the completion pair of ADR-018. Frozen: the
  * surface is configuration-shaped fact, not mutable state. Every entry is
  * model-scoped by construction (the dispatch resolves and rewrites
- * `body.model`; ADR-019 D4).
+ * `body.model`; ADR-018 D4).
  */
 export const OPENAI_METHODS: readonly OpenAiMethod[] = Object.freeze(
   (
@@ -67,7 +67,7 @@ export const OPENAI_METHODS: readonly OpenAiMethod[] = Object.freeze(
  * Resolve a table entry by its path and verb — the lookup the client route
  * mount and the dispatch use to classify an incoming call. Paths are unique
  * across the table; an unknown pair answers `undefined` (the caller answers
- * the envelope 404 — nothing outside the table is routed, ADR-019 D2).
+ * the envelope 404 — nothing outside the table is routed, ADR-018 D2).
  */
 export function findOpenAiMethod(
   path: string,

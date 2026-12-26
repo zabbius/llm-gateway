@@ -151,7 +151,7 @@ describe("error envelope constructors", () => {
     });
   });
 
-  test("upstreamProxyErrorResponse — 502, api_error, code 'upstream_proxy_error' (ADR-015)", async () => {
+  test("upstreamProxyErrorResponse — 502, api_error, code 'upstream_proxy_error' (ADR-014)", async () => {
     const { status, contentType, body } = await envelopeOf(
       upstreamProxyErrorResponse('upstream "openai" is unreachable through its configured proxy'),
     );

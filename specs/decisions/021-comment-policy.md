@@ -1,4 +1,4 @@
-# ADR-022: The coding standards document and its comment policy
+# ADR-021: The coding standards document and its comment policy
 
 ## Status
 
@@ -15,7 +15,7 @@ never reach the retelling), inflates every context window that opens a file,
 and buries the comments that carry genuinely local information. In the other
 direction, some cross-cutting invariants survive only as code comments with no
 spec coverage at all. The project also rewrote its history around ADR
-numbering (ADR-020's churn), so the spec set is being actively curated —
+numbering (ADR-019's churn), so the spec set is being actively curated —
 comment discipline is part of the same cleanup.
 
 A blanket "delete the comments" pass was considered and rejected: some blocks

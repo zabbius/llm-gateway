@@ -7,7 +7,7 @@
  * (the resolved idle-session and continuation-window values) / `baseUrl` /
  * `proxy` / `tlsFingerprint` through verbatim (absent ones becoming `null`;
  * the pin is publicly derivable from the upstream's own certificate, so the
- * view serves it honestly — ADR-017), and neither mutates nor shares objects
+ * view serves it honestly — ADR-016), and neither mutates nor shares objects
  * with the config.
  */
 import { describe, expect, test } from "bun:test";
@@ -17,7 +17,7 @@ import { DEFAULT_MAX_REQUEST_BODY_BYTES } from "./schema.ts";
 import { customFieldsModule, testModules } from "./testing/descriptor-fixtures.ts";
 
 /**
- * The view is masked through the injected fixture bundle (ADR-018): masking
+ * The view is masked through the injected fixture bundle (ADR-017): masking
  * is a descriptor decision (`masked` vs `verbatim`), never a hard-wired
  * field list.
  */
@@ -29,7 +29,7 @@ function redactedConfigView(config: NormalizedGatewayConfig): ReturnType<typeof 
 
 /** Distinctive key material that must never surface in the view. */
 const SECRET_KEY = "sk-live-super-secret-key";
-/** A realistic pin — public by construction; the view serves it verbatim (ADR-017). */
+/** A realistic pin — public by construction; the view serves it verbatim (ADR-016). */
 const SECRET_PIN = "ChVe2KjfNPYd8xw7nslGJTBuGOiOq2cQ0CpI1Fh2WhM=";
 
 /** A normalized config holding exactly one upstream entry. */
@@ -72,7 +72,7 @@ describe("redactedConfigView", () => {
     const withProxy = redactedConfigView(normalized(entry({ proxy: PROXY_URL, tlsFingerprint: SECRET_PIN })));
     expect(withProxy.upstreams[0]?.proxy).toBe(PROXY_URL); // verbatim
     expect(withProxy.upstreams[0]?.apiKey).toBe(CONFIGURED_MASK);
-    expect(withProxy.upstreams[0]?.tlsFingerprint).toBe(SECRET_PIN); // verbatim (ADR-017)
+    expect(withProxy.upstreams[0]?.tlsFingerprint).toBe(SECRET_PIN); // verbatim (ADR-016)
 
     const withoutProxy = redactedConfigView(normalized(entry()));
     expect(withoutProxy.upstreams[0]?.proxy).toBeNull();
@@ -135,7 +135,7 @@ describe("redactedConfigView", () => {
     expect(config.affinity).toEqual({ sessionIdleSeconds: 900, continuationWindowMessages: 6 }); // input untouched
   });
 
-  test("no real key material anywhere in the serialized view; the pin rides verbatim (ADR-017)", () => {
+  test("no real key material anywhere in the serialized view; the pin rides verbatim (ADR-016)", () => {
     const view = redactedConfigView(normalized(entry({ tlsFingerprint: SECRET_PIN })));
 
     const raw = JSON.stringify(view);
@@ -342,7 +342,7 @@ describe("redactedConfigView", () => {
     expect(view.models).toBeNull();
   });
 
-  test("masking follows the descriptor's masking class, not a field list (ADR-018)", () => {
+  test("masking follows the descriptor's masking class, not a field list (ADR-017)", () => {
     const view = redactedViewWithModules(
       {
         ...normalized({

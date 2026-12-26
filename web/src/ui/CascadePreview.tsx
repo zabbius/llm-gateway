@@ -3,7 +3,7 @@ import type { CascadePlan, CascadeTarget } from "../cascade.ts";
 import { CascadeSummary } from "./CascadeSummary.tsx";
 
 /**
- * The body a delete confirmation renders (specs/decisions/024-spa-cascade-delete.md
+ * The body a delete confirmation renders (specs/decisions/023-spa-cascade-delete.md
  * D2): the target prompt, then the ordered plan preview.
  */
 export function CascadePreview({

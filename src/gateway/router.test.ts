@@ -213,7 +213,7 @@ describe("createRoutingTable — balance-selected selection", () => {
   });
 });
 
-describe("createRoutingTable — the per-alias retry policy (ADR-021)", () => {
+describe("createRoutingTable — the per-alias retry policy (ADR-020)", () => {
   test("a configured alias with a retry block returns the block", async () => {
     const registry = await registryWith("alpha");
     const table = createRoutingTable(

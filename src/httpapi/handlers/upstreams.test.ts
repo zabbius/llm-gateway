@@ -1,10 +1,10 @@
 /**
- * E2E tests of the upstream management CRUD surface (ADR-013; `src/httpapi/
+ * E2E tests of the upstream management CRUD surface (ADR-012; `src/httpapi/
  * handlers/upstreams.ts`) through `createApp` — the full request path with
  * the runtime configuration store wired:
  *
  *  - reads carry the credential as the fixed mask (`[Configured]`, never the
- *    real key) and the pin verbatim — public by construction (ADR-017);
+ *    real key) and the pin verbatim — public by construction (ADR-016);
  *  - create/update run validate → persist → hot-apply: the entry lands on
  *    disk and in the store, the fresh instance is probed within the budget
  *    (a failed probe is data in the answer, not a cancellation), registered,
@@ -23,7 +23,7 @@
  *    (retain-last-good on failure — the 502 envelope, store untouched);
  *    without the parameter it is a pure read; an unknown id is the 404
  *    envelope before any contact; the standalone discover mount is gone
- *    (ADR-010);
+ *    (ADR-009);
  *  - rejection paths: 401 without a session (gate on), 400 validation,
  *    404 unknown id.
  *
@@ -44,7 +44,7 @@ import { ConfigStore } from "../../config/store.ts";
 import { validateGatewayConfig } from "../../config/schema.ts";
 import { openaiCompatibleModule } from "../../../upstreams/openai-compatible/index.ts";
 
-/** The descriptor bundle the store and the view thread through (ADR-018). */
+/** The descriptor bundle the store and the view thread through (ADR-017). */
 const MODULES = [openaiCompatibleModule];
 import { MetadataStore } from "../../gateway/metastore.ts";
 
@@ -68,7 +68,7 @@ const UPSTREAM_KEY_OLLAMA = "sk-upstream-synthetic-ollama";
 /** A syntactically valid synthetic SPKI pin (base64 of 32 bytes) — never a real key. */
 const SYNTHETIC_PIN = "ChVe2KjfNPYd8xw7nslGJTBuGOiOq2cQ0CpI1Fh2WhM=";
 /** The fixture client's key: the runtime store wires the management CRUD, so
- * the client gate mounts (ADR-013 D2) and /llm/v1 needs this Bearer value. */
+ * the client gate mounts (ADR-012 D2) and /llm/v1 needs this Bearer value. */
 const CLIENT_KEY_CRUD = "sk-client-synthetic-crud";
 const OPERATOR_PASSWORD = "operator-synthetic-password";
 /** A real argon2id PHC hash of the synthetic operator password (ADR-007). */
@@ -264,7 +264,7 @@ describe("POST /api/upstreams", () => {
     const onDisk = JSON.parse(readFileSync(configPath, "utf8")) as { upstreams: { id: string }[] };
     expect(onDisk.upstreams.map((entry) => entry.id)).toEqual(["openai", "ollama", "extra"]);
 
-    // The created instance is live in the registry: the ADR-010 live listing
+    // The created instance is live in the registry: the ADR-009 live listing
     // contacts it (the fake counts the call) without any restart.
     const live = await app.request("/api/upstreams/extra/models");
     expect(live.status).toBe(200);
@@ -526,9 +526,9 @@ describe("PUT /api/upstreams/:id", () => {
       (JSON.parse(await bodyText(response)) as { upstream: { tlsFingerprint: string | null; proxy: string | null } }).upstream;
     const PROXY = "http://proxy.example.com:3128";
 
-    // a set pin rides the view verbatim — public by construction (ADR-017);
+    // a set pin rides the view verbatim — public by construction (ADR-016);
     // a set proxy — not a credential either, the grammar forbids userinfo
-    // (ADR-015) — rides the view verbatim the same way
+    // (ADR-014) — rides the view verbatim the same way
     expect((await answer(await put({ tlsFingerprint: SYNTHETIC_PIN }))).tlsFingerprint).toBe(SYNTHETIC_PIN);
     expect(stored("tlsFingerprint")).toBe(SYNTHETIC_PIN);
     expect((await answer(await put({ proxy: PROXY }))).proxy).toBe(PROXY);
@@ -627,7 +627,7 @@ describe("DELETE /api/upstreams/:id", () => {
     expect(listed.upstreams.map((entry) => entry.id)).toEqual(["ollama"]);
     // The metadata slice was cleared with the upstream.
     expect(metadata.entries("openai")).toEqual([]);
-    // The ADR-010 live listing answers 404 for the removed id — before any
+    // The ADR-009 live listing answers 404 for the removed id — before any
     // contact — proving the registry removal too.
     const live = await app.request("/api/upstreams/openai/models");
     expect(live.status).toBe(404);
@@ -671,7 +671,7 @@ describe("DELETE /api/upstreams/:id", () => {
 });
 
 /* ------------------------------------------------------------------ */
-/* the live listing: pure read; discover=1 swaps the slice (ADR-010)    */
+/* the live listing: pure read; discover=1 swaps the slice (ADR-009)    */
 /* ------------------------------------------------------------------ */
 
 describe("GET /api/upstreams/:id/models?discover=1", () => {
@@ -801,7 +801,7 @@ describe("GET /api/upstreams/:id/models?discover=1", () => {
     expect(response.status).toBe(404);
   });
 
-  test("the standalone discover mount is gone — every method answers the 404 envelope (ADR-010)", async () => {
+  test("the standalone discover mount is gone — every method answers the 404 envelope (ADR-009)", async () => {
     const specs = new Map<string, FakeSpec>([["openai", {}]]);
     const { app } = await gateway(specs);
 

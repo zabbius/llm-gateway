@@ -1,12 +1,11 @@
-/**
 /** The Hono app — HTTP concerns only (specs/architecture/layers.md). The
  *  middleware chain is the request lifecycle's first stages
  *  (specs/architecture/data-flow.md): auth (ADR-007, two gates), request
  *  logging, error mapping (the single exception->envelope place). Route
  *  mounting: the LLM surface GET /llm/v1/models, /llm/v1/models/:alias and
- *  the canonical table's completion pair (ADR-019), the management surface
- *  (/api — ADR-005/007/010/013/017, the CRUD blocks mounted only when the
- *  runtime store is wired), the ungated /docs namespace (ADR-012) and the
+ *  the canonical table's completion pair (ADR-018), the management surface
+ *  (/api — ADR-005/007/009/012/016, the CRUD blocks mounted only when the
+ *  runtime store is wired), the ungated /docs namespace (ADR-011) and the
  *  /ui SPA namespace (ADR-005). Surfaces and gates in full:
  *  specs/contracts/client-gateway.md, specs/contracts/gateway-management.md.
  */
@@ -42,9 +41,8 @@ import { SWAGGER_UI_HTML } from "./docs-shell.ts";
 /** Frontend build output served under /ui when present (specs/domains/frontend.md). */
 export const WEB_DIST_DIR = "web/dist";
 
-/**
 /** The generated OpenAPI document served statically at /docs/openapi.json —
- *  written by `bun run apidocs` (ADR-012). The string mirrors
+ *  written by `bun run apidocs` (ADR-011). The string mirrors
  *  OPENAPI_ARTIFACT_PATH in generate-openapi.ts; the openapi.test.ts sync
  *  guard asserts the two stay equal. Injectable for tests.
  */
@@ -54,46 +52,38 @@ export const OPENAPI_DOC_PATH = "dist/openapi.json";
 export interface UiServingOptions {
   /** Frontend build output directory; defaults to WEB_DIST_DIR. */
   webDistDir?: string;
-  /**
 /** Defaults to OPENAPI_DOC_PATH; tests point it at a fixture artifact — a
  *  missing file answers the envelope 404 with the regenerate hint.
  */
   openApiDocPath?: string;
-  /**
 /** The validated `auth` block (real values — ADR-007): the only path by which
  *  the password hash reaches this layer. Absent or disabled → no gate.
  */
   auth?: AuthConfig;
-  /**
 /** The validated `clients` block (ADR-007): the only path by which a client
  *  apiKey reaches this layer. Absent/empty mounts no gate — unless the
- *  runtime store is wired (ADR-013: fail-closed empty registry).
+ *  runtime store is wired (ADR-012: fail-closed empty registry).
  */
   clients?: ClientConfig[];
-  /**
 /** The validated `models` block (ADR-008): the alias table the routing layer
  *  resolves against. Carries no secrets.
  */
   models?: ModelConfig[];
-  /**
 /** The per-upstream model-metadata store (specs/domains/routing.md): built
  *  and seeded by the entry point; handlers fold its *current* slice per
  *  request. Carries no secrets.
  */
   metadataStore?: MetadataStore;
-  /**
-/** The runtime configuration store (ADR-013 D1): present → the management CRUD
+/** The runtime configuration store (ADR-012 D1): present → the management CRUD
  *  mounts; the store's real credential values never cross into this layer
  *  (reads go through the redacted view).
  */
   configStore?: ConfigStore;
-  /**
-/** The management CRUD's blocking-probe budget (ADR-013 D8); defaults to the
+/** The management CRUD's blocking-probe budget (ADR-012 D8); defaults to the
  *  upstream domain's startup budget (10 s). Injectable for tests.
  */
   probeBudgetMs?: number;
-  /**
-/** The pause injection between repeat routing passes (ADR-021): tests
+/** The pause injection between repeat routing passes (ADR-020): tests
  *  substitute a recording fake so the `intervalMs` pause is asserted rather
  *  than awaited.
  */
@@ -115,16 +105,16 @@ export function createApp(
   const app = new Hono<GatewayEnv>();
   // Built from the validated models block + the registry (ADR-008), through
   // the rebuildable holder — a runtime models mutation swaps a fresh build
-  // in without a restart (ADR-013 D9).
+  // in without a restart (ADR-012 D9).
   const routingRef = createRebuildableRoutingTable(options.models ?? [], registry, {
     logger: logger.child({ component: "router" }),
   });
   const routing = routingRef.table;
 
-  // The derived-session directory (ADR-025): content-derived conversation
+  // The derived-session directory (ADR-024): content-derived conversation
   // turns resolve to stable minted session ids here, before the table is
   // consulted. Created beside — not inside — the rebuildable holder: a
-  // runtime models rebuild resets the balancer's route bindings (ADR-013 D9)
+  // runtime models rebuild resets the balancer's route bindings (ADR-012 D9)
   // but keeps every session id, so a dialog never loses its identity.
   const sessionDirectory = createSessionDirectory({
     idleTtlMs: configuration.affinity.sessionIdleSeconds * 1000,
@@ -133,7 +123,7 @@ export function createApp(
   // [1] AUTH — the stage marker runs before routing; its trace line names
   // every mounted gate (specs/domains/observability.md).
   const clientsConfig = options.clients;
-  // Generalized client-gate mounting (ADR-013 D2): the store wires the gate
+  // Generalized client-gate mounting (ADR-012 D2): the store wires the gate
   // even with an empty clients registry (fail-closed).
   const clientGateMounted =
     options.configStore !== undefined || (clientsConfig !== undefined && clientsConfig.length > 0);
@@ -199,7 +189,7 @@ export function createApp(
   // [1c] CLIENT AUTH GATE (ADR-007): every /llm/v1/* request requires a
   // Bearer key matching one configured client — answered before routing,
   // before any body read. Mounts on a non-empty `clients` block or whenever
-  // the runtime store is wired (ADR-013 D2). The instance is retained: the
+  // the runtime store is wired (ADR-012 D2). The instance is retained: the
   // [4f] clients CRUD hot-applies every mutation into it.
   const clientAuthGate =
     options.configStore !== undefined || (clientsConfig !== undefined && clientsConfig.length > 0)
@@ -250,7 +240,7 @@ export function createApp(
     "/llm/v1/models/:alias",
     handleModelEntry(routing, logger, aliasMetadata),
   );
-  // The canonical table's whole POST surface (ADR-019): the completion pair
+  // The canonical table's whole POST surface (ADR-018): the completion pair
   // through the shared dispatch; bodies read under the configured cap.
   app.post(
     "/llm/v1/chat/completions",
@@ -288,14 +278,14 @@ export function createApp(
     "/api/upstreams/:id/models",
     handleUpstreamModels(registry, discoveryStore, logger),
   );
-  // POST /api/tls-fingerprint (ADR-017): a bare handshake answers the SPKI
+  // POST /api/tls-fingerprint (ADR-016): a bare handshake answers the SPKI
   // pin — no HTTP request, no credentials, direct connection only.
   app.post(
     "/api/tls-fingerprint",
     handleTlsFingerprint(logger, configuration.server.maxRequestBodyBytes),
   );
 
-  // [4d] Management CRUD (ADR-013) — mounted only when the store is wired:
+  // [4d] Management CRUD (ADR-012) — mounted only when the store is wired:
   // validate → persist → apply (D1), then hot-apply (construct, probe,
   // registry swap, metadata seed/clear); redacted reads only (D7).
   if (options.configStore !== undefined) {
@@ -314,7 +304,7 @@ export function createApp(
     app.delete("/api/upstreams/:id", upstreamApi.remove);
   }
 
-  // [4e] Management CRUD — the models collection (ADR-013): validate →
+  // [4e] Management CRUD — the models collection (ADR-012): validate →
   // persist → apply (D1) then the routing-table rebuild, atomically swapped.
   // DELETE refuses a referenced alias with the 409 resource_in_use envelope.
   if (runtimeStore !== undefined) {
@@ -332,7 +322,7 @@ export function createApp(
     app.delete("/api/models/:alias", modelsApi.remove);
   }
 
-  // [4f] Management CRUD — the clients collection (ADR-013): validate →
+  // [4f] Management CRUD — the clients collection (ADR-012): validate →
   // persist → apply (D1), then the [1c] gate's digest registry hot-applies —
   // the next /llm/v1 request already sees the change, no restart (D2). The
   // gate is always defined when this block is — the contrary is a wiring bug.
@@ -353,7 +343,7 @@ export function createApp(
     app.delete("/api/clients/:name", clientsApi.remove);
   }
 
-  // [4c] Docs namespace (ADR-012) — mounted after the routes it documents,
+  // [4c] Docs namespace (ADR-011) — mounted after the routes it documents,
   // outside every gate prefix (SECURITY.md no-gate rationale). The artifact
   // is generated at build time; the server never generates.
   app.get("/docs/openapi.json", async (c) => {

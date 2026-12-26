@@ -12,7 +12,7 @@
  *
  * Build-time only: neither this module nor `openapi.ts` is imported by the
  * gateway at runtime — that is what keeps hono-openapi and zod in
- * devDependencies (specs/decisions/012-openapi-docs-surface.md).
+ * devDependencies (specs/decisions/011-openapi-docs-surface.md).
  *
  * Invariant: `OPENAPI_ROUTES` (here, via openapi.ts) mirrors the app.ts
  * mounts, and the openapi.test.ts sync guard asserts document ≡ table ≡

@@ -1,9 +1,9 @@
 /**
- * Tests for the `openai-compatible` UI descriptor (ADR-018, ui-as-data):
+ * Tests for the `openai-compatible` UI descriptor (ADR-017, ui-as-data):
  * the form fields, table columns, client-side validators and submit
  * semantics the management SPA renders from. The messages are pinned
  * verbatim — they are the refusals the operator reads in the in-modal
- * alert — and the submit/prefill flags pin the ADR-016/020 wire table as
+ * alert — and the submit/prefill flags pin the ADR-015/019 wire table as
  * UI behavior (apiKey omit-if-empty/keep, tlsFingerprint send-always/clear,
  * proxy omit-if-empty/keep).
  */
@@ -33,7 +33,7 @@ describe("openaiCompatibleUi — descriptor shape", () => {
     ]);
   });
 
-  test("the pin field carries the ADR-017 Get affordance; the others do not", () => {
+  test("the pin field carries the ADR-016 Get affordance; the others do not", () => {
     expect(openaiCompatibleUi.fields.map((f) => f.tlsProbe === true)).toEqual([false, false, true, false]);
   });
 
@@ -50,7 +50,7 @@ describe("openaiCompatibleUi — descriptor shape", () => {
     // per-mode hints
     expect(field("apiKey").hint?.create).toContain("Required on create");
     expect(field("apiKey").hint?.edit).toContain("Leave empty to keep the stored credential");
-    expect(field("tlsFingerprint").hint?.edit).toContain("ADR-017");
+    expect(field("tlsFingerprint").hint?.edit).toContain("ADR-016");
     expect(field("proxy").hint?.create).toContain("Leave empty to connect directly");
     expect(field("proxy").hint?.edit).toContain("Leave empty to keep the stored proxy");
   });

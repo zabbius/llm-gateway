@@ -17,11 +17,11 @@
  * Sources of truth — every schema below mirrors a contract, never a guess:
  *   - LLM surface: specs/contracts/client-gateway.md (ADR-005 namespace,
  *     ADR-007 client Bearer gate, ADR-008 alias catalog + the alias
- *     metadata projection, ADR-009 `X-Session-Id` session affinity,
- *     ADR-019 canonical method surface).
+ *     metadata projection, ADR-024 `X-Session-Id` session affinity,
+ *     ADR-018 canonical method surface).
  *   - Management surface: specs/contracts/gateway-management.md (ADR-007
- *     session gate + login/logout, ADR-010 live listing with the ADR-010
- *     folded-in discovery, the ADR-013 management CRUD, the masking rule).
+ *     session gate + login/logout, ADR-009 live listing with the ADR-009
+ *     folded-in discovery, the ADR-012 management CRUD, the masking rule).
  *
  * Layering (specs/architecture/layers.md): the module imports only within
  * the httpapi layer — the session-cookie constant from `auth.ts` — and its
@@ -126,9 +126,9 @@ export const ModelListSchema = z.object({
  * field (`messages`, `prompt`, `temperature`, …) is forwarded upstream
  * verbatim — the upstream's verdict on it, not the gateway's. `stream`
  * switches the relayed answer to SSE; `user` is the session-affinity
- * fallback key (ADR-009) after the `X-Session-Id` header, and a request
+ * fallback key (ADR-024) after the `X-Session-Id` header, and a request
  * with neither derives its conversation key from the `messages` history
- * (ADR-009, `src/gateway/conversation-key.ts`).
+ * (ADR-024, `src/gateway/conversation-key.ts`).
  * ------------------------------------------------------------------ */
 
 /** The chat-completions request body as the gateway surface sees it. */
@@ -184,15 +184,15 @@ export const StatusResponseSchema = z.object({
  * before a view is built, so the mask is part of the wire contract
  * itself (src/config/redact.ts `CONFIGURED_MASK` is the runtime
  * source); the TLS pin is not a credential — publicly derivable from
- * the upstream's own certificate, served verbatim (ADR-017). These
- * entry shapes are the base of the ADR-013 managed-entry schemas below.
+ * the upstream's own certificate, served verbatim (ADR-016). These
+ * entry shapes are the base of the ADR-012 managed-entry schemas below.
  * ------------------------------------------------------------------ */
 
 /** The fixed credential mask — deliberately distinct from the log censor's "[Redacted]". */
 export const CONFIGURED_MASK = "[Configured]";
 
 /** One redacted route — upstream id, provider-native model, and the optional
- * route keys verbatim, `null` when absent: `weight`, and — ADR-020 —
+ * route keys verbatim, `null` when absent: `weight`, and — ADR-019 —
  * `priority` and `errorCooldownSeconds`. */
 export const RedactedModelRouteSchema = z.object({
   upstream: z.string(),
@@ -217,7 +217,7 @@ export const RedactedModelSchema = z.object({
 
 /* ------------------------------------------------------------------ *
  * `GET /api/upstreams/:id/models` — the operator-triggered live listing
- * (ADR-010 as amended by ADR-010 — `?discover=1` folds the metadata-slice
+ * (ADR-009 as amended by ADR-009 — `?discover=1` folds the metadata-slice
  * swap into the listing): `{ upstream, models, fetchedAt }`,
  * provider-native entries verbatim, extras riding along.
  * ------------------------------------------------------------------ */
@@ -231,7 +231,7 @@ export const UpstreamModelListSchema = z.object({
 
 /* ------------------------------------------------------------------ *
  * `POST /api/tls-fingerprint` — the operator-triggered TLS fingerprint
- * probe (ADR-017): `{ url, pin, fetchedAt }` — the SPKI pin of the
+ * probe (ADR-016): `{ url, pin, fetchedAt }` — the SPKI pin of the
  * certificate the body's https endpoint currently serves, the exact
  * string an upstream entry's `tlsFingerprint` field expects (ADR-004).
  * ------------------------------------------------------------------ */
@@ -253,11 +253,11 @@ export const TlsFingerprintResponseSchema = z.object({
 
 /* ------------------------------------------------------------------ *
  * Upstream management CRUD — `GET`/`POST /api/upstreams`,
- * `GET`/`PUT`/`DELETE /api/upstreams/:id` (ADR-013): the write half of the
+ * `GET`/`PUT`/`DELETE /api/upstreams/:id` (ADR-012): the write half of the
  * management boundary over the `upstreams` collection. Entries are served
  * through the redacted view — the apiKey mask literal below is the wire
  * contract (the runtime source is `CONFIGURED_MASK`, src/config/redact.ts);
- * the pin rides the view verbatim (ADR-017). Create
+ * the pin rides the view verbatim (ADR-016). Create
  * and update answer the blocking probe's outcome as data (D8) — a failed
  * probe never cancels the mutation; delete refuses an in-use upstream with
  * the `409 resource_in_use` envelope (D6).
@@ -272,8 +272,8 @@ export const TlsFingerprintResponseSchema = z.object({
  * vocabulary restatements). The credential is the fixed mask literal — the
  * one value the view never carries back; `proxy` and `tlsFingerprint` are
  * served verbatim (`null` when absent) — neither is key material (a proxy
- * URL forbids userinfo, ADR-015; a pin is publicly derivable from the
- * upstream's own certificate, ADR-017).
+ * URL forbids userinfo, ADR-014; a pin is publicly derivable from the
+ * upstream's own certificate, ADR-016).
  */
 const ManagedOpenAICompatibleUpstreamSchema = z.object({
   type: z.literal("openai-compatible"),
@@ -285,9 +285,9 @@ const ManagedOpenAICompatibleUpstreamSchema = z.object({
 });
 
 /**
- * The `opencode-free` variant (ADR-018): the submodule-mounted type's
+ * The `opencode-free` variant (ADR-017): the submodule-mounted type's
  * grammar restated — the engine shell (`type`, `id`) plus the type's one
- * per-type field: the optional outbound `proxy` (ADR-015), served verbatim,
+ * per-type field: the optional outbound `proxy` (ADR-014), served verbatim,
  * `null` when absent (the grammar admits no userinfo — not a credential).
  */
 const ManagedOpenCodeFreeUpstreamSchema = z.object({
@@ -320,7 +320,7 @@ export const UpstreamListSchema = z.object({
  * signal (`null` or the exact `""`) is refused — 400 `cannot be cleared`,
  * because there is no credential-less upstream (on create `null` reads as
  * missing and `""` as empty — 400 either way). `tlsFingerprint` and
- * `proxy` are optional (ADR-015 for the proxy — an `http:` or `socks5:`
+ * `proxy` are optional (ADR-014 for the proxy — an `http:` or `socks5:`
  * URL with an explicit port and no userinfo): absent keeps the stored value
  * on update, `null` or the exact `""` clears it (on create the same as
  * absent). A whitespace-only string is neither a value nor a clear for any
@@ -340,9 +340,9 @@ const OpenAICompatibleUpstreamWriteSchema = z.object({
 });
 
 /**
- * The `opencode-free` write variant (ADR-018): the engine shell — `type`,
+ * The `opencode-free` write variant (ADR-017): the engine shell — `type`,
  * `id` required — plus the type's one per-type key: the optional `proxy`
- * (ADR-015 — an `http:` or `socks5:` URL with an explicit port and no
+ * (ADR-014 — an `http:` or `socks5:` URL with an explicit port and no
  * userinfo), with the pin-like wire grammar: absent keeps the stored value
  * on update, `null` or the exact `""` clears it, whitespace-only is 400,
  * and every other unknown key is rejected by the store's strict-key pass.
@@ -374,7 +374,7 @@ export const UpstreamDeleteResponseSchema = z.object({
 
 /* ------------------------------------------------------------------ *
  * Model-alias management CRUD — `GET`/`POST /api/models`,
- * `GET`/`PUT`/`DELETE /api/models/:alias` (ADR-013 over the ADR-008
+ * `GET`/`PUT`/`DELETE /api/models/:alias` (ADR-012 over the ADR-008
  * `models` collection): the write half of the management boundary over
  * the alias entries. The entry shape extends the configuration view's
  * `RedactedModelSchema` (alias, routes with nullable weights, strategy,
@@ -418,7 +418,7 @@ export const ModelAliasListSchema = z.object({
  * "weighted-round-robin", and required there; `priority` only with
  * "priority"), optional `limits` (positive integers, at least one of
  * context/output), optional `retry` block (required `retries` in 1..10,
- * optional `intervalMs` in 0..60000 — ADR-021). `alias` is
+ * optional `intervalMs` in 0..60000 — ADR-020). `alias` is
  * required on create; on update the path parameter owns the alias — the
  * alias is immutable, and a differing body alias is refused by the store.
  * A JSON `null` is the key not set: a `null` `alias` is inherited like an
@@ -463,7 +463,7 @@ export const ModelAliasDeleteResponseSchema = z.object({
 
 /* ------------------------------------------------------------------ *
  * Client management CRUD — `GET`/`POST /api/clients`,
- * `GET`/`PUT`/`DELETE /api/clients/:name` (ADR-013): the write half of
+ * `GET`/`PUT`/`DELETE /api/clients/:name` (ADR-012): the write half of
  * the management boundary over the ADR-007 `clients` collection. Entries
  * are served through the redacted view — the mask literal below is the
  * wire contract (the runtime source is `CONFIGURED_MASK`,
@@ -541,7 +541,7 @@ export const LogoutResponseSchema = z.object({ authenticated: z.literal(false) }
  * ------------------------------------------------------------------ */
 
 /**
- * The session-affinity key (ADR-009) on the completion routes: present and
+ * The session-affinity key (ADR-024) on the completion routes: present and
  * non-empty → the affinity key for the request (the `user` body field is
  * the fallback; a JSON body carrying a `messages` array with no explicit
  * key derives its conversation key from the chat history). Forwarded
@@ -554,7 +554,7 @@ const SESSION_AFFINITY_PARAMETER = {
   required: false,
   schema: { type: "string" },
   description:
-    "Session-affinity key (ADR-009): keyed requests are served best-effort by their bound route; else the `user` body field is used; else, when the JSON body carries a `messages` array, the derived conversation key; else the pure balancer choice.",
+    "Session-affinity key (ADR-024): keyed requests are served best-effort by their bound route; else the `user` body field is used; else, when the JSON body carries a `messages` array, the derived conversation key; else the pure balancer choice.",
 } as const;
 
 /** The `:id` path parameter of the upstream-scoped management mounts. */
@@ -629,7 +629,7 @@ export const ROUTE_DESCRIPTIONS = {
     operationId: "listModels",
     summary: "List the gateway's model aliases",
     description:
-      "The gateway's own alias catalog — one OpenAI entry per configured alias the caller may address (scoped to the authenticated client's ACL when the client gate is mounted, ADR-007/010). The entries are ascending by alias `id` — a plain codepoint comparison (config order is not the answer's order). Answered entirely from the startup-built routing table: no upstream is contacted. Entries may carry the aggregated metadata projection (`limit` / `capabilities` + `modalities`) folded from the metadata store's current slice — absent means unknown.",
+      "The gateway's own alias catalog — one OpenAI entry per configured alias the caller may address (scoped to the authenticated client's ACL when the client gate is mounted, ADR-007/009). The entries are ascending by alias `id` — a plain codepoint comparison (config order is not the answer's order). Answered entirely from the startup-built routing table: no upstream is contacted. Entries may carry the aggregated metadata projection (`limit` / `capabilities` + `modalities`) folded from the metadata store's current slice — absent means unknown.",
     security: [{ bearerAuth: [] }],
     responses: {
       "200": {
@@ -666,13 +666,13 @@ export const ROUTE_DESCRIPTIONS = {
     },
   },
 
-  /** `POST /llm/v1/chat/completions` — alias resolution + relay (ADR-008/011). */
+  /** `POST /llm/v1/chat/completions` — alias resolution + relay (ADR-008/010). */
   createChatCompletion: {
     tags: ["LLM"],
     operationId: "createChatCompletion",
     summary: "Chat completions (relayed)",
     description:
-      "Resolves `body.model` as a configured alias (ADR-008), enforces the per-client ACL, then relays the balance-selected route's answer byte-for-byte — `text/event-stream` when `stream: true`, with no failover once the stream starts (specs/domains/load-balancing.md). The only body transformation: `model` is rewritten to the selected route's provider-native model. Gateway-side failures (400/403/404/413/503) are answered before any upstream contact; a relayed upstream failure passes through untouched unless every eligible route failed pre-first-byte (failover, ADR-009 affinity key: `X-Session-Id`, else `user`, else the derived conversation key).",
+      "Resolves `body.model` as a configured alias (ADR-008), enforces the per-client ACL, then relays the balance-selected route's answer byte-for-byte — `text/event-stream` when `stream: true`, with no failover once the stream starts (specs/domains/load-balancing.md). The only body transformation: `model` is rewritten to the selected route's provider-native model. Gateway-side failures (400/403/404/413/503) are answered before any upstream contact; a relayed upstream failure passes through untouched unless every eligible route failed pre-first-byte (failover, ADR-024 affinity key: `X-Session-Id`, else `user`, else the derived conversation key).",
     security: [{ bearerAuth: [] }],
     parameters: [SESSION_AFFINITY_PARAMETER],
     requestBody: {
@@ -694,7 +694,7 @@ export const ROUTE_DESCRIPTIONS = {
       "404": errorEnvelope("`model` is not a configured alias — `param: \"model\"`, code `model_not_found` (ADR-008)."),
       "413": errorEnvelope("The body exceeds `server.maxRequestBodyBytes` — code `request_too_large`."),
       "502": errorEnvelope(
-        "Upstream answered a non-relayable error body, the app's error mapper fired, a pinned upstream's TLS pin mismatched, or the upstream's configured outbound proxy refused or failed the connection — codes `upstream_error` / `upstream_tls_error` (ADR-004) / `upstream_proxy_error` (ADR-015).",
+        "Upstream answered a non-relayable error body, the app's error mapper fired, a pinned upstream's TLS pin mismatched, or the upstream's configured outbound proxy refused or failed the connection — codes `upstream_error` / `upstream_tls_error` (ADR-004) / `upstream_proxy_error` (ADR-014).",
       ),
       "503": errorEnvelope(
         "Every route of the alias is currently unhealthy — code `upstream_unavailable` (specs/domains/load-balancing.md).",
@@ -731,7 +731,7 @@ export const ROUTE_DESCRIPTIONS = {
       "404": errorEnvelope("`model` is not a configured alias — `param: \"model\"`, code `model_not_found` (ADR-008)."),
       "413": errorEnvelope("The body exceeds `server.maxRequestBodyBytes` — code `request_too_large`."),
       "502": errorEnvelope(
-        "Upstream answered a non-relayable error body, the app's error mapper fired, a pinned upstream's TLS pin mismatched, or the upstream's configured outbound proxy refused or failed the connection — codes `upstream_error` / `upstream_tls_error` (ADR-004) / `upstream_proxy_error` (ADR-015).",
+        "Upstream answered a non-relayable error body, the app's error mapper fired, a pinned upstream's TLS pin mismatched, or the upstream's configured outbound proxy refused or failed the connection — codes `upstream_error` / `upstream_tls_error` (ADR-004) / `upstream_proxy_error` (ADR-014).",
       ),
       "503": errorEnvelope(
         "Every route of the alias is currently unhealthy — code `upstream_unavailable` (specs/domains/load-balancing.md).",
@@ -759,14 +759,14 @@ export const ROUTE_DESCRIPTIONS = {
     },
   },
 
-  /** `GET /api/upstreams/:id/models` — the ADR-010 live listing (ADR-010
+  /** `GET /api/upstreams/:id/models` — the ADR-009 live listing (ADR-009
    * folds the former discover mount in behind `?discover=1`). */
   listUpstreamModels: {
     tags: ["Management"],
     operationId: "listUpstreamModels",
     summary: "Live model list of one upstream",
     description:
-      "The boundary's one live model listing (ADR-010): a single `listModels()` call on the named upstream within the startup probe budget — no retries. The answer carries the provider-native, unprefixed catalog verbatim (unlike the alias catalog of `GET /llm/v1/models`), the entries ascending by their `id` (a plain codepoint comparison — the provider's fetch order is not the answer's order); provider-native extra fields ride along. With `discover=1` (ADR-010 — the folded former discover mount) the fetched catalog swaps the upstream's alias-metadata slice wholesale before the answer, an empty listing included. An unknown id is the 404 envelope answered before any upstream contact; a rejection or an expired budget is the 502 envelope with a log-safe, credential-free message — retain-last-good keeps the previous metadata slice serving.",
+      "The boundary's one live model listing (ADR-009): a single `listModels()` call on the named upstream within the startup probe budget — no retries. The answer carries the provider-native, unprefixed catalog verbatim (unlike the alias catalog of `GET /llm/v1/models`), the entries ascending by their `id` (a plain codepoint comparison — the provider's fetch order is not the answer's order); provider-native extra fields ride along. With `discover=1` (ADR-009 — the folded former discover mount) the fetched catalog swaps the upstream's alias-metadata slice wholesale before the answer, an empty listing included. An unknown id is the 404 envelope answered before any upstream contact; a rejection or an expired budget is the 502 envelope with a log-safe, credential-free message — retain-last-good keeps the previous metadata slice serving.",
     security: [{ cookieAuth: [] }],
     parameters: [
       UPSTREAM_ID_PARAMETER,
@@ -776,7 +776,7 @@ export const ROUTE_DESCRIPTIONS = {
         required: false,
         schema: { type: "string", enum: ["1"] },
         description:
-          "Fold the discovery into this listing (ADR-010): with `discover=1` the fetched catalog swaps the upstream's alias-metadata slice before the answer; without the parameter the listing is a pure read.",
+          "Fold the discovery into this listing (ADR-009): with `discover=1` the fetched catalog swaps the upstream's alias-metadata slice before the answer; without the parameter the listing is a pure read.",
       },
     ],
     responses: {
@@ -792,13 +792,13 @@ export const ROUTE_DESCRIPTIONS = {
     },
   },
 
-  /** `POST /api/tls-fingerprint` — the ADR-017 TLS fingerprint probe. */
+  /** `POST /api/tls-fingerprint` — the ADR-016 TLS fingerprint probe. */
   probeTlsFingerprint: {
     tags: ["Management"],
     operationId: "probeTlsFingerprint",
     summary: "TLS fingerprint of an https endpoint",
     description:
-      "The boundary's operator-triggered TLS fingerprint probe (ADR-017): a bare TLS handshake against the body's https URL answers `base64(SHA-256(SPKI DER))` of the served leaf certificate — the exact string an upstream entry's `tlsFingerprint` field expects (ADR-004). No HTTP request is sent and no credential is involved; certificate verification is disabled because a pinned endpoint's chain need not be publicly trusted; the probe is direct-connection only (a `proxy` hop is not accepted — any key other than `url` is refused with the 400 envelope). https-only is a validation rule: a missing, non-string, unparseable, or non-https `url` is the 400 envelope, while a failed handshake, a refused connection, or an expired budget (10 s) is the 502 envelope with a log-safe, credential-free reason. The pin is a publicly derivable fact and is served verbatim — by this answer and by the management view alike (ADR-017); only the credential (`apiKey`) is masked.",
+      "The boundary's operator-triggered TLS fingerprint probe (ADR-016): a bare TLS handshake against the body's https URL answers `base64(SHA-256(SPKI DER))` of the served leaf certificate — the exact string an upstream entry's `tlsFingerprint` field expects (ADR-004). No HTTP request is sent and no credential is involved; certificate verification is disabled because a pinned endpoint's chain need not be publicly trusted; the probe is direct-connection only (a `proxy` hop is not accepted — any key other than `url` is refused with the 400 envelope). https-only is a validation rule: a missing, non-string, unparseable, or non-https `url` is the 400 envelope, while a failed handshake, a refused connection, or an expired budget (10 s) is the 502 envelope with a log-safe, credential-free reason. The pin is a publicly derivable fact and is served verbatim — by this answer and by the management view alike (ADR-016); only the credential (`apiKey`) is masked.",
     security: [{ cookieAuth: [] }],
     requestBody: {
       required: true,
@@ -820,13 +820,13 @@ export const ROUTE_DESCRIPTIONS = {
     },
   },
 
-  /** `GET /api/upstreams` — every configured upstream; the credential masked, pin/proxy verbatim (ADR-013, ADR-017). */
+  /** `GET /api/upstreams` — every configured upstream; the credential masked, pin/proxy verbatim (ADR-012, ADR-016). */
   listUpstreams: {
     tags: ["Management"],
     operationId: "listUpstreams",
     summary: "List configured upstreams",
     description:
-      "Every configured upstream through the runtime configuration store's redacted view (ADR-013), in config order — the credential replaced by the fixed mask \"[Configured]\" before anything crosses the boundary, the pin and proxy verbatim (neither is a credential — ADR-015, ADR-017). Pure read: no upstream contact, no file read. Reflects runtime mutations immediately (the store's current state, not the startup snapshot).",
+      "Every configured upstream through the runtime configuration store's redacted view (ADR-012), in config order — the credential replaced by the fixed mask \"[Configured]\" before anything crosses the boundary, the pin and proxy verbatim (neither is a credential — ADR-014, ADR-016). Pure read: no upstream contact, no file read. Reflects runtime mutations immediately (the store's current state, not the startup snapshot).",
     security: [{ cookieAuth: [] }],
     responses: {
       "200": {
@@ -837,13 +837,13 @@ export const ROUTE_DESCRIPTIONS = {
     },
   },
 
-  /** `POST /api/upstreams` — create one upstream (ADR-013 D1/D8). */
+  /** `POST /api/upstreams` — create one upstream (ADR-012 D1/D8). */
   createUpstream: {
     tags: ["Management"],
     operationId: "createUpstream",
     summary: "Create an upstream",
     description:
-      "Creates an upstream entry (ADR-013): the runtime store validates against the config grammar (strict keys, duplicate id refused, the mask literal \"[Configured]\" rejected as a key — D7), persists via sibling-temp-file + atomic rename onto the config file (the single source of truth, D1), then hot-applies without a restart (D2): a fresh upstream instance is constructed through the startup factory map, probed within the startup probe budget — the probe is blocking and its outcome is data in the answer, never a cancellation (D8) — and registered; the alias-metadata slice follows. The new upstream serves `/llm/v1` on the next request. `apiKey` is required here (a create has no stored credential to keep); a `proxy` value is an `http:` or `socks5:` URL with an explicit port and no userinfo (ADR-015). A JSON `null` on any key outside the wire grammar (`type`, `id`, `baseUrl`) is the key not set — a required one is reported missing exactly like an absent one. " +
+      "Creates an upstream entry (ADR-012): the runtime store validates against the config grammar (strict keys, duplicate id refused, the mask literal \"[Configured]\" rejected as a key — D7), persists via sibling-temp-file + atomic rename onto the config file (the single source of truth, D1), then hot-applies without a restart (D2): a fresh upstream instance is constructed through the startup factory map, probed within the startup probe budget — the probe is blocking and its outcome is data in the answer, never a cancellation (D8) — and registered; the alias-metadata slice follows. The new upstream serves `/llm/v1` on the next request. `apiKey` is required here (a create has no stored credential to keep); a `proxy` value is an `http:` or `socks5:` URL with an explicit port and no userinfo (ADR-014). A JSON `null` on any key outside the wire grammar (`type`, `id`, `baseUrl`) is the key not set — a required one is reported missing exactly like an absent one. " +
         WRITE_GRAMMAR_POLICY,
     security: [{ cookieAuth: [] }],
     requestBody: {
@@ -863,13 +863,13 @@ export const ROUTE_DESCRIPTIONS = {
     },
   },
 
-  /** `GET /api/upstreams/:id` — one configured upstream; the credential masked, pin/proxy verbatim (ADR-013, ADR-017). */
+  /** `GET /api/upstreams/:id` — one configured upstream; the credential masked, pin/proxy verbatim (ADR-012, ADR-016). */
   getUpstream: {
     tags: ["Management"],
     operationId: "getUpstream",
     summary: "Read one upstream",
     description:
-      "One configured upstream through the runtime configuration store's redacted view (ADR-013) — the credential masked like every management read, the pin and proxy verbatim (ADR-017). An unknown id is the 404 envelope, answered before anything else.",
+      "One configured upstream through the runtime configuration store's redacted view (ADR-012) — the credential masked like every management read, the pin and proxy verbatim (ADR-016). An unknown id is the 404 envelope, answered before anything else.",
     security: [{ cookieAuth: [] }],
     parameters: [UPSTREAM_ID_PARAMETER],
     responses: {
@@ -882,13 +882,13 @@ export const ROUTE_DESCRIPTIONS = {
     },
   },
 
-  /** `PUT /api/upstreams/:id` — update one upstream (ADR-013 D2/D7/D8). */
+  /** `PUT /api/upstreams/:id` — update one upstream (ADR-012 D2/D7/D8). */
   updateUpstream: {
     tags: ["Management"],
     operationId: "updateUpstream",
     summary: "Update an upstream",
     description:
-      "Replaces an upstream entry (ADR-013): same validate → persist → hot-apply sequence as create. `type`, `baseUrl` required; the id is immutable. The three wire-grammar keys follow the one policy below: absent keeps the stored credential, pin and proxy (never a silent trust-widening by dropping a pin, ADR-004; never a silent egress-topology change by dropping a proxy, ADR-015); the clear signal clears a pin or a proxy — a cleared pin lands as absent, never as an empty string — but never the required credential; a whitespace-only value and the mask literal are never an input. A `proxy` value is an `http:` or `socks5:` URL with an explicit port and no userinfo, rejected value-free otherwise. Beyond those three keys a JSON `null` is the key not set — it reads exactly as if omitted, so a `null` `id` is inherited. A fresh instance replaces the old one under the same id and is probed within the startup probe budget (D8 — the outcome rides the answer as data); the next `/llm/v1` selection resolves the replacement — no restart. " +
+      "Replaces an upstream entry (ADR-012): same validate → persist → hot-apply sequence as create. `type`, `baseUrl` required; the id is immutable. The three wire-grammar keys follow the one policy below: absent keeps the stored credential, pin and proxy (never a silent trust-widening by dropping a pin, ADR-004; never a silent egress-topology change by dropping a proxy, ADR-014); the clear signal clears a pin or a proxy — a cleared pin lands as absent, never as an empty string — but never the required credential; a whitespace-only value and the mask literal are never an input. A `proxy` value is an `http:` or `socks5:` URL with an explicit port and no userinfo, rejected value-free otherwise. Beyond those three keys a JSON `null` is the key not set — it reads exactly as if omitted, so a `null` `id` is inherited. A fresh instance replaces the old one under the same id and is probed within the startup probe budget (D8 — the outcome rides the answer as data); the next `/llm/v1` selection resolves the replacement — no restart. " +
         WRITE_GRAMMAR_POLICY,
     security: [{ cookieAuth: [] }],
     parameters: [UPSTREAM_ID_PARAMETER],
@@ -910,13 +910,13 @@ export const ROUTE_DESCRIPTIONS = {
     },
   },
 
-  /** `DELETE /api/upstreams/:id` — delete one upstream (ADR-013 D6). */
+  /** `DELETE /api/upstreams/:id` — delete one upstream (ADR-012 D6). */
   deleteUpstream: {
     tags: ["Management"],
     operationId: "deleteUpstream",
     summary: "Delete an upstream",
     description:
-      "Deletes an upstream entry (ADR-013 D6): a delete whose target any `models[].routes[]` entry still names is refused with the `409` `resource_in_use` envelope naming the referencing models — no cascades, referential integrity stays the operator's. On success the instance leaves the registry and the alias-metadata slice is cleared; the config file is persisted first (D1). Routes that named the deleted upstream resolve to nothing from the next request on.",
+      "Deletes an upstream entry (ADR-012 D6): a delete whose target any `models[].routes[]` entry still names is refused with the `409` `resource_in_use` envelope naming the referencing models — no cascades, referential integrity stays the operator's. On success the instance leaves the registry and the alias-metadata slice is cleared; the config file is persisted first (D1). Routes that named the deleted upstream resolve to nothing from the next request on.",
     security: [{ cookieAuth: [] }],
     parameters: [UPSTREAM_ID_PARAMETER],
     responses: {
@@ -933,7 +933,7 @@ export const ROUTE_DESCRIPTIONS = {
     },
   },
 
-  /** `GET /api/models` — every configured alias entry, masked view + `meta` (ADR-013). */
+  /** `GET /api/models` — every configured alias entry, masked view + `meta` (ADR-012). */
   listModelAliases: {
     tags: ["Management"],
     operationId: "listModelAliases",
@@ -950,13 +950,13 @@ export const ROUTE_DESCRIPTIONS = {
     },
   },
 
-  /** `POST /api/models` — create one alias entry (ADR-013 D1). */
+  /** `POST /api/models` — create one alias entry (ADR-012 D1). */
   createModelAlias: {
     tags: ["Management"],
     operationId: "createModelAlias",
     summary: "Create a model alias",
     description:
-      "Creates a `models[]` entry (ADR-013 over ADR-008): the runtime store validates against the config grammar — every route's `upstream` must name a configured upstream id, the alias grammar and uniqueness, at least one route, no duplicate upstream/model pair, strategy/weight and strategy/priority consistency, the route keys' non-negative-integer grammar, limits rules — and persists via atomic replace onto the config file (the single source of truth, D1), then the alias routing table is rebuilt over the freshly persisted block: the new alias is addressable on `/llm/v1` on the very next request, no restart. A JSON `null` is the key not set — a `null` weight is an unweighted route, a `null` `priority` or `errorCooldownSeconds` is like an omitted one (absent = 0), a `null` limit or `limits` block is absent, a `null` required key is reported missing.",
+      "Creates a `models[]` entry (ADR-012 over ADR-008): the runtime store validates against the config grammar — every route's `upstream` must name a configured upstream id, the alias grammar and uniqueness, at least one route, no duplicate upstream/model pair, strategy/weight and strategy/priority consistency, the route keys' non-negative-integer grammar, limits rules — and persists via atomic replace onto the config file (the single source of truth, D1), then the alias routing table is rebuilt over the freshly persisted block: the new alias is addressable on `/llm/v1` on the very next request, no restart. A JSON `null` is the key not set — a `null` weight is an unweighted route, a `null` `priority` or `errorCooldownSeconds` is like an omitted one (absent = 0), a `null` limit or `limits` block is absent, a `null` required key is reported missing.",
     security: [{ cookieAuth: [] }],
     requestBody: {
       required: true,
@@ -975,7 +975,7 @@ export const ROUTE_DESCRIPTIONS = {
     },
   },
 
-  /** `GET /api/models/:alias` — one configured alias entry (ADR-013). */
+  /** `GET /api/models/:alias` — one configured alias entry (ADR-012). */
   getModelAlias: {
     tags: ["Management"],
     operationId: "getModelAlias",
@@ -994,13 +994,13 @@ export const ROUTE_DESCRIPTIONS = {
     },
   },
 
-  /** `PUT /api/models/:alias` — update one alias entry (ADR-013 D1). */
+  /** `PUT /api/models/:alias` — update one alias entry (ADR-012 D1). */
   updateModelAlias: {
     tags: ["Management"],
     operationId: "updateModelAlias",
     summary: "Update a model alias",
     description:
-      "Replaces a `models[]` entry (ADR-013): same validate → persist → rebuild sequence as create. `routes`, `balance` and `limits` are replaced wholesale; the alias itself is immutable — the path parameter owns it, and a differing body `alias` is a 400 (delete and re-create to rename). The rebuilt table serves the changed entry on the very next `/llm/v1` request — catalog and dispatch alike, no restart. A JSON `null` is the key not set: a `null` `alias` is inherited like an omitted one, a `null` weight is an unweighted route, a `null` `priority` or `errorCooldownSeconds` is like an omitted one (absent = 0), and a `null` limit or `limits` block leaves the entry without it.",
+      "Replaces a `models[]` entry (ADR-012): same validate → persist → rebuild sequence as create. `routes`, `balance` and `limits` are replaced wholesale; the alias itself is immutable — the path parameter owns it, and a differing body `alias` is a 400 (delete and re-create to rename). The rebuilt table serves the changed entry on the very next `/llm/v1` request — catalog and dispatch alike, no restart. A JSON `null` is the key not set: a `null` `alias` is inherited like an omitted one, a `null` weight is an unweighted route, a `null` `priority` or `errorCooldownSeconds` is like an omitted one (absent = 0), and a `null` limit or `limits` block leaves the entry without it.",
     security: [{ cookieAuth: [] }],
     parameters: [MODEL_ALIAS_PARAMETER],
     requestBody: {
@@ -1021,13 +1021,13 @@ export const ROUTE_DESCRIPTIONS = {
     },
   },
 
-  /** `DELETE /api/models/:alias` — delete one alias entry (ADR-013 D6). */
+  /** `DELETE /api/models/:alias` — delete one alias entry (ADR-012 D6). */
   deleteModelAlias: {
     tags: ["Management"],
     operationId: "deleteModelAlias",
     summary: "Delete a model alias",
     description:
-      "Deletes a `models[]` entry (ADR-013 D6): a delete whose alias any `clients[].models` entry still names is refused with the `409` `resource_in_use` envelope naming the referencing clients, and the block's last remaining entry is refused with 400 — no cascades, referential integrity stays the operator's. On success the alias routing table is rebuilt, so the next `/llm/v1` request answers `404 model_not_found` for the alias; the config file is persisted first (D1).",
+      "Deletes a `models[]` entry (ADR-012 D6): a delete whose alias any `clients[].models` entry still names is refused with the `409` `resource_in_use` envelope naming the referencing clients, and the block's last remaining entry is refused with 400 — no cascades, referential integrity stays the operator's. On success the alias routing table is rebuilt, so the next `/llm/v1` request answers `404 model_not_found` for the alias; the config file is persisted first (D1).",
     security: [{ cookieAuth: [] }],
     parameters: [MODEL_ALIAS_PARAMETER],
     responses: {
@@ -1046,13 +1046,13 @@ export const ROUTE_DESCRIPTIONS = {
     },
   },
 
-  /** `GET /api/clients` — every configured client, masked (ADR-013). */
+  /** `GET /api/clients` — every configured client, masked (ADR-012). */
   listClients: {
     tags: ["Management"],
     operationId: "listClients",
     summary: "List configured clients",
     description:
-      "Every configured client through the runtime configuration store's redacted view (ADR-013), in config order — API keys replaced by the fixed mask \"[Configured]\" before anything crosses the boundary. Pure read: no file read. Reflects runtime mutations immediately (the store's current state, not the startup snapshot); an absent `clients` block answers an empty list.",
+      "Every configured client through the runtime configuration store's redacted view (ADR-012), in config order — API keys replaced by the fixed mask \"[Configured]\" before anything crosses the boundary. Pure read: no file read. Reflects runtime mutations immediately (the store's current state, not the startup snapshot); an absent `clients` block answers an empty list.",
     security: [{ cookieAuth: [] }],
     responses: {
       "200": {
@@ -1063,13 +1063,13 @@ export const ROUTE_DESCRIPTIONS = {
     },
   },
 
-  /** `POST /api/clients` — create one client (ADR-013 D1/D2/D7). */
+  /** `POST /api/clients` — create one client (ADR-012 D1/D2/D7). */
   createClient: {
     tags: ["Management"],
     operationId: "createClient",
     summary: "Create a client",
     description:
-      "Creates a client entry (ADR-013): the runtime store validates against the config grammar (strict keys, duplicate name refused, `models` a non-empty array of existing aliases, the mask literal \"[Configured]\" rejected as a key — D7), persists via sibling-temp-file + atomic rename onto the config file (the single source of truth, D1 — the block is created when absent), then hot-applies without a restart (D2): the LLM gate's digest registry is rebuilt from the store's current entries and the new key admits `/llm/v1` on the very next request. Until the first client exists the mounted gate answers every `/llm/v1` request 401 — fail-closed, the surface never opens. `apiKey` is required here (a create has no stored credential to keep). A JSON `null` on any key outside the wire grammar (`name`, `models`) is the key not set — a required key reads as missing, exactly like an absent one. " +
+      "Creates a client entry (ADR-012): the runtime store validates against the config grammar (strict keys, duplicate name refused, `models` a non-empty array of existing aliases, the mask literal \"[Configured]\" rejected as a key — D7), persists via sibling-temp-file + atomic rename onto the config file (the single source of truth, D1 — the block is created when absent), then hot-applies without a restart (D2): the LLM gate's digest registry is rebuilt from the store's current entries and the new key admits `/llm/v1` on the very next request. Until the first client exists the mounted gate answers every `/llm/v1` request 401 — fail-closed, the surface never opens. `apiKey` is required here (a create has no stored credential to keep). A JSON `null` on any key outside the wire grammar (`name`, `models`) is the key not set — a required key reads as missing, exactly like an absent one. " +
         WRITE_GRAMMAR_POLICY,
     security: [{ cookieAuth: [] }],
     requestBody: {
@@ -1089,13 +1089,13 @@ export const ROUTE_DESCRIPTIONS = {
     },
   },
 
-  /** `GET /api/clients/:name` — one configured client, masked (ADR-013). */
+  /** `GET /api/clients/:name` — one configured client, masked (ADR-012). */
   getClient: {
     tags: ["Management"],
     operationId: "getClient",
     summary: "Read one client",
     description:
-      "One configured client through the runtime configuration store's redacted view (ADR-013) — masked like every management read. An unknown name is the 404 envelope, answered before anything else.",
+      "One configured client through the runtime configuration store's redacted view (ADR-012) — masked like every management read. An unknown name is the 404 envelope, answered before anything else.",
     security: [{ cookieAuth: [] }],
     parameters: [CLIENT_NAME_PARAMETER],
     responses: {
@@ -1108,13 +1108,13 @@ export const ROUTE_DESCRIPTIONS = {
     },
   },
 
-  /** `PUT /api/clients/:name` — update one client (ADR-013 D2/D7). */
+  /** `PUT /api/clients/:name` — update one client (ADR-012 D2/D7). */
   updateClient: {
     tags: ["Management"],
     operationId: "updateClient",
     summary: "Update a client",
     description:
-      "Replaces a client entry (ADR-013): same validate → persist → hot-apply sequence as create. `models` is replaced wholesale (every listed alias must exist); the name is immutable. The wire-grammar `apiKey` follows the one policy below: absent keeps the stored credential — the masked view never echoes it back (D7) — and the clear signal cannot remove it. Beyond that key a JSON `null` is the key not set — a `null` `name` is inherited like an omitted one, a `null` required key is reported missing. The LLM gate's digest registry is rebuilt from the store's current entries (D2), so an ACL change cuts on the very next request and a replaced key invalidates the old one — no restart. " +
+      "Replaces a client entry (ADR-012): same validate → persist → hot-apply sequence as create. `models` is replaced wholesale (every listed alias must exist); the name is immutable. The wire-grammar `apiKey` follows the one policy below: absent keeps the stored credential — the masked view never echoes it back (D7) — and the clear signal cannot remove it. Beyond that key a JSON `null` is the key not set — a `null` `name` is inherited like an omitted one, a `null` required key is reported missing. The LLM gate's digest registry is rebuilt from the store's current entries (D2), so an ACL change cuts on the very next request and a replaced key invalidates the old one — no restart. " +
         WRITE_GRAMMAR_POLICY,
     security: [{ cookieAuth: [] }],
     parameters: [CLIENT_NAME_PARAMETER],
@@ -1136,13 +1136,13 @@ export const ROUTE_DESCRIPTIONS = {
     },
   },
 
-  /** `DELETE /api/clients/:name` — delete one client (ADR-013 D1/D2). */
+  /** `DELETE /api/clients/:name` — delete one client (ADR-012 D1/D2). */
   deleteClient: {
     tags: ["Management"],
     operationId: "deleteClient",
     summary: "Delete a client",
     description:
-      "Deletes a client entry (ADR-013): no `409 resource_in_use` class exists here — nothing in the configuration references a client (the reverse direction, a model alias a client's ACL names, is the models surface's own delete guard). The store's one refusal is the block's last-entry rule — a present `clients` block keeps at least one entry, answered 400. On success the config file is persisted first (D1) and the LLM gate's digest registry is rebuilt (D2): the deleted key answers `401 invalid_api_key` from the very next request on.",
+      "Deletes a client entry (ADR-012): no `409 resource_in_use` class exists here — nothing in the configuration references a client (the reverse direction, a model alias a client's ACL names, is the models surface's own delete guard). The store's one refusal is the block's last-entry rule — a present `clients` block keeps at least one entry, answered 400. On success the config file is persisted first (D1) and the LLM gate's digest registry is rebuilt (D2): the deleted key answers `401 invalid_api_key` from the very next request on.",
     security: [{ cookieAuth: [] }],
     parameters: [CLIENT_NAME_PARAMETER],
     responses: {
@@ -1229,7 +1229,7 @@ export const OPENAPI_DOCUMENT_OPTIONS: Partial<GenerateSpecOptions> = {
       // document states its own MVP version marker.
       version: "0.1.0",
       description:
-        "One OpenAI-protocol gateway fronting many LLM providers (ADR-005 surface namespace): the `/llm/v1` client surface resolves each request's `model` against the configured alias table (ADR-008) and relays the selected upstream's answer; the `/api` management surface observes gateway state, issues operator sessions (ADR-007), runs the operator-triggered live upstream listing (ADR-010, its `discover=1` variant folding the ADR-010 metadata swap in) and carries the runtime management CRUD (ADR-013). Contracts: specs/contracts/client-gateway.md, specs/contracts/gateway-management.md.",
+        "One OpenAI-protocol gateway fronting many LLM providers (ADR-005 surface namespace): the `/llm/v1` client surface resolves each request's `model` against the configured alias table (ADR-008) and relays the selected upstream's answer; the `/api` management surface observes gateway state, issues operator sessions (ADR-007), runs the operator-triggered live upstream listing (ADR-009, its `discover=1` variant folding the ADR-009 metadata swap in) and carries the runtime management CRUD (ADR-012). Contracts: specs/contracts/client-gateway.md, specs/contracts/gateway-management.md.",
     },
     servers: [
       {
@@ -1242,12 +1242,12 @@ export const OPENAPI_DOCUMENT_OPTIONS: Partial<GenerateSpecOptions> = {
       {
         name: "LLM",
         description:
-          "The OpenAI-compatible client surface (`/llm/v1/*`): the alias catalog and the canonical method table's relayed completion pair (ADR-019) — chat/completions and completions. Client auth is the per-client Bearer key when a `clients` block is configured (ADR-007).",
+          "The OpenAI-compatible client surface (`/llm/v1/*`): the alias catalog and the canonical method table's relayed completion pair (ADR-018) — chat/completions and completions. Client auth is the per-client Bearer key when a `clients` block is configured (ADR-007).",
       },
       {
         name: "Management",
         description:
-          "The management surface (`/api/*`): reads are in-memory except the operator-triggered live upstream listing (ADR-010, whose `discover=1` variant folds the ADR-010 metadata swap in); the ADR-013 CRUD mutations hot-apply without a restart; session auth is the ADR-007 cookie gate whenever `auth.enabled`.",
+          "The management surface (`/api/*`): reads are in-memory except the operator-triggered live upstream listing (ADR-009, whose `discover=1` variant folds the ADR-009 metadata swap in); the ADR-012 CRUD mutations hot-apply without a restart; session auth is the ADR-007 cookie gate whenever `auth.enabled`.",
       },
     ],
     components: {

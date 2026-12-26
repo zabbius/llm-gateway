@@ -39,13 +39,13 @@ export interface ModelEntry {
 export interface ProxyRequest {
   /**
    * Upstream path relative to baseUrl — one of the canonical method table's
-   * shared paths (`upstreams/methods.ts`, ADR-019): "chat/completions",
+   * shared paths (`upstreams/methods.ts`, ADR-018): "chat/completions",
    * "completions". The provider-native model travels inside the body, never
    * in this path.
    */
   path: string;
   /**
-   * The canonical table's verb (ADR-019): POST — the surface the gateway
+   * The canonical table's verb (ADR-018): POST — the surface the gateway
    * serves today. A future non-POST method extends the table's verb set, not
    * this contract again.
    */
@@ -58,7 +58,7 @@ export interface ProxyRequest {
 
 /**
  * One upstream answer handed back from `forward()` — the domain's own type,
- * deliberately not the platform Response (ADR-023): status, the relayed
+ * deliberately not the platform Response (ADR-022): status, the relayed
  * header bag, the bytes as a stream. SSE flows through unbuffered; the
  * synthesized failure envelopes are ProxyResponse objects too. The dispatch's
  * HTTP edge is the only place a client-facing Response is built.
@@ -147,8 +147,8 @@ export interface Upstream {
   forward(request: ProxyRequest): Promise<ProxyResponse>;
 
   /** Release what the instance owns beyond a request — the socks5:// bridge
-   *  listener (ADR-015). Optional; idempotent; never throws. The registry calls
-   *  it on a runtime replace/remove (ADR-013) and, in config order, at shutdown
+   *  listener (ADR-014). Optional; idempotent; never throws. The registry calls
+   *  it on a runtime replace/remove (ADR-012) and, in config order, at shutdown
    *  before the listener closes. */
   dispose?(): void;
 }

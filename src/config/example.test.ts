@@ -30,7 +30,7 @@ import {
 import { openaiCompatibleFixtureModule } from "./testing/descriptor-fixtures.ts";
 
 /**
- * The example is synced against the descriptor-driven grammar (ADR-018):
+ * The example is synced against the descriptor-driven grammar (ADR-017):
  * the upstream key set and the registered types come from the fixture
  * module — the same grammar the shipped descriptor declares, built
  * independently of `src/upstreams/` so config tests stay upstream-free.

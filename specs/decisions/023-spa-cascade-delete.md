@@ -1,4 +1,4 @@
-# ADR-024: SPA-side cascade delete — the boundary stays cascade-free, the operator's single confirmed delete walks a chain of ordinary CRUD calls
+# ADR-023: SPA-side cascade delete — the boundary stays cascade-free, the operator's single confirmed delete walks a chain of ordinary CRUD calls
 
 ## Status
 
@@ -6,7 +6,7 @@ Accepted
 
 ## Context
 
-[ADR-013](./013-runtime-management-crud.md) D6 keeps the management boundary cascade-free: a `DELETE` whose target live configuration still references answers `409 resource_in_use` and nothing else is removed, referential integrity being the operator's to resolve. The consequence in the SPA was a dead end: an operator who confirmed the delete dialog with the gateway's `409` still got the target back, and the only way out was a manual multi-step dance the operator had to discover from the error's prose — remove the alias from a client's ACL, drop the route from a model, delete a model left without routes, and only then retry the delete. Three collections multiply the steps, and the order is forced by the store's own invariants (a client keeps at least one alias, a model keeps at least one route, a present block keeps at least one entry, a present `models` block keeps at least one entry). And the preview itself can go stale: the dialog's window is unbounded — the operator reads the list before confirming — and a plan computed over an outdated snapshot would send update bodies built from it; the store validates each write against the current configuration, so such a write lands and silently reverts the concurrent edit.
+[ADR-012](./012-runtime-management-crud.md) D6 keeps the management boundary cascade-free: a `DELETE` whose target live configuration still references answers `409 resource_in_use` and nothing else is removed, referential integrity being the operator's to resolve. The consequence in the SPA was a dead end: an operator who confirmed the delete dialog with the gateway's `409` still got the target back, and the only way out was a manual multi-step dance the operator had to discover from the error's prose — remove the alias from a client's ACL, drop the route from a model, delete a model left without routes, and only then retry the delete. Three collections multiply the steps, and the order is forced by the store's own invariants (a client keeps at least one alias, a model keeps at least one route, a present block keeps at least one entry, a present `models` block keeps at least one entry). And the preview itself can go stale: the dialog's window is unbounded — the operator reads the list before confirming — and a plan computed over an outdated snapshot would send update bodies built from it; the store validates each write against the current configuration, so such a write lands and silently reverts the concurrent edit.
 
 ## Decision
 
@@ -33,7 +33,7 @@ Negative:
 
 ## Alternatives Considered
 
-- **Server-side cascade behind `DELETE`:** rejected — it would reverse ADR-013 D6, whose point is that the gateway never silently rewrites unrelated configuration; the boundary's one destructive verb would grow an implicit fan-out across three collections, invisible to any non-SPA client.
-- **A dedicated `POST /api/cascade-delete` endpoint:** rejected — a new mutation kind on `/api/*` (ADR-013's checklist demands an ADR and security-model updates for it) for what is exactly a sequence of already-sanctioned calls; the boundary would encode UI flow.
+- **Server-side cascade behind `DELETE`:** rejected — it would reverse ADR-012 D6, whose point is that the gateway never silently rewrites unrelated configuration; the boundary's one destructive verb would grow an implicit fan-out across three collections, invisible to any non-SPA client.
+- **A dedicated `POST /api/cascade-delete` endpoint:** rejected — a new mutation kind on `/api/*` (ADR-012's checklist demands an ADR and security-model updates for it) for what is exactly a sequence of already-sanctioned calls; the boundary would encode UI flow.
 - **Unblocking the operator by deleting a client whose ACL would empty:** rejected — a client carries a credential and an access grant; its deletion is the operator's explicit act, not a side effect of deleting an alias.
 - **Leaving the `409` as the only answer (status quo before this ADR):** rejected — the operator learns the dependency graph only from refusal messages, one step at a time, while the SPA already holds all three collections and can compute the whole chain up front.

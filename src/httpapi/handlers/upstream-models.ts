@@ -1,38 +1,13 @@
 /**
- * `GET /api/upstreams/:id/models` — the management surface's
- * operator-triggered live upstream listing (ADR-010 as amended by ADR-010,
- * specs/contracts/gateway-management.md): it invokes `listModels()` on the
- * named upstream through the interface and answers `200` with the
- * provider-native catalog: `{ upstream, models, fetchedAt }`, with `models`
- * ordered ascending by `id` — a plain codepoint comparison (sorted here, in
- * the handler, after the fetch).
- *
- * `?discover=1` (ADR-010) folds the former standalone discover mount into
- * this listing: the fetched catalog swaps the upstream's alias-metadata
- * slice wholesale before the answer — an empty listing included ("provider
- * lists zero models" is a fact); a failed listing or an expired budget
- * leaves the last good snapshot serving (retain-last-good) and surfaces as
- * this endpoint's own `502` envelope. Without the parameter the endpoint
- * is a pure read — nothing mutates.
- *
- * This is one of the enumerated exceptions to the management reads'
- * in-memory rule (ADR-010): the sanctioned request-time upstream contacts
- * on `/api/*` are this listing and the CRUD create/update blocking probes
- * (ADR-013 D8) — every other read (`GET /api/status`, the CRUD lists)
- * and both auth actions stay strictly in-memory.
- * The budget is the startup probe budget: an operator refresh must not hang
- * for the forward budget a completions relay may legitimately take. Any
- * failure — a `listModels()` rejection or the budget expiring — is the `502`
- * `api_error` / `upstream_error` envelope from the single mapper; an unknown
- * id is the `404` envelope, answered before any upstream contact. No
- * response here carries credential material: the messages name the upstream
- * id and log-safe failure facts only, and the body carries the provider's
- * model entries (the upstream attaches its own credentials server-side; none
- * of them can reach this JSON).
- *
- * Auth: a plain `GET` under `/api/*` — behind the ADR-007 session gate
- * whenever `auth.enabled`, with no exemption of its own (the gate exempts
- * the two auth actions and nothing else).
+ * `GET /api/upstreams/:id/models` — the operator-triggered live listing
+ * (ADR-009, specs/contracts/gateway-management.md): one `listModels()` call
+ * on the named upstream within the startup probe budget — never the forward
+ * budget, so an operator refresh stays snappy; entries are sorted ascending
+ * by `id` here, after the fetch. `?discover=1` swaps the upstream's metadata
+ * slice wholesale before the answer (an empty listing is a fact); a failure
+ * or expired budget leaves the last good slice serving (retain-last-good)
+ * and answers this endpoint's `502` envelope. Plain `GET` behind the ADR-007
+ * session gate, no exemption; no answer carries credential material.
  */
 import type pino from "pino";
 import type { Handler } from "hono";
@@ -72,8 +47,8 @@ export function handleUpstreamModels(
     }
     c.set("upstreamId", upstream.id);
 
-    // `?discover=1` (ADR-010): the fetched catalog swaps the metadata slice
-    // before the answer. Any other value — the pure ADR-010 read.
+    // `?discover=1` (ADR-009): the fetched catalog swaps the metadata slice
+    // before the answer. Any other value — the pure ADR-009 read.
     const discover = c.req.query("discover") === "1";
 
     // The probe-budget race: the answer must arrive within the budget or the
@@ -103,7 +78,7 @@ export function handleUpstreamModels(
       if (discover) {
         // The wholesale swap — a successful listing replaces the slice
         // atomically (the store freezes its own copy), an empty listing
-        // included ("provider lists zero models" is a fact, ADR-010).
+        // included ("provider lists zero models" is a fact, ADR-009).
         metadata.set(upstream.id, ordered);
         log.info(
           { upstreamId: upstream.id, count: models.length },
@@ -122,8 +97,8 @@ export function handleUpstreamModels(
       // A failed live listing is an expected outcome (a degraded upstream is
       // exactly what an operator probes for): logged at warn — never thrown
       // into the app's error middleware — and answered as the contract's 502
-      // envelope (ADR-010). With `discover=1` the store is untouched here —
-      // retain-last-good keeps the last good snapshot serving (ADR-010).
+      // envelope (ADR-009). With `discover=1` the store is untouched here —
+      // retain-last-good keeps the last good snapshot serving (ADR-009).
       // The reason is the upstream interface's log-safe
       // rejection fact (upstream-contract.md): no credential material.
       const reason = timedOut

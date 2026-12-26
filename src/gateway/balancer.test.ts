@@ -411,7 +411,7 @@ describe("createRouteBalancer — health", () => {
   });
 });
 
-describe("createRouteBalancer — session affinity (ADR-025)", () => {
+describe("createRouteBalancer — session affinity (ADR-024)", () => {
   test("a keyed request sticks to its bound route across requests; another key and keyless requests follow the schedule", async () => {
     const registry = await registryWith("alpha", "bravo");
     const balancer = createRouteBalancer(
@@ -675,7 +675,7 @@ describe("createRouteBalancer — priority strategy", () => {
     expect((balancer.select("tiered") as RouteSelection).upstreamModel).toBe("m-alpha");
   });
 
-  test("session affinity still wins over the priority tiers (ADR-025)", async () => {
+  test("session affinity still wins over the priority tiers (ADR-024)", async () => {
     const registry = await registryWith("alpha", "bravo");
     const balancer = createRouteBalancer(
       [

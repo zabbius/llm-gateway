@@ -7,10 +7,10 @@
  * every `apiKey` (upstream or client) is always the fixed mask and a
  * configured `auth.passwordHash` becomes the same mask, an absent one
  * `null`; `baseUrl`, `proxy` and `tlsFingerprint` are copied verbatim —
- * none can carry a credential (the proxy grammar rejects userinfo, ADR-015;
+ * none can carry a credential (the proxy grammar rejects userinfo, ADR-014;
  * the pin is base64(SHA-256(SPKI DER)) of the certificate the upstream
  * serves to every TLS client — publicly derivable, masking it carries no
- * information, ADR-017), an absent `proxy` / `tlsFingerprint` becomes
+ * information, ADR-016), an absent `proxy` / `tlsFingerprint` becomes
  * `null`. The real key and hash values are simply not copied, so no handler
  * downstream of this function can serialize them. `server` mirrors the
  * config's listener block verbatim — `listen`, the request-body cap and the
@@ -34,7 +34,7 @@ import { CONFIGURED_MASK, upstreamModuleIndex } from "./schema.ts";
 /** The fixed mask replacing every credential in the management view (declared by the schema grammar, re-exported here). */
 export { CONFIGURED_MASK };
 
-/** One upstream entry of the redacted view — descriptor-driven masking (ADR-018). */
+/** One upstream entry of the redacted view — descriptor-driven masking (ADR-017). */
 export interface RedactedUpstreamConfig {
   type: UpstreamType;
   /** ^[a-z0-9][a-z0-9-]*$ — mirrors the config entry */
@@ -166,7 +166,7 @@ export interface RedactedGatewayConfig {
 
 /**
  * Build the redacted view of a validated (normalized) config against the
- * injected upstream module bundle (ADR-018): each upstream entry's fields
+ * injected upstream module bundle (ADR-017): each upstream entry's fields
  * are served through its type's descriptor — `masked` fields become the
  * fixed mask, `verbatim` fields are copied with absent values as `null`.
  * Deterministic: the same config always yields the same view. The input is
@@ -249,7 +249,7 @@ export function redactedConfigView(
 }
 
 /**
- * The descriptor-driven redaction of one upstream entry (ADR-018): shell
+ * The descriptor-driven redaction of one upstream entry (ADR-017): shell
  * verbatim, then each descriptor field by its masking class. A `masked`
  * field is the fixed mask; a `verbatim` field is the value, `null` when
  * absent. An unknown type (unreachable for a config the grammar validated —

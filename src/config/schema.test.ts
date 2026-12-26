@@ -44,7 +44,7 @@ import type { GatewayUpstreamModule } from "./schema.ts";
 import { customFieldsModule, openaiCompatibleFixtureModule, testModules } from "./testing/descriptor-fixtures.ts";
 
 /**
- * Every schema test validates through the injected fixture bundle (ADR-018):
+ * Every schema test validates through the injected fixture bundle (ADR-017):
  * the engine consumes descriptors — these tests never hard-wire a type.
  */
 const MODULES = testModules();
@@ -709,7 +709,7 @@ describe("validateGatewayConfig — the file grammar's \"no value\" rule", () =>
   });
 });
 
-describe("validateGatewayConfig — the descriptor-driven engine (ADR-018)", () => {
+describe("validateGatewayConfig — the descriptor-driven engine (ADR-017)", () => {
   /** One valid entry of the second fixture type (one field per class). */
   function acme(overrides: Record<string, unknown> = {}): Record<string, unknown> {
     return { type: "acme-legacy", id: "acme-1", token: "tok-secret", region: "eu", maxConns: 4, ...overrides };
@@ -843,7 +843,7 @@ describe("validateGatewayConfig — the affinity block", () => {
       sessionIdleSeconds: DEFAULT_SESSION_IDLE_SECONDS,
       continuationWindowMessages: DEFAULT_CONTINUATION_WINDOW_MESSAGES,
     });
-    // the defaults are the pre-config derivation values (ADR-009, carried forward by ADR-025)
+    // the defaults are the pre-config derivation values (ADR-024)
     expect(validated.config.affinity.sessionIdleSeconds).toBe(3600);
     expect(validated.config.affinity.continuationWindowMessages).toBe(4);
     expect(Object.isFrozen(validated.config.affinity)).toBe(true);

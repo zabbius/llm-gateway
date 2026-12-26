@@ -1,6 +1,6 @@
 /**
- * Tests for the canonical OpenAI method table (ADR-019,
- * specs/decisions/019-full-openai-method-surface.md): the table's exact
+ * Tests for the canonical OpenAI method table (ADR-018,
+ * specs/decisions/018-full-openai-method-surface.md): the table's exact
  * membership, the verb, immutability, and the lookup the route mount and the
  * dispatch classify through.
  */
@@ -8,7 +8,7 @@ import { describe, expect, test } from "bun:test";
 import { OPENAI_HTTP_METHODS, OPENAI_METHODS, findOpenAiMethod } from "./methods.ts";
 
 describe("the canonical OpenAI method table", () => {
-  test("covers exactly the ADR-019 completion pair", () => {
+  test("covers exactly the ADR-018 completion pair", () => {
     expect(OPENAI_METHODS.map((method) => method.path).sort()).toEqual(["chat/completions", "completions"].sort());
   });
 

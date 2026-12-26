@@ -1,4 +1,4 @@
-# ADR-012: The `/docs` surface — machine-readable API documentation
+# ADR-011: The `/docs` surface — machine-readable API documentation
 
 ## Status
 

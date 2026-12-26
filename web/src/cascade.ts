@@ -1,6 +1,6 @@
 /**
  * The SPA's client-side cascade planner for destructive deletes
- * (specs/decisions/024-spa-cascade-delete.md): pure — builds the ordered
+ * (specs/decisions/023-spa-cascade-delete.md): pure — builds the ordered
  * ordinary-CRUD steps, blockers and summary over a snapshot; caller supplies
  * the snapshot, `web/src/cascade-runner.ts` executes the steps.
  */

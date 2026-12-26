@@ -1,5 +1,5 @@
 /**
- * The SPA's upstream-type registry (ADR-018, ui-as-data): one entry per
+ * The SPA's upstream-type registry (ADR-017, ui-as-data): one entry per
  * implementation type the config grammar accepts, each carrying that type
  * folder's browser-safe UI descriptor — the form fields, labels, hints,
  * client-side validators, submit semantics, the Get-pin affordance flag and
@@ -50,7 +50,7 @@ export function upstreamUiColumns(): readonly UpstreamUiColumn[] {
 export type { UpstreamUiDescriptor, UpstreamUiField, UpstreamUiColumn, UpstreamUiSubmit, UpstreamUiEditPrefill } from "./openai-compatible.ts";
 
 /**
- * The ADR-017 probe's input rule (the descriptor's `tlsProbe` affordance
+ * The ADR-016 probe's input rule (the descriptor's `tlsProbe` affordance
  * probes the form's current `baseUrl`, https-only) — re-exported so the
  * section's Get button stays a descriptor consumer with no per-type import.
  */

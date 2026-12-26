@@ -1,10 +1,10 @@
 /**
  * Upstreams section — the upstreams collection's management surface
- * (ADR-013): every configured upstream in config order (id, type, probe
+ * (ADR-012): every configured upstream in config order (id, type, probe
  * outcome, reason, baseUrl verbatim, the credential and pin masks exactly
  * as the redacted view serves them) plus create / edit / delete, and the
  * per-upstream live-model facility: "Load models" (`GET
- * /api/upstreams/:id/models?discover=1`, ADR-010 as amended by ADR-010 —
+ * /api/upstreams/:id/models?discover=1`, ADR-009 as amended by ADR-009 —
  * the live catalog, filterable by model id, every id click-to-copy: the
  * unprefixed provider name that `models[].routes[].model` in config
  * expects; the `discover=1` fetch also swaps the upstream's metadata
@@ -12,19 +12,19 @@
  * retain-last-good on failure — the former standalone "Discover" button
  * is folded into this one affordance).
  *
- * The create/edit form is descriptor-driven (ADR-018, ui-as-data): the
+ * The create/edit form is descriptor-driven (ADR-017, ui-as-data): the
  * shell owns only the identity keys (`type` select over the registered
  * types, the immutable-on-edit `id`) and every per-type field — labels,
  * edit notes, placeholders, per-mode hints, input kinds, the client-side
  * validators and their check order, the prefill and submit semantics, the
- * ADR-017 Get-pin flag, the table columns — is rendered from the type's
+ * ADR-016 Get-pin flag, the table columns — is rendered from the type's
  * UI descriptor (`upstreams/<type>/ui.ts`, reached through the registry in
  * `web/src/upstreams/index.ts`); the section hard-codes no per-type
- * fields. The submit semantics are the ADR-016 wire table as UI behavior:
+ * fields. The submit semantics are the ADR-015 wire table as UI behavior:
  * an `omit-if-empty` field rides the body only when filled (the wire reads
- * absent as "keep the stored value" — D7/ADR-015), a `send-always-clear`
+ * absent as "keep the stored value" — D7/ADR-014), a `send-always-clear`
  * field is submitted trimmed on every save (an emptied field is the exact
- * `""` clear, ADR-017), a `send-always` field is required client-side.
+ * `""` clear, ADR-016), a `send-always` field is required client-side.
  *
  * The form is a modal pop-up over the table (the shared EditorModal; the
  * static backdrop and the disabled Esc keep a typed editing session —
@@ -32,8 +32,8 @@
  * fills every field, edit pre-fills per the descriptor — `blank` for the
  * masked credentials (the `[Configured]` mask is display fact, never a
  * value, and the boundary refuses it on write, D7), `stored` for the
- * verbatim-served values (the pin, ADR-017, and the `proxy`, ADR-015).
- * The `tlsFingerprint` field carries one affordance of its own (ADR-017,
+ * verbatim-served values (the pin, ADR-016, and the `proxy`, ADR-014).
+ * The `tlsFingerprint` field carries one affordance of its own (ADR-016,
  * the descriptor's `tlsProbe` flag): Get — the gateway probes the form's
  * current `baseUrl` with a bare TLS handshake (`POST
  * /api/tls-fingerprint`, https-only, direct connection, the probe budget)
@@ -80,7 +80,7 @@ import { useCascadeDelete } from "../ui/useCascadeDelete.ts";
 import { EditorModal } from "../ui/EditorModal.tsx";
 
 /**
- * The form key the descriptor's `tlsProbe` affordance probes (ADR-017):
+ * The form key the descriptor's `tlsProbe` affordance probes (ADR-016):
  * the form's current `baseUrl` — the field every upstream grammar opens
  * with, named by the affordance's contract in the type's ui descriptor.
  */
@@ -106,7 +106,7 @@ const EMPTY_FORM: FormState = {
 
 /** The edit draft for one upstream: the stored (redacted) values per the
  * descriptor's prefill rules — `blank` fields (the masked credentials, D7)
- * start empty, `stored` fields (the verbatim-served values, ADR-015/020)
+ * start empty, `stored` fields (the verbatim-served values, ADR-014/016)
  * pre-fill what the read returned. */
 function formFor(upstream: ManagedUpstream, module: UpstreamUiModule): FormState {
   const view = upstream as unknown as Record<string, unknown>;
@@ -155,12 +155,12 @@ function validateForm(form: FormState, editing: boolean, descriptor: UpstreamUiD
 /**
  * The write body from the draft: the shell keys (`type`, the trimmed `id`)
  * plus one key per descriptor field under its submit semantics — the
- * ADR-016 wire table as UI behavior. `send-always` and `send-always-clear`
+ * ADR-015 wire table as UI behavior. `send-always` and `send-always-clear`
  * ride every body, trimmed (the pin's emptied field being the exact `""`
- * clear, ADR-017; on create `""` is simply "not set"), while
+ * clear, ADR-016; on create `""` is simply "not set"), while
  * `omit-if-empty` rides the body only when filled — an absent field is
  * what the wire reads as "keep the stored value" (D7 for the credential,
- * ADR-015 for the proxy); "filled" is decided after trimming, so a
+ * ADR-014 for the proxy); "filled" is decided after trimming, so a
  * whitespace-only field is omitted, never sent as typed. The cast is the
  * descriptor→wire projection point: the union member is selected by the
  * registered `type`, and the descriptor guarantees the member's key set.
@@ -204,8 +204,8 @@ function HintText({ text }: { text: string }): ReactNode {
 
 /** One descriptor field of the editor form: the label (+ the label note —
  * the edit form's; a `send-always-clear` field's note is its
- * empty-means-clear contract and shows on create too, ADR-016/020), the
- * input in its descriptor kind, the ADR-017 Get affordance when the field
+ * empty-means-clear contract and shows on create too, ADR-015), the
+ * input in its descriptor kind, the ADR-016 Get affordance when the field
  * carries `tlsProbe`, and the per-mode hint — all read from the
  * descriptor, none of it per-type. */
 function DescriptorField({
@@ -273,7 +273,7 @@ function DescriptorField({
       {field.tlsProbe === true ? (
         <div className="d-flex gap-2">
           {control}
-          {/* Get (ADR-017): the gateway probes the form's current
+          {/* Get (ADR-016): the gateway probes the form's current
               baseUrl — saved or not — with a bare TLS handshake (no
               HTTP request, no credentials) and answers the SPKI pin;
               direct connection only, hence https-only input. */}
@@ -416,7 +416,7 @@ function ModelList({ models, upstreamId }: { models: readonly UpstreamModel[]; u
 
 /** One upstream card: probe state and its on-demand live listing — the one
  * "Load models" affordance (its fetch carries `?discover=1`, so every load
- * also refreshes the metadata slice, ADR-010). */
+ * also refreshes the metadata slice, ADR-009). */
 function UpstreamCard({
   upstream,
   listing,
@@ -488,10 +488,10 @@ export function UpstreamsSection(): ReactNode {
   const [busy, setBusy] = useState(false);
   /** The saved entry's probe verdict (D8) — data next to the confirmation. */
   const [probe, setProbe] = useState<UpstreamWriteResponse["probe"] | null>(null);
-  /** The Get button's in-flight probe (POST /api/tls-fingerprint, ADR-017). */
+  /** The Get button's in-flight probe (POST /api/tls-fingerprint, ADR-016). */
   const [probing, setProbing] = useState(false);
-  /** Per-upstream live listing state ("Load models", ADR-010 as amended by
-   * ADR-010 — the fetch carries `?discover=1` and refreshes the slice). */
+  /** Per-upstream live listing state ("Load models", ADR-009 as amended by
+   * ADR-009 — the fetch carries `?discover=1` and refreshes the slice). */
   const [listings, setListings] = useState<Record<string, Listing>>({});
 
   const refresh = useCallback(async (): Promise<string | null> => {
@@ -561,7 +561,7 @@ export function UpstreamsSection(): ReactNode {
     setProbing(false);
   };
 
-  /** The editor's Get affordance (ADR-017): the gateway probes the form's
+  /** The editor's Get affordance (ADR-016): the gateway probes the form's
    * current `baseUrl` with a bare TLS handshake and answers the SPKI pin,
    * filled into the descriptor field that carries `tlsProbe`. The failure
    * lands in the same in-modal alert a refused save uses. */
@@ -620,7 +620,7 @@ export function UpstreamsSection(): ReactNode {
   };
 
   /** One live listing per upstream, on the explicit "Load models" click —
-   * the fetch carries `?discover=1` (ADR-010): a successful load also swaps
+   * the fetch carries `?discover=1` (ADR-009): a successful load also swaps
    * the upstream's metadata slice, so the refreshed minima fold into the
    * Models section's `meta` rows on their next read (no re-read on this
    * tab); a failure answers the 502 envelope, and retain-last-good keeps

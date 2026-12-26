@@ -10,7 +10,7 @@
  * `(type, id)` and never blocks startup (specs/architecture/data-flow.md).
  *
  * After startup the registry is read-only from the request path's point of
- * view — but the management boundary's runtime CRUD (ADR-013 D2/D8) writes
+ * view — but the management boundary's runtime CRUD (ADR-012 D2/D8) writes
  * it through exactly three operations: `add()` (a created config entry),
  * `replace()` (an updated one — a fresh instance under the same id) and
  * `remove()` (a deleted one). Each write constructs through the same
@@ -170,7 +170,7 @@ export class UpstreamRegistry {
   }
 
   /**
-   * Runtime write (ADR-013 D8): construct the upstream for a just-created
+   * Runtime write (ADR-012 D8): construct the upstream for a just-created
    * config entry, probe it within the startup probe budget, and register it.
    * A failed probe is data — the mutation still lands (the retained status
    * carries `probe: "failed"` and its log-safe reason), exactly as a
@@ -194,7 +194,7 @@ export class UpstreamRegistry {
   }
 
   /**
-   * Runtime write (ADR-013 D2/D8): swap a fresh instance in under an
+   * Runtime write (ADR-012 D2/D8): swap a fresh instance in under an
    * existing id — the updated config entry replaces the old instance and
    * its retained status in place (config order preserved). The next
    * selection resolves the new instance through `find()`, so the change
@@ -214,7 +214,7 @@ export class UpstreamRegistry {
     this.byId.set(id, upstream);
     this.inOrder[index] = upstream;
     this.statuses[index] = Object.freeze(status);
-    // the old instance's own resources (a proxy bridge's listener, ADR-015) end with it
+    // the old instance's own resources (a proxy bridge's listener, ADR-014) end with it
     replaced?.dispose?.();
     return status;
   }
@@ -236,7 +236,7 @@ export class UpstreamRegistry {
     this.byId.delete(id);
     this.inOrder.splice(index, 1);
     this.statuses.splice(index, 1);
-    // the instance's own resources (a proxy bridge's listener, ADR-015) end with it
+    // the instance's own resources (a proxy bridge's listener, ADR-014) end with it
     removed?.dispose?.();
     return true;
   }
@@ -250,7 +250,7 @@ export class UpstreamRegistry {
    * `dispose()` is idempotent and never throws (the interface contract), so
    * a repeated call is harmless. Nothing is unregistered — the id/order maps
    * keep their contents; only the instances' own resources (a `socks5://`
-   * proxy's bridge listener, ADR-015) end here.
+   * proxy's bridge listener, ADR-014) end here.
    */
   dispose(): void {
     for (const upstream of this.inOrder) {

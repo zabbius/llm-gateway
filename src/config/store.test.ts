@@ -1,5 +1,5 @@
 /**
- * Unit tests for the runtime configuration store (ADR-013 D1, D6, D7;
+ * Unit tests for the runtime configuration store (ADR-012 D1, D6, D7;
  * `src/config/store.ts`): per-entry validation of every collection write
  * (grammar, unknown keys, strategy/weight consistency, limits rules),
  * uniqueness within a collection, the cross-collection references
@@ -36,7 +36,7 @@ import type { StoreResult } from "./store.ts";
 import { testModules } from "./testing/descriptor-fixtures.ts";
 import type { GatewayUpstreamModule } from "./schema.ts";
 
-/** The store tests run against the injected fixture bundle (ADR-018). */
+/** The store tests run against the injected fixture bundle (ADR-017). */
 const MODULES = testModules();
 
 function validateGatewayConfig(value: unknown): ReturnType<typeof validateWithModules> {
@@ -299,7 +299,7 @@ describe("ConfigStore — upstream writes", () => {
     expectFileValidates(f.path);
   });
 
-  test("update without apiKey keeps the stored credential (ADR-013 D7)", () => {
+  test("update without apiKey keeps the stored credential (ADR-012 D7)", () => {
     const f = makeStore();
 
     ok(f.store.updateUpstream("openai", { type: "openai-compatible", baseUrl: "https://openai2.example.com/v1" }));
@@ -738,7 +738,7 @@ describe("ConfigStore — upstream writes", () => {
     expectFileValidates(f.path);
   });
 
-  test("removeUpstream refuses an in-use upstream and names the referencing model (ADR-013 D6)", () => {
+  test("removeUpstream refuses an in-use upstream and names the referencing model (ADR-012 D6)", () => {
     const f = makeStore();
 
     expect(problems(f.store.removeUpstream("openai")).join("\n")).toContain('is still referenced by model "smart"');

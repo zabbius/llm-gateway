@@ -8,7 +8,7 @@
  * and connect() probe failures surfacing to the registry as a rejection with
  * a log-safe reason (the registry warns and retains the outcome).
  *
- * The outbound-proxy block (ADR-015) runs the same surface through the
+ * The outbound-proxy block (ADR-014) runs the same surface through the
  * test-only proxy doubles: an http:// proxy (absolute-form for http targets,
  * CONNECT for https), a socks5:// proxy through its in-process bridge, and
  * the failure mapping of each (upstream_proxy_error vs upstream_timeout).
@@ -822,7 +822,7 @@ describe("OpenAICompatibleUpstream", () => {
 });
 
 // ---------------------------------------------------------------------------
-// outbound proxy (ADR-015): every outbound call honors config.proxy
+// outbound proxy (ADR-014): every outbound call honors config.proxy
 // ---------------------------------------------------------------------------
 
 /** A loopback port nothing listens on — bound, read, released. */

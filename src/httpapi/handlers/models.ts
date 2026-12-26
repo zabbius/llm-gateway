@@ -63,7 +63,7 @@ export interface ModelsMetadataSource {
   /**
    * The validated `models` block — manual `limits` fold in through the
    * builder. A plain array is the startup snapshot; a provider function is
-   * resolved per request so the runtime models CRUD's rebuilds (ADR-013)
+   * resolved per request so the runtime models CRUD's rebuilds (ADR-012)
    * are reflected in the folded metadata immediately.
    */
   models: readonly ModelConfig[] | (() => readonly ModelConfig[]);
@@ -155,7 +155,7 @@ export function handleModelEntry(
  * The alias metadata rebuilt from the store's current slice — shared by the
  * list and single-entry handlers so both project identically. Pure fold: no
  * upstream contact. The models block may be a provider (runtime CRUD
- * deployments resolve it per request, ADR-013) or the startup snapshot
+ * deployments resolve it per request, ADR-012) or the startup snapshot
  * (plain array deployments). Undefined (no store wired) → the handlers
  * behave exactly as before metadata existed.
  */
