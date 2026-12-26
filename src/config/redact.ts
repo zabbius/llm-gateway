@@ -68,6 +68,14 @@ export interface RedactedServerConfig {
   tls: RedactedTlsConfig | null;
 }
 
+/** The redacted `affinity` block of the effective configuration — the values are not secret. */
+export interface RedactedAffinityConfig {
+  /** verbatim idle-session window in seconds after startup normalization */
+  sessionIdleSeconds: number;
+  /** verbatim continuation lookback window in messages after startup normalization */
+  continuationWindowMessages: number;
+}
+
 /** The redacted `auth` block of the effective configuration (ADR-007). */
 export interface RedactedAuthConfig {
   /** mirrors the config's `auth.enabled` */
@@ -144,6 +152,8 @@ export interface RedactedGatewayConfig {
   server: RedactedServerConfig;
   /** the effective log level after startup normalization */
   logLevel: LogLevel;
+  /** the resolved `affinity` block — both values always set */
+  affinity: RedactedAffinityConfig;
   /** `null` when the config carries no `auth` block */
   auth: RedactedAuthConfig | null;
   /** `null` when the config carries no `clients` block */
@@ -186,6 +196,10 @@ export function redactedConfigView(
             },
     },
     logLevel: config.logLevel,
+    affinity: {
+      sessionIdleSeconds: config.affinity.sessionIdleSeconds,
+      continuationWindowMessages: config.affinity.continuationWindowMessages,
+    },
     auth:
       auth === undefined
         ? null

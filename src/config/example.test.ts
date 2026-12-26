@@ -16,6 +16,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
 import {
+  AFFINITY_KEYS,
   TOP_LEVEL_KEYS,
   SERVER_KEYS,
   TLS_KEYS,
@@ -56,6 +57,7 @@ describe("config.example.json", () => {
     if (!validated.ok) return; // narrowing; the real failure list is asserted above
     expect(validated.config.server.listen).toBe("127.0.0.1:8080");
     expect(validated.config.logLevel).toBe("info");
+    expect(validated.config.affinity).toEqual({ sessionIdleSeconds: 3600, continuationWindowMessages: 4 });
     expect(validated.config.upstreams.length).toBeGreaterThanOrEqual(1);
   });
 
@@ -90,6 +92,13 @@ describe("config.example.json", () => {
   test("the tls block covers every supported tls key exactly", () => {
     const { server } = readExample() as { server: { tls: Record<string, unknown> } };
     expect(Object.keys(server.tls).sort()).toEqual([...TLS_KEYS].sort());
+  });
+
+  test("the affinity block covers every supported affinity key exactly", () => {
+    const { affinity } = readExample() as { affinity: Record<string, unknown> };
+    expect(Object.keys(affinity).sort()).toEqual([...AFFINITY_KEYS].sort());
+    expect(affinity.sessionIdleSeconds).toBeNumber();
+    expect(affinity.continuationWindowMessages).toBeNumber();
   });
 
   test("every upstream entry covers every supported upstream key exactly", () => {

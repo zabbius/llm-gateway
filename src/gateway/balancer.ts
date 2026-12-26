@@ -1,7 +1,7 @@
 /**
  * The route balancer (specs/domains/load-balancing.md): per-alias strategy
  * schedules, selection, in-memory per-route health, and the session-affinity
- * map (ADR-009). Dependencies point downward only
+ * map (ADR-025). Dependencies point downward only
  * (specs/architecture/layers.md): config vocabulary type-only, upstreams
  * exclusively through the interface and the registry.
  */
@@ -19,7 +19,7 @@ export const ROUTE_FAILURE_THRESHOLD = 3;
 export const ROUTE_COOLDOWN_MS = 30_000;
 
 /** Session→route bindings the affinity map holds at most, LRU-evicted, across
- *  all aliases (ADR-009) — client-supplied keys cannot grow it without bound. */
+ *  all aliases (ADR-025) — client-supplied keys cannot grow it without bound. */
 export const AFFINITY_MAX_ENTRIES = 10_000;
 
 /** Injectable knobs — tests pin `now`, the threshold, the cooldown, and the affinity bound. */
@@ -48,7 +48,6 @@ export interface RouteSelection {
   /** How the slot was picked — the traces carry it (specs/domains/load-balancing.md). */
   readonly how:
     | "affinity" // the session's bound route served
-    | "prefix" // a derived-prefix hit pre-bound the canonical key here
     | "probe" // the half-open cooldown trial
     | "rotation" // the rotating strategies' schedule scan
     | "priority"; // the priority tier scan — no rotation pointer
@@ -59,25 +58,21 @@ export interface RouteBalancer {
   /** The alias's usable routes in config order — null → unconfigured, the
    *  dispatch answers 404; pure, reads no state (specs/domains/load-balancing.md). */
   routesOf(alias: string): readonly ModelRouteConfig[] | null;
-  /** Pick the next eligible route — an eligible affinity binding (canonical
-   *  key, then prefixes, ADR-009) wins first, else the strategy scan skips
-   *  tried and unhealthy slots; null → nothing eligible, the dispatch answers
-   *  `503` and the rotation pointer stays untouched (load-balancing.md, Flow). */
-  select(
-    alias: string,
-    tried?: ReadonlySet<string>,
-    affinityKey?: string,
-    affinityPrefixes?: readonly string[],
-  ): RouteSelection | null;
+  /** Pick the next eligible route — an eligible affinity binding (the
+   *  session id's bound route, ADR-025) wins first, else the strategy scan
+   *  skips tried and unhealthy slots; null → nothing eligible, the dispatch
+   *  answers `503` and the rotation pointer stays untouched
+   *  (load-balancing.md, Flow). The key is exact: continuation matching
+   *  lives in the session directory, never here. */
+  select(alias: string, tried?: ReadonlySet<string>, affinityKey?: string): RouteSelection | null;
   /** Record one attempt's outcome — the only state-mutating call: health
    *  bookkeeping plus the affinity lifecycle (bind/re-bind on success, release
-   *  a binding naming the failed route, drop the consumed prefixes — ADR-009,
+   *  a binding naming the failed route — ADR-025,
    *  specs/domains/load-balancing.md). */
   report(
     selection: RouteSelection,
     ok: boolean,
     affinityKey?: string,
-    affinityPrefixes?: readonly string[],
     reason?: FailureReason,
   ): void;
 
@@ -293,44 +288,25 @@ export function createRouteBalancer(
       alias: string,
       tried: ReadonlySet<string> = new Set<string>(),
       affinityKey?: string,
-      affinityPrefixes?: readonly string[],
     ): RouteSelection | null {
       const schedule = schedules.get(alias);
       if (schedule === undefined) return null;
       const at = now();
       const count = schedule.slots.length;
 
-      // Session affinity (ADR-009): a live binding naming an eligible slot
-      // wins before the strategy scan — canonical composite, then prefixes.
-      // An ineligible bound route falls through without dropping the binding.
+      // Session affinity (ADR-025): a live binding naming an eligible slot
+      // wins before the strategy scan. The key is the session id the session
+      // directory resolved for this turn — an exact composite, nothing to
+      // probe: continuation matching lives in the directory. An ineligible
+      // bound route falls through without dropping the binding.
       if (keyIsUsable(affinityKey) && affinityLimit > 0) {
-        const canonical = affinityPick(schedule, at, tried, `${alias}\n${affinityKey}`);
-        if (canonical !== null) {
+        const bound = affinityPick(schedule, at, tried, `${alias}\n${affinityKey}`);
+        if (bound !== null) {
           log?.trace(
-            { alias, routeId: canonical.routeId, how: "affinity", key: keyId(affinityKey), tried: tried.size },
+            { alias, routeId: bound.routeId, how: "affinity", key: keyId(affinityKey), tried: tried.size },
             "selection — serving the session's bound route",
           );
-          return { ...canonical, how: "affinity" };
-        }
-        // The first eligible prefix hit is an affinity win: it pre-binds the
-        // canonical key to the hit route (specs/domains/load-balancing.md).
-        for (const prefix of affinityPrefixes ?? []) {
-          if (!keyIsUsable(prefix)) continue;
-          const viaPrefix = affinityPick(schedule, at, tried, `${alias}\n${prefix}`);
-          if (viaPrefix !== null) {
-            bindAffinity(alias, affinityKey, viaPrefix.routeId);
-            log?.trace(
-              {
-                alias,
-                routeId: viaPrefix.routeId,
-                how: "prefix",
-                key: keyId(affinityKey),
-                tried: tried.size,
-              },
-              "selection — continuation prefix matched a predecessor turn's binding",
-            );
-            return { ...viaPrefix, how: "prefix" };
-          }
+          return { ...bound, how: "affinity" };
         }
       }
 
@@ -374,7 +350,6 @@ export function createRouteBalancer(
       selection: RouteSelection,
       ok: boolean,
       affinityKey?: string,
-      affinityPrefixes?: readonly string[],
       reason?: FailureReason,
     ): void {
       // The alias comes from the route facts — never parsed out of the
@@ -389,11 +364,6 @@ export function createRouteBalancer(
             { alias: boundAlias, key: keyId(affinityKey), routeId: selection.routeId },
             "affinity — key bound to the serving route",
           );
-          // Consumed prefixes: the canonical binding carries the session —
-          // drop the prefix composites consulted for this request.
-          for (const prefix of affinityPrefixes ?? []) {
-            if (keyIsUsable(prefix)) affinity.delete(`${boundAlias}\n${prefix}`);
-          }
         } else if (affinity.get(composite) === selection.routeId) {
           affinity.delete(composite);
           log?.trace(

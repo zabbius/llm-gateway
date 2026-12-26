@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted
+Superseded by [ADR-025](./025-persistent-derived-session-ids.md)
 
 ## Context
 

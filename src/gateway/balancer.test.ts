@@ -266,21 +266,21 @@ describe("createRouteBalancer — health", () => {
     for (let i = 0; i < 3; i++) {
       const selection = balancer.select("solo") as RouteSelection;
       expect(selection).not.toBeNull();
-      balancer.report(selection, false, undefined, undefined, quota(429));
+      balancer.report(selection, false, undefined, quota(429));
     }
     expect(balancer.select("solo")).not.toBeNull();
 
     // The poisoning streak counts only hard failures: one 5xx after three
     // quota refusals is streak 1, not an instant cooldown.
     let selection = balancer.select("solo") as RouteSelection;
-    balancer.report(selection, false, undefined, undefined, { status: 502 });
+    balancer.report(selection, false, undefined, { status: 502 });
     expect(balancer.select("solo")).not.toBeNull();
 
     // Two more 5xx reach the threshold — only then the route opens.
     selection = balancer.select("solo") as RouteSelection;
-    balancer.report(selection, false, undefined, undefined, { status: 503 });
+    balancer.report(selection, false, undefined, { status: 503 });
     selection = balancer.select("solo") as RouteSelection;
-    balancer.report(selection, false, undefined, undefined, { status: 500 });
+    balancer.report(selection, false, undefined, { status: 500 });
     expect(balancer.select("solo")).toBeNull();
   });
 
@@ -302,7 +302,7 @@ describe("createRouteBalancer — health", () => {
     expect(balancer.select("solo")).toBeNull();
     // …and a quota answer releases the slot WITHOUT a fresh cooldown: the
     // route is reachable, the next request may attempt it again.
-    balancer.report(probe, false, undefined, undefined, { status: 429, poisoning: false });
+    balancer.report(probe, false, undefined, { status: 429, poisoning: false });
     expect(balancer.select("solo")).not.toBeNull();
   });
 
@@ -411,7 +411,7 @@ describe("createRouteBalancer — health", () => {
   });
 });
 
-describe("createRouteBalancer — session affinity (ADR-009)", () => {
+describe("createRouteBalancer — session affinity (ADR-025)", () => {
   test("a keyed request sticks to its bound route across requests; another key and keyless requests follow the schedule", async () => {
     const registry = await registryWith("alpha", "bravo");
     const balancer = createRouteBalancer(
@@ -568,163 +568,21 @@ describe("createRouteBalancer — session affinity (ADR-009)", () => {
   });
 });
 
-describe("createRouteBalancer — affinity prefixes (derived-key fallback)", () => {
-  test("a prefix hit is an affinity win: the continuation turn follows the session route under round-robin and pre-binds the canonical key", async () => {
+describe("createRouteBalancer — exact session keys (continuation matching lives in the directory)", () => {
+  test("a bound key steers only itself: a fresh session never inherits another key's route", async () => {
     const registry = await registryWith("alpha", "bravo");
     const balancer = createRouteBalancer(
       [modelEntry("dual", [{ upstream: "alpha", model: "m-alpha" }, { upstream: "bravo", model: "m-bravo" }])],
       registry,
     );
-    // Seed the prefix composite: an earlier turn bound the derived key to alpha.
-    const seeded = balancer.select("dual", undefined, "conv1") as RouteSelection;
-    expect(seeded.upstream.id).toBe("alpha");
-    balancer.report(seeded, true, "conv1");
-
-    // The next turn carries a fresh session key plus the derived prefix:
-    // round-robin would take bravo, the prefix hit pins alpha…
-    const hit = balancer.select("dual", undefined, "sess1", ["conv1"]) as RouteSelection;
-    expect(hit.upstream.id).toBe("alpha");
-    // … and the hit pre-binds the canonical key even before report().
-    expect((balancer.select("dual", undefined, "sess1") as RouteSelection).upstream.id).toBe("alpha");
-  });
-
-  test("migration: pre-first-byte failure of the prefix-served route moves the session; the success re-binds canonical and consumes the prefixes", async () => {
-    const registry = await registryWith("alpha", "bravo");
-    const balancer = createRouteBalancer(
-      [modelEntry("dual", [{ upstream: "alpha", model: "m-alpha" }, { upstream: "bravo", model: "m-bravo" }])],
-      registry,
-    );
-    // Seed the derived prefix p1 → alpha, then serve a turn through it: the
-    // canonical sess1 is pre-bound to alpha.
-    balancer.report(balancer.select("dual", undefined, "p1") as RouteSelection, true, "p1");
-    const failed = balancer.select("dual", undefined, "sess1", ["p1"]) as RouteSelection;
-    expect(failed.upstream.id).toBe("alpha");
-
-    // Pre-first-byte failure: the same release branch frees the pre-bound
-    // canonical binding; the prefix composite survives the failure.
-    balancer.report(failed, false, "sess1", ["p1"]);
-    // The failover attempt (alpha already tried in this request) skips the
-    // now-untried-eligible-only prefix composite and lands on bravo.
-    const moved = balancer.select("dual", new Set([failed.routeId]), "sess1", ["p1"]) as RouteSelection;
-    expect(moved.upstream.id).toBe("bravo");
-    // The success re-binds the canonical key and consumes the alias's prefixes.
-    balancer.report(moved, true, "sess1", ["p1"]);
-    // The next turn goes to the new upstream.
+    // Seed k1 → alpha. Under the removed prefix probing, a successor turn
+    // carrying k1 as its continuation candidate would have pre-bound here;
+    // the session directory owns that matching now, so the balancer's
+    // affinity is exact-key only.
+    balancer.report(balancer.select("dual", undefined, "k1") as RouteSelection, true, "k1");
+    // The fresh key follows the schedule (bravo) — no probing of related keys.
     expect((balancer.select("dual", undefined, "sess1") as RouteSelection).upstream.id).toBe("bravo");
-  });
-
-  test("a failed turn keeps the prefixes: the bare retry re-derives the session route instead of rotating", async () => {
-    const registry = await registryWith("alpha", "bravo");
-    const balancer = createRouteBalancer(
-      [modelEntry("dual", [{ upstream: "alpha", model: "m-alpha" }, { upstream: "bravo", model: "m-bravo" }])],
-      registry,
-    );
-    balancer.report(balancer.select("dual", undefined, "p1") as RouteSelection, true, "p1"); // p1 → alpha
-    const failedTurn = balancer.select("dual", undefined, "sess1", ["p1"]) as RouteSelection;
-    expect(failedTurn.upstream.id).toBe("alpha");
-    balancer.report(failedTurn, false, "sess1", ["p1"]); // the canonical pre-bind is released, p1 stays
-
-    // Fresh request (the client retried the turn): the prefix still names
-    // the session's route — one failure is below the threshold, so alpha
-    // serves again rather than the rotation picking bravo.
-    expect((balancer.select("dual", undefined, "sess1", ["p1"]) as RouteSelection).upstream.id).toBe("alpha");
-  });
-
-  test("a success consumes the prefixes: they stop steering new sessions while the canonical stays bound", async () => {
-    const registry = await registryWith("alpha", "bravo");
-    const balancer = createRouteBalancer(
-      [modelEntry("dual", [{ upstream: "alpha", model: "m-alpha" }, { upstream: "bravo", model: "m-bravo" }])],
-      registry,
-    );
-    balancer.report(balancer.select("dual", undefined, "p1") as RouteSelection, true, "p1"); // p1 → alpha; rotation at bravo
-    const turn = balancer.select("dual", undefined, "sess1", ["p1"]) as RouteSelection;
-    expect(turn.upstream.id).toBe("alpha"); // prefix hit (the schedule would take bravo)
-    balancer.report(turn, true, "sess1", ["p1"]); // sess1 → alpha, p1 consumed
-
-    expect((balancer.select("dual", undefined, "sess1") as RouteSelection).upstream.id).toBe("alpha"); // canonical retained
-    // Another key with the same prefix now follows the schedule (bravo) —
-    // proof that the consumed prefix no longer steers anyone.
-    expect((balancer.select("dual", undefined, "sess2", ["p1"]) as RouteSelection).upstream.id).toBe("bravo");
-  });
-
-  test("prefix composites are scoped per alias — one alias's prefix never steers another", async () => {
-    const registry = await registryWith("alpha", "bravo");
-    const balancer = createRouteBalancer(
-      [modelEntry("one", [{ upstream: "alpha", model: "m-alpha" }]), modelEntry("two", [{ upstream: "bravo", model: "m-bravo" }])],
-      registry,
-    );
-    balancer.report(balancer.select("one", undefined, "p") as RouteSelection, true, "p"); // (one, p) → alpha
-    expect((balancer.select("two", undefined, "sess", ["p"]) as RouteSelection).upstream.id).toBe("bravo"); // no cross-alias hit
-    expect((balancer.select("one", undefined, "sess", ["p"]) as RouteSelection).upstream.id).toBe("alpha"); // within its alias it steers
-  });
-
-  test("prefixes are inert without a usable canonical key or with empty prefix strings", async () => {
-    const registry = await registryWith("alpha", "bravo", "charlie");
-    const balancer = createRouteBalancer(
-      [
-        modelEntry("tri", [
-          { upstream: "alpha", model: "m-alpha" },
-          { upstream: "bravo", model: "m-bravo" },
-          { upstream: "charlie", model: "m-charlie" },
-        ]),
-      ],
-      registry,
-    );
-    balancer.report(balancer.select("tri", undefined, "p1") as RouteSelection, true, "p1"); // p1 → alpha; rotation at bravo
-    // No key → the pure schedule; the prefix is ignored.
-    expect((balancer.select("tri", undefined, undefined, ["p1"]) as RouteSelection).upstream.id).toBe("bravo");
-    // An empty key is no key — same.
-    expect((balancer.select("tri", undefined, "", ["p1"]) as RouteSelection).upstream.id).toBe("charlie");
-    // An empty prefix string is not probed — the schedule serves.
-    expect((balancer.select("tri", undefined, "sess", [""]) as RouteSelection).upstream.id).toBe("alpha");
-  });
-
-  test("an ineligible prefix hit falls through; after the cooldown the prefix returns as the half-open probe", async () => {
-    const clock = fakeClock();
-    const registry = await registryWith("alpha", "bravo");
-    const balancer = createRouteBalancer(
-      [modelEntry("dual", [{ upstream: "alpha", model: "m-alpha" }, { upstream: "bravo", model: "m-bravo" }])],
-      registry,
-      { now: clock.now, failureThreshold: 1, cooldownMs: 100 },
-    );
-    balancer.report(balancer.select("dual", undefined, "p1") as RouteSelection, true, "p1"); // p1 → alpha
-    balancer.report(balancer.select("dual") as RouteSelection, true); // keyless bravo keeps the schedule moving
-    balancer.report(balancer.select("dual") as RouteSelection, false); // keyless alpha opens (threshold 1)
-
-    // The prefix names an open route: ineligible → the schedule serves bravo.
-    const bravo = balancer.select("dual", undefined, "sess", ["p1"]) as RouteSelection;
-    expect(bravo.upstream.id).toBe("bravo");
-    balancer.report(bravo, true, "other"); // another key's success — sess untouched, p1 intact
-
-    clock.advance(100); // alpha's cooldown expires
-    // The prefix hit returns — as the single half-open probe.
-    const probe = balancer.select("dual", undefined, "sess", ["p1"]) as RouteSelection;
-    expect(probe.upstream.id).toBe("alpha");
-    // The in-flight probe occupies alpha: the next keyed request takes bravo.
-    expect((balancer.select("dual", undefined, "sess", ["p1"]) as RouteSelection).upstream.id).toBe("bravo");
-    balancer.report(probe, true, "sess", ["p1"]); // probe succeeded — closed, re-bound, prefixes consumed
-    expect((balancer.select("dual", undefined, "sess") as RouteSelection).upstream.id).toBe("alpha");
-  });
-
-  test("affinityMaxEntries 0 disables prefix probing along with canonical binding", async () => {
-    const registry = await registryWith("alpha", "bravo");
-    const balancer = createRouteBalancer(
-      [modelEntry("dual", [{ upstream: "alpha", model: "m-alpha" }, { upstream: "bravo", model: "m-bravo" }])],
-      registry,
-      { affinityMaxEntries: 0 },
-    );
-    balancer.report(balancer.select("dual", undefined, "p1") as RouteSelection, true, "p1");
-    expect((balancer.select("dual", undefined, "sess", ["p1"]) as RouteSelection).upstream.id).toBe("bravo"); // schedule
-  });
-
-  test("an explicit key with an empty prefixes list behaves exactly as the legacy keyed path", async () => {
-    const registry = await registryWith("alpha", "bravo");
-    const balancer = createRouteBalancer(
-      [modelEntry("dual", [{ upstream: "alpha", model: "m-alpha" }, { upstream: "bravo", model: "m-bravo" }])],
-      registry,
-    );
-    balancer.report(balancer.select("dual", undefined, "k1") as RouteSelection, true, "k1"); // k1 → alpha
-    expect((balancer.select("dual", undefined, "k1", []) as RouteSelection).upstream.id).toBe("alpha");
+    // And the bound key stays exactly where it was.
     expect((balancer.select("dual", undefined, "k1") as RouteSelection).upstream.id).toBe("alpha");
   });
 });
@@ -817,7 +675,7 @@ describe("createRouteBalancer — priority strategy", () => {
     expect((balancer.select("tiered") as RouteSelection).upstreamModel).toBe("m-alpha");
   });
 
-  test("session affinity still wins over the priority tiers (ADR-009)", async () => {
+  test("session affinity still wins over the priority tiers (ADR-025)", async () => {
     const registry = await registryWith("alpha", "bravo");
     const balancer = createRouteBalancer(
       [
@@ -863,7 +721,7 @@ describe("createRouteBalancer — per-route error cooldown (errorCooldownSeconds
     expect(first.upstream.id).toBe("alpha");
     // a quota refusal never poisons the threshold health — the configured
     // mark closes the route all the same
-    balancer.report(first, false, undefined, undefined, { status: 429, poisoning: false });
+    balancer.report(first, false, undefined, { status: 429, poisoning: false });
     const snapshot = balancer.healthSnapshot("dual").find((row) => row.upstreamId === "alpha");
     expect(snapshot?.cooldownMsLeft).toBe(60_000);
     // fresh requests skip alpha while it is marked
@@ -887,14 +745,14 @@ describe("createRouteBalancer — per-route error cooldown (errorCooldownSeconds
     );
     for (let i = 0; i < 5; i++) {
       const selection = balancer.select("solo") as RouteSelection;
-      balancer.report(selection, false, undefined, undefined, { status: 429, poisoning: false });
+      balancer.report(selection, false, undefined, { status: 429, poisoning: false });
     }
     // quota refusals opened nothing: the route keeps serving
     expect(balancer.healthSnapshot("solo")[0]?.cooldownMsLeft).toBe(0);
     // the poisoning class still opens the route at the threshold
     for (let i = 0; i < 3; i++) {
       const selection = balancer.select("solo") as RouteSelection;
-      balancer.report(selection, false, undefined, undefined, { status: 500, poisoning: true });
+      balancer.report(selection, false, undefined, { status: 500, poisoning: true });
     }
     expect(balancer.healthSnapshot("solo")[0]?.cooldownMsLeft).toBe(30_000);
   });

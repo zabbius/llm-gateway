@@ -15,6 +15,8 @@
 
 import { createHash } from "node:crypto";
 
+import { DEFAULT_CONTINUATION_WINDOW_MESSAGES } from "../config/schema.ts";
+
 /** Domain tag of the chain: a canonicalization/hash format change → new tag. */
 export const CONVERSATION_KEY_TAG = "llm-gateway/affinity/conv/v1";
 
@@ -70,27 +72,31 @@ function convKey(digest: string): string {
 
 /** One derived conversation key: the input's own canonical key plus the
  *  continuation candidates (the canonical keys of the input minus its last
- *  2/3/4 messages — the keys a plain turn (+2), an agent-style turn (+3), or
- *  a longer agent turn (+4) would have stored their predecessor under). */
+ *  2..window messages — the keys a turn grown by that many messages would
+ *  have stored its predecessor under). */
 export interface ConversationAffinity {
   /** Key of the full input — what this turn stores itself under. */
   canonical: string;
-  /** Continuation candidates, minus-2/-3/-4 order, only where they exist. */
+  /** Continuation candidates, minus-2..minus-window order, only where they exist. */
   prefixes: string[];
 }
 
 /** The affinity keys of one chat request's `messages`: `undefined` for a
  *  non-array input and for an empty conversation (an empty chain has nothing
- *  to match); otherwise the full-input key plus the minus-2/3/4 candidates —
- *  shortened when the conversation is shorter than the drop (n<3 → no
- *  candidates, n=3 → only minus-2, n=4 → minus-2/-3). */
-export function conversationAffinity(messages: unknown): ConversationAffinity | undefined {
+ *  to match); otherwise the full-input key plus the minus-2..minus-N
+ *  candidates (N = `windowMessages`, defaulting to the configured window,
+ *  today's 4 → minus-2/3/4) — shortened where the drop exceeds the chain
+ *  (n<3 → no candidates). */
+export function conversationAffinity(
+  messages: unknown,
+  windowMessages: number = DEFAULT_CONTINUATION_WINDOW_MESSAGES,
+): ConversationAffinity | undefined {
   if (!Array.isArray(messages)) return undefined;
   const chain = rollingChain(messages);
   if (chain.length === 0) return undefined;
   const canonical = convKey(chain[chain.length - 1]!);
   const prefixes: string[] = [];
-  for (const drop of [2, 3, 4]) {
+  for (let drop = 2; drop <= windowMessages; drop++) {
     const index = chain.length - 1 - drop;
     if (index >= 0) prefixes.push(convKey(chain[index]!));
   }

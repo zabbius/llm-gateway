@@ -193,6 +193,35 @@ export const DEFAULT_LISTEN = "127.0.0.1:8080";
 export const DEFAULT_LOG_LEVEL: LogLevel = "info";
 
 /**
+ * The `affinity` defaults (the pre-config derivation — ADR-009, carried
+ * forward by ADR-025): a derived
+ * session id is deleted after one hour of inactivity (3600 s), and the
+ * continuation candidates look 4 messages back — minus-2/-3/-4, the keys a
+ * plain (+2), agent-style (+3) or longer (+4) turn would have stored its
+ * predecessor under.
+ */
+export const DEFAULT_SESSION_IDLE_SECONDS = 3600;
+export const DEFAULT_CONTINUATION_WINDOW_MESSAGES = 4;
+
+/** The inclusive lower bound the schema accepts for `affinity.sessionIdleSeconds` (at least one second). */
+export const MIN_SESSION_IDLE_SECONDS = 1;
+
+/**
+ * The inclusive upper bound the schema accepts for
+ * `affinity.sessionIdleSeconds` (7 days): a larger idle window fails startup
+ * instead of silently retaining derived sessions for an unbounded span.
+ */
+export const MAX_SESSION_IDLE_SECONDS = 604800;
+
+/**
+ * The inclusive bounds the schema accepts for
+ * `affinity.continuationWindowMessages`: 2 is the smallest derivation with a
+ * continuation candidate (minus-2), 16 caps the per-request lookback probes.
+ */
+export const MIN_CONTINUATION_WINDOW_MESSAGES = 2;
+export const MAX_CONTINUATION_WINDOW_MESSAGES = 16;
+
+/**
  * The request-body cap when the config carries no `server.maxRequestBodyBytes`
  * (4 MiB): generous for LLM payloads, bounded for the process. Enforced by the
  * body reader (src/httpapi/body.ts) — an over-limit body is answered 413
@@ -398,6 +427,35 @@ export interface ModelConfig {
   retry?: ModelRetryConfig;
 }
 
+/**
+ * Optional session-affinity policy (`affinity` in the config file, ADR-025):
+ * the root block tuning the derived-conversation key behavior — how long an
+ * idle derived session survives and how far back its continuation candidates
+ * look. Both keys are optional, but a present block always carries at least
+ * one — an empty `affinity` block is a config error, never silently ignored
+ * (the `limits` rule). The config layer only validates and freezes the
+ * values; the routing layer reads them from the normalized config.
+ */
+export interface AffinityConfig {
+  /**
+   * Positive integer: inactivity in seconds after which a derived session id
+   * is deleted. Omitted → DEFAULT_SESSION_IDLE_SECONDS (3600 s = one hour).
+   */
+  sessionIdleSeconds?: number;
+  /**
+   * Integer in 2..16: how far back continuation candidates look — a value of
+   * N yields the minus-2..N candidate keys (the default 4 → minus-2/3/4, the
+   * pre-config derivation). Omitted → DEFAULT_CONTINUATION_WINDOW_MESSAGES.
+   */
+  continuationWindowMessages?: number;
+}
+
+/** The `affinity` block after normalization: both values are always set. */
+export interface NormalizedAffinityConfig extends AffinityConfig {
+  sessionIdleSeconds: number;
+  continuationWindowMessages: number;
+}
+
 /** The config file shape as parsed from JSON. */
 export interface GatewayConfig {
   /** listener options; an omitted `server` block means every default */
@@ -406,6 +464,8 @@ export interface GatewayConfig {
   logLevel?: LogLevel;
   /** omitted → the management surface is ungated (ADR-007) */
   auth?: AuthConfig;
+  /** omitted → the derived-session defaults (3600 s idle, 4-message window) */
+  affinity?: AffinityConfig;
   /** omitted → no client credentials are configured; present → at least one entry, names unique */
   clients?: ClientConfig[];
   /** omitted → no model aliases are configured; present → at least one entry, aliases unique */
@@ -424,6 +484,7 @@ export interface NormalizedServerConfig extends ServerConfig {
 export interface NormalizedGatewayConfig extends GatewayConfig {
   server: NormalizedServerConfig;
   logLevel: LogLevel;
+  affinity: NormalizedAffinityConfig;
   upstreams: UpstreamConfig[];
 }
 
@@ -445,10 +506,11 @@ const LISTEN_PATTERN =
  * with the schema (specs/domains/configuration.md "Example file"): when a
  * key is added or removed here, the example must follow in the same change.
  */
-export const TOP_LEVEL_KEYS: readonly string[] = ["server", "logLevel", "auth", "clients", "models", "upstreams"];
+export const TOP_LEVEL_KEYS: readonly string[] = ["server", "logLevel", "auth", "affinity", "clients", "models", "upstreams"];
 export const SERVER_KEYS: readonly string[] = ["listen", "maxRequestBodyBytes", "tls"];
 export const TLS_KEYS: readonly string[] = ["enabled", "cert", "key"];
 export const AUTH_KEYS: readonly string[] = ["enabled", "user", "passwordHash"];
+export const AFFINITY_KEYS: readonly string[] = ["sessionIdleSeconds", "continuationWindowMessages"];
 export const CLIENT_KEYS: readonly string[] = ["name", "apiKey", "models"];
 export const MODEL_KEYS: readonly string[] = ["alias", "routes", "balance", "limits", "retry"];
 export const MODEL_ROUTE_KEYS: readonly string[] = ["upstream", "model", "weight", "priority", "errorCooldownSeconds"];
@@ -612,6 +674,32 @@ export function isValidRetryCount(value: unknown): value is number {
  */
 export function isValidRetryIntervalMs(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= MAX_RETRY_INTERVAL_MS;
+}
+
+/**
+ * True when `value` is a usable idle-session window: an integer in
+ * MIN_SESSION_IDLE_SECONDS..MAX_SESSION_IDLE_SECONDS (seconds).
+ */
+export function isValidSessionIdleSeconds(value: unknown): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= MIN_SESSION_IDLE_SECONDS &&
+    value <= MAX_SESSION_IDLE_SECONDS
+  );
+}
+
+/**
+ * True when `value` is a usable continuation window: an integer in
+ * MIN_CONTINUATION_WINDOW_MESSAGES..MAX_CONTINUATION_WINDOW_MESSAGES.
+ */
+export function isValidContinuationWindowMessages(value: unknown): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= MIN_CONTINUATION_WINDOW_MESSAGES &&
+    value <= MAX_CONTINUATION_WINDOW_MESSAGES
+  );
 }
 
 /** True when `value` parses as an absolute http(s) URL. */
@@ -835,6 +923,39 @@ export function validateGatewayConfig(
     } else if (passwordHash !== undefined && (typeof passwordHash !== "string" || !isValidPasswordHash(passwordHash))) {
       problems.push(
         "auth: passwordHash must be a PHC-format hash (argon2id/bcrypt) — generate it with tools/hash-password.ts",
+      );
+    }
+  }
+
+  const rawAffinity = root.affinity;
+  if (rawAffinity !== undefined && !isPlainObject(rawAffinity)) {
+    problems.push("affinity must be a JSON object");
+  }
+
+  if (isPlainObject(rawAffinity)) {
+    for (const key of Object.keys(rawAffinity)) {
+      if (!AFFINITY_KEYS.includes(key)) {
+        problems.push(`affinity: unknown key "${key}" (valid keys: ${AFFINITY_KEYS.join(", ")})`);
+      }
+    }
+
+    const affinity = withoutNulls(rawAffinity);
+
+    if (Object.keys(affinity).length === 0) {
+      problems.push(`affinity must carry at least one of ${AFFINITY_KEYS.map((key) => `"${key}"`).join(", ")}`);
+    }
+
+    const sessionIdleSeconds = affinity.sessionIdleSeconds;
+    if (sessionIdleSeconds !== undefined && !isValidSessionIdleSeconds(sessionIdleSeconds)) {
+      problems.push(
+        `affinity: sessionIdleSeconds must be an integer in ${MIN_SESSION_IDLE_SECONDS}..${MAX_SESSION_IDLE_SECONDS}`,
+      );
+    }
+
+    const continuationWindowMessages = affinity.continuationWindowMessages;
+    if (continuationWindowMessages !== undefined && !isValidContinuationWindowMessages(continuationWindowMessages)) {
+      problems.push(
+        `affinity: continuationWindowMessages must be an integer in ${MIN_CONTINUATION_WINDOW_MESSAGES}..${MAX_CONTINUATION_WINDOW_MESSAGES}`,
       );
     }
   }
@@ -1246,6 +1367,18 @@ export function validateGatewayConfig(
         }
       : undefined;
 
+  const affinity = isPlainObject(rawAffinity) ? withoutNulls(rawAffinity) : undefined;
+  const affinityBlock: NormalizedAffinityConfig = {
+    sessionIdleSeconds:
+      affinity !== undefined && isValidSessionIdleSeconds(affinity.sessionIdleSeconds)
+        ? affinity.sessionIdleSeconds
+        : DEFAULT_SESSION_IDLE_SECONDS,
+    continuationWindowMessages:
+      affinity !== undefined && isValidContinuationWindowMessages(affinity.continuationWindowMessages)
+        ? affinity.continuationWindowMessages
+        : DEFAULT_CONTINUATION_WINDOW_MESSAGES,
+  };
+
   const clientsBlock: ClientConfig[] | undefined = Array.isArray(clients)
     ? (clients as Record<string, unknown>[]).map((entry) => ({
         name: entry.name as string,
@@ -1277,6 +1410,7 @@ export function validateGatewayConfig(
     config: deepFreeze({
       server: serverBlock,
       logLevel: isValidLogLevel(logLevel) ? logLevel : DEFAULT_LOG_LEVEL,
+      affinity: affinityBlock,
       ...(authBlock !== undefined ? { auth: authBlock } : {}),
       ...(clientsBlock !== undefined ? { clients: clientsBlock } : {}),
       ...(modelsBlock !== undefined ? { models: modelsBlock } : {}),

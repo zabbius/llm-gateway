@@ -9,7 +9,11 @@
  * per-entry `limits` block accepts only known keys and positive integers
  * (a present block carries at least one), and the per-entry `retry` block
  * accepts only known keys, requires `retries` (an integer in 1..10) and
- * takes the optional `intervalMs` (an integer in 0..60000). The file
+ * takes the optional `intervalMs` (an integer in 0..60000), and the root
+ * `affinity` block accepts only known keys, carries at least one of
+ * `sessionIdleSeconds` (an integer in 1..604800) and
+ * `continuationWindowMessages` (an integer in 2..16), and normalizes to the
+ * defaults (3600 s / 4 messages) whenever a key is absent. The file
  * grammar's "no value"
  * rule — absent, `null` and `""` are the only unset forms for `apiKey` /
  * `tlsFingerprint` / `proxy`, whitespace-only is a problem — is covered at
@@ -19,11 +23,18 @@
  */
 import { describe, expect, test } from "bun:test";
 import {
+  AFFINITY_KEYS,
   BALANCE_KEYS,
   CLIENT_KEYS,
+  DEFAULT_CONTINUATION_WINDOW_MESSAGES,
+  DEFAULT_SESSION_IDLE_SECONDS,
   LIMITS_KEYS,
+  MAX_CONTINUATION_WINDOW_MESSAGES,
   MAX_MODEL_RETRIES,
   MAX_RETRY_INTERVAL_MS,
+  MAX_SESSION_IDLE_SECONDS,
+  MIN_CONTINUATION_WINDOW_MESSAGES,
+  MIN_SESSION_IDLE_SECONDS,
   MODEL_KEYS,
   MODEL_ROUTE_KEYS,
   RETRY_KEYS,
@@ -819,5 +830,161 @@ describe("validateGatewayConfig — the descriptor-driven engine (ADR-018)", () 
     expect(validated.ok).toBe(true);
     if (!validated.ok) return;
     expect(validated.config.upstreams[0]?.baseUrl).toBe("https://api.openai.com/v1");
+  });
+});
+
+describe("validateGatewayConfig — the affinity block", () => {
+  test("an absent affinity block normalizes to the defaults (3600 s, 4 messages) and is deep-frozen", () => {
+    const validated = validateGatewayConfig(config());
+    expect(validated.ok).toBe(true);
+    if (!validated.ok) return;
+
+    expect(validated.config.affinity).toEqual({
+      sessionIdleSeconds: DEFAULT_SESSION_IDLE_SECONDS,
+      continuationWindowMessages: DEFAULT_CONTINUATION_WINDOW_MESSAGES,
+    });
+    // the defaults are the pre-config derivation values (ADR-009, carried forward by ADR-025)
+    expect(validated.config.affinity.sessionIdleSeconds).toBe(3600);
+    expect(validated.config.affinity.continuationWindowMessages).toBe(4);
+    expect(Object.isFrozen(validated.config.affinity)).toBe(true);
+  });
+
+  test("a present affinity block applies the given values; an omitted key takes its default", () => {
+    const both = validateGatewayConfig(
+      config({ affinity: { sessionIdleSeconds: 120, continuationWindowMessages: 8 } }),
+    );
+    expect(both.ok).toBe(true);
+    if (!both.ok) return;
+    expect(both.config.affinity).toEqual({ sessionIdleSeconds: 120, continuationWindowMessages: 8 });
+
+    const idleOnly = validateGatewayConfig(config({ affinity: { sessionIdleSeconds: 60 } }));
+    expect(idleOnly.ok).toBe(true);
+    if (!idleOnly.ok) return;
+    expect(idleOnly.config.affinity).toEqual({
+      sessionIdleSeconds: 60,
+      continuationWindowMessages: DEFAULT_CONTINUATION_WINDOW_MESSAGES,
+    });
+
+    const windowOnly = validateGatewayConfig(config({ affinity: { continuationWindowMessages: 2 } }));
+    expect(windowOnly.ok).toBe(true);
+    if (!windowOnly.ok) return;
+    expect(windowOnly.config.affinity).toEqual({
+      sessionIdleSeconds: DEFAULT_SESSION_IDLE_SECONDS,
+      continuationWindowMessages: 2,
+    });
+  });
+
+  test("the normalized affinity block shares no object with the input and leaves the input untouched", () => {
+    const value = config({ affinity: { sessionIdleSeconds: 120 } });
+    const validated = validateGatewayConfig(value);
+    expect(validated.ok).toBe(true);
+    if (!validated.ok) return;
+
+    const inputAffinity = value.affinity;
+    expect(validated.config.affinity).not.toBe(inputAffinity);
+    expect(Object.isFrozen(inputAffinity)).toBe(false);
+  });
+
+  test("both bounds are inclusive — the minimum and maximum values are accepted", () => {
+    const idleMin = validateGatewayConfig(config({ affinity: { sessionIdleSeconds: MIN_SESSION_IDLE_SECONDS } }));
+    expect(idleMin.ok).toBe(true);
+    if (idleMin.ok) expect(idleMin.config.affinity.sessionIdleSeconds).toBe(MIN_SESSION_IDLE_SECONDS);
+
+    const idleMax = validateGatewayConfig(config({ affinity: { sessionIdleSeconds: MAX_SESSION_IDLE_SECONDS } }));
+    expect(idleMax.ok).toBe(true);
+    if (idleMax.ok) expect(idleMax.config.affinity.sessionIdleSeconds).toBe(MAX_SESSION_IDLE_SECONDS);
+
+    const windowMin = validateGatewayConfig(
+      config({ affinity: { continuationWindowMessages: MIN_CONTINUATION_WINDOW_MESSAGES } }),
+    );
+    expect(windowMin.ok).toBe(true);
+    if (windowMin.ok) expect(windowMin.config.affinity.continuationWindowMessages).toBe(MIN_CONTINUATION_WINDOW_MESSAGES);
+
+    const windowMax = validateGatewayConfig(
+      config({ affinity: { continuationWindowMessages: MAX_CONTINUATION_WINDOW_MESSAGES } }),
+    );
+    expect(windowMax.ok).toBe(true);
+    if (windowMax.ok) expect(windowMax.config.affinity.continuationWindowMessages).toBe(MAX_CONTINUATION_WINDOW_MESSAGES);
+  });
+
+  test("an empty affinity block is rejected — a present block carries at least one key", () => {
+    const validated = validateGatewayConfig(config({ affinity: {} }));
+    expect(validated.ok).toBe(false);
+    if (validated.ok) return;
+    expect(validated.problems).toEqual([
+      'affinity must carry at least one of "sessionIdleSeconds", "continuationWindowMessages"',
+    ]);
+  });
+
+  test("unknown keys inside affinity are rejected with the rejected key and valid key set named", () => {
+    const validated = validateGatewayConfig(config({ affinity: { sessionIdleSeconds: 60, ttl: 5 } }));
+    expect(validated.ok).toBe(false);
+    if (validated.ok) return;
+    expect(validated.problems).toEqual([`affinity: unknown key "ttl" (valid keys: ${AFFINITY_KEYS.join(", ")})`]);
+  });
+
+  test("sessionIdleSeconds must be an integer in 1..604800 — zero, negative, fractional, out-of-range and non-numbers are rejected", () => {
+    // `null` is not in the list: a null key is not set (the test below)
+    for (const bad of [0, -1, 1.5, MAX_SESSION_IDLE_SECONDS + 1, "3600", true]) {
+      const validated = validateGatewayConfig(config({ affinity: { sessionIdleSeconds: bad } }));
+      expect(validated.ok).toBe(false);
+      if (validated.ok) return;
+      expect(validated.problems).toEqual([
+        `affinity: sessionIdleSeconds must be an integer in ${MIN_SESSION_IDLE_SECONDS}..${MAX_SESSION_IDLE_SECONDS}`,
+      ]);
+    }
+  });
+
+  test("continuationWindowMessages must be an integer in 2..16 — below-min, above-max, fractional and non-numbers are rejected", () => {
+    // `null` is not in the list: a null key is not set (the test below)
+    for (const bad of [0, 1, MAX_CONTINUATION_WINDOW_MESSAGES + 1, 2.5, "4", true]) {
+      const validated = validateGatewayConfig(config({ affinity: { continuationWindowMessages: bad } }));
+      expect(validated.ok).toBe(false);
+      if (validated.ok) return;
+      expect(validated.problems).toEqual([
+        `affinity: continuationWindowMessages must be an integer in ${MIN_CONTINUATION_WINDOW_MESSAGES}..${MAX_CONTINUATION_WINDOW_MESSAGES}`,
+      ]);
+    }
+  });
+
+  test("an affinity block that is not a JSON object is rejected", () => {
+    for (const bad of [[3600], "3600", 4, true]) {
+      const validated = validateGatewayConfig(config({ affinity: bad }));
+      expect(validated.ok).toBe(false);
+      if (validated.ok) return;
+      expect(validated.problems).toEqual(["affinity must be a JSON object"]);
+    }
+  });
+
+  test("a null affinity key is not set — a block of only nulls is empty, a null sibling takes its default, a null block falls away", () => {
+    const partial = validateGatewayConfig(
+      config({ affinity: { sessionIdleSeconds: null, continuationWindowMessages: 8 } }),
+    );
+    expect(partial.ok).toBe(true);
+    if (partial.ok) {
+      expect(partial.config.affinity).toEqual({
+        sessionIdleSeconds: DEFAULT_SESSION_IDLE_SECONDS,
+        continuationWindowMessages: 8,
+      });
+    }
+
+    const hollow = validateGatewayConfig(
+      config({ affinity: { sessionIdleSeconds: null, continuationWindowMessages: null } }),
+    );
+    expect(hollow.ok).toBe(false);
+    if (!hollow.ok) {
+      expect(hollow.problems).toEqual([
+        'affinity must carry at least one of "sessionIdleSeconds", "continuationWindowMessages"',
+      ]);
+    }
+
+    const nullBlock = validateGatewayConfig(config({ affinity: null }));
+    expect(nullBlock.ok).toBe(true);
+    if (nullBlock.ok) {
+      expect(nullBlock.config.affinity).toEqual({
+        sessionIdleSeconds: DEFAULT_SESSION_IDLE_SECONDS,
+        continuationWindowMessages: DEFAULT_CONTINUATION_WINDOW_MESSAGES,
+      });
+    }
   });
 });

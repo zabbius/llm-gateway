@@ -3,7 +3,8 @@
  * specs/architecture/security-model.md): the view carries the fixed mask in
  * place of every credential — `apiKey` (upstream and client) and
  * `auth.passwordHash`, never their configured values — and passes `server`
- * (the `tls` block becoming `null` when absent) / `logLevel` / `baseUrl` /
+ * (the `tls` block becoming `null` when absent) / `logLevel` / `affinity`
+ * (the resolved idle-session and continuation-window values) / `baseUrl` /
  * `proxy` / `tlsFingerprint` through verbatim (absent ones becoming `null`;
  * the pin is publicly derivable from the upstream's own certificate, so the
  * view serves it honestly — ADR-017), and neither mutates nor shares objects
@@ -36,7 +37,7 @@ function normalized(
   entry: UpstreamConfig,
   tls?: NormalizedGatewayConfig["server"]["tls"],
 ): NormalizedGatewayConfig {
-  return { server: { listen: "127.0.0.1:9090", maxRequestBodyBytes: DEFAULT_MAX_REQUEST_BODY_BYTES, tls }, logLevel: "debug", upstreams: [entry] };
+  return { server: { listen: "127.0.0.1:9090", maxRequestBodyBytes: DEFAULT_MAX_REQUEST_BODY_BYTES, tls }, logLevel: "debug", affinity: { sessionIdleSeconds: 3600, continuationWindowMessages: 4 }, upstreams: [entry] };
 }
 
 function entry(overrides: Partial<UpstreamConfig> = {}): UpstreamConfig {
@@ -104,6 +105,7 @@ describe("redactedConfigView", () => {
     const config: NormalizedGatewayConfig = {
       server: { listen: "127.0.0.1:9090", maxRequestBodyBytes: 8192 },
       logLevel: "debug",
+      affinity: { sessionIdleSeconds: 3600, continuationWindowMessages: 4 },
       upstreams: [
         entry({ id: "alpha", baseUrl: "https://alpha.example/v1" }),
         entry({ id: "beta", baseUrl: "https://beta.example/v1" }),
@@ -119,6 +121,18 @@ describe("redactedConfigView", () => {
     expect(view.upstreams[0]?.type).toBe("openai-compatible");
     expect(view.upstreams[0]?.baseUrl).toBe("https://alpha.example/v1");
     expect(view.upstreams[1]?.baseUrl).toBe("https://beta.example/v1");
+  });
+
+  test("the affinity block mirrors verbatim — the resolved values are not secret and never shared", () => {
+    const config: NormalizedGatewayConfig = {
+      ...normalized(entry()),
+      affinity: { sessionIdleSeconds: 900, continuationWindowMessages: 6 },
+    };
+    const view = redactedConfigView(config);
+
+    expect(view.affinity).toEqual({ sessionIdleSeconds: 900, continuationWindowMessages: 6 });
+    expect(view.affinity).not.toBe(config.affinity); // copied, never shared
+    expect(config.affinity).toEqual({ sessionIdleSeconds: 900, continuationWindowMessages: 6 }); // input untouched
   });
 
   test("no real key material anywhere in the serialized view; the pin rides verbatim (ADR-017)", () => {

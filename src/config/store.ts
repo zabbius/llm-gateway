@@ -381,6 +381,7 @@ export class ConfigStore {
     this.current = deepFreeze({
       server: this.current.server,
       logLevel: this.current.logLevel,
+      affinity: this.current.affinity,
       ...(this.current.auth !== undefined ? { auth: this.current.auth } : {}),
       ...(next.clients !== undefined ? { clients: next.clients } : {}),
       ...(next.models !== undefined ? { models: next.models } : {}),

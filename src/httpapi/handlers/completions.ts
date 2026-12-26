@@ -7,7 +7,7 @@
  *
 /** The semantics this module implements are specified, not retold:
  *  specs/domains/load-balancing.md (failover, health classes, the 429
- *  quota carve-out), ADR-021 (the routing-pass retry), ADR-009 (the
+ *  quota carve-out), ADR-021 (the routing-pass retry), ADR-025 (the
  *  affinity keys), specs/contracts/client-gateway.md (the error table,
  *  the header policy, the size cap).
  */
@@ -20,6 +20,7 @@ import type { CompletionRequestBody } from "../../types.ts";
 import { type GatewayEnv, type RoutingTable, clientMayUse } from "../../gateway/router.ts";
 import { isPreFirstByteFailure, isRoutePoisoningFailure } from "../../gateway/balancer.ts";
 import { conversationAffinity, keyId } from "../../gateway/conversation-key.ts";
+import type { SessionDirectory } from "../../gateway/session-directory.ts";
 import {
   badRequestResponse,
   modelForbiddenResponse,
@@ -119,10 +120,9 @@ function jsonSummary(body: CompletionRequestBody): Record<string, unknown> {
 function affinityTrace(
   tier: "header" | "user" | "derived",
   key: string | undefined,
-  prefixCount = 0,
 ): Record<string, unknown> {
   if (key === undefined || key.length === 0) return { affinityTier: "none" };
-  return { affinityTier: tier, affinityKey: keyId(key), affinityPrefixes: prefixCount };
+  return { affinityTier: tier, affinityKey: keyId(key) };
 }
 
 /** A non-empty string, else undefined — the affinity key grammar for `user`. */
@@ -130,9 +130,9 @@ function affinityUser(user: unknown): string | undefined {
   return typeof user === "string" && user.length > 0 ? user : undefined;
 }
 
-/**
-/** The session-affinity key (ADR-009): `X-Session-Id`, else the `user` field,
- *  else undefined — extracted once before the failover loop.
+/** The explicit session-affinity key (ADR-025): `X-Session-Id`, else the
+ *  `user` field, else undefined — the `messages` derivation runs only when
+ *  this is absent.
  */
 function affinityKeyFor(headers: Headers, user: unknown): string | undefined {
   const session = headers.get("x-session-id");
@@ -140,9 +140,8 @@ function affinityKeyFor(headers: Headers, user: unknown): string | undefined {
   return affinityUser(user);
 }
 
-/**
 /** One parsed request body plus what the dispatch loop needs: the alias,
- *  the ADR-009 affinity key, the per-attempt upstream build (the
+ *  the ADR-025 affinity key, the per-attempt upstream build (the
  *  re-serialized body with the rewritten model + relay headers), and the
  *  trace-only forensics.
  */
@@ -150,15 +149,12 @@ interface RequestBodyPlan {
   /** The client's alias — routing resolution and the per-client ACL read it. */
   readonly alias: string;
   /**
-   * The affinity key (ADR-009): X-Session-Id, else the body's user, else —
-   * JSON bodies with a chat history — the conversation-derived rolling-chain
-   * key of `messages`.
+   * The affinity key (ADR-025): the explicit X-Session-Id, else the body's
+   * user, else — keyless chat bodies with a history — the session id the
+   * directory resolved (or minted) for this conversation turn. One dialog's
+   * turns resolve to the same id, so the balancer binds once per session.
    */
   readonly affinityKey: string | undefined;
-  /**
-/** The derived key's continuation candidates — carried only for derived keys.
- */
-  readonly affinityPrefixes?: readonly string[];
   /** Build one attempt's body bytes and relay headers for the selected route. */
   readonly attempt: (upstreamModel: string) => { body: Uint8Array; headers: Record<string, string> };
   /** Trace-only request forensics (shapes/sizes/hashes — no payload content). */
@@ -169,9 +165,16 @@ interface RequestBodyPlan {
 
 /**
  * The JSON body plan: read under the cap, parse, validate the object shape
- * and `model`, re-serialize per attempt with the rewritten model (D3).
+ * and `model`, resolve the affinity key — a keyless chat turn resolves
+ * through the session directory before any routing — and re-serialize per
+ * attempt with the rewritten model (D3).
  */
-async function jsonPlan(raw: Request, maxBodyBytes: number): Promise<RequestBodyPlan | Response> {
+async function jsonPlan(
+  raw: Request,
+  maxBodyBytes: number,
+  sessionDirectory: SessionDirectory,
+  continuationWindowMessages: number,
+): Promise<RequestBodyPlan | Response> {
   let bytes: Buffer;
   let parsed: unknown;
   try {
@@ -189,15 +192,17 @@ async function jsonPlan(raw: Request, maxBodyBytes: number): Promise<RequestBody
     return badRequestResponse("you must provide a model parameter");
   }
   const headers = relayedRequestHeaders(raw.headers);
-  // Session affinity (ADR-009): the explicit key always wins; only a
-  // keyless request derives from `messages`, and only the derived key
-  // carries its continuation prefixes for the table to probe.
+  // Session affinity (ADR-025): the explicit key always wins; only a
+  // keyless request derives from `messages` — and resolves through the
+  // session directory first, so every turn of one dialog carries the same
+  // minted session id into the balancer's binding.
   const explicit = affinityKeyFor(raw.headers, body.user);
-  const derived = explicit === undefined ? conversationAffinity(body.messages) : undefined;
+  const derived =
+    explicit === undefined ? conversationAffinity(body.messages, continuationWindowMessages) : undefined;
+  const sessionId = derived !== undefined ? sessionDirectory.resolve(derived) : undefined;
   return {
     alias: body.model,
-    affinityKey: explicit ?? derived?.canonical,
-    affinityPrefixes: derived?.prefixes,
+    affinityKey: explicit ?? sessionId,
     attempt: (upstreamModel) => {
       body.model = upstreamModel;
       return { body: Buffer.from(JSON.stringify(body), "utf8"), headers };
@@ -208,7 +213,7 @@ async function jsonPlan(raw: Request, maxBodyBytes: number): Promise<RequestBody
         ? raw.headers.get("x-session-id") !== null
           ? affinityTrace("header", explicit)
           : affinityTrace("user", explicit)
-        : affinityTrace("derived", derived?.canonical, derived?.prefixes.length ?? 0),
+        : affinityTrace("derived", sessionId),
   };
 }
 
@@ -222,7 +227,6 @@ export type SleepFn = (ms: number) => Promise<void>;
 /** The production sleep: the fixed pause on the default timer. */
 const defaultSleep: SleepFn = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/**
 /** The fixed pause before a repeat pass (ADR-021), raced against the
  *  client's disconnect: false = the request aborted, the schedule ends.
  */
@@ -277,18 +281,38 @@ export function handleChatCompletions(
   table: RoutingTable,
   logger: pino.Logger,
   maxBodyBytes: number,
+  sessionDirectory: SessionDirectory,
+  continuationWindowMessages: number,
   sleep: SleepFn = defaultSleep,
 ): Handler<GatewayEnv> {
-  return dispatch(table, logger, jsonMethod("chat/completions"), maxBodyBytes, sleep);
+  return dispatch(
+    table,
+    logger,
+    jsonMethod("chat/completions"),
+    maxBodyBytes,
+    sessionDirectory,
+    continuationWindowMessages,
+    sleep,
+  );
 }
 
 export function handleCompletions(
   table: RoutingTable,
   logger: pino.Logger,
   maxBodyBytes: number,
+  sessionDirectory: SessionDirectory,
+  continuationWindowMessages: number,
   sleep: SleepFn = defaultSleep,
 ): Handler<GatewayEnv> {
-  return dispatch(table, logger, jsonMethod("completions"), maxBodyBytes, sleep);
+  return dispatch(
+    table,
+    logger,
+    jsonMethod("completions"),
+    maxBodyBytes,
+    sessionDirectory,
+    continuationWindowMessages,
+    sleep,
+  );
 }
 
 /**
@@ -300,6 +324,8 @@ function dispatch(
   parentLogger: pino.Logger,
   upstreamPath: string,
   maxBodyBytes: number,
+  sessionDirectory: SessionDirectory,
+  continuationWindowMessages: number,
   sleep: SleepFn,
 ): Handler<GatewayEnv> {
   const logger = parentLogger.child({ component: "router" });
@@ -309,7 +335,7 @@ function dispatch(
     // this dispatch logs (resolved / attempt / failover) of one request
     // carries the same correlation id (specs/domains/observability.md).
     const log = logger.child({ requestId: c.get("requestId") });
-    const plan = await jsonPlan(c.req.raw, maxBodyBytes);
+    const plan = await jsonPlan(c.req.raw, maxBodyBytes, sessionDirectory, continuationWindowMessages);
     if (plan instanceof Response) return plan;
 
     const alias = plan.alias;
@@ -341,8 +367,7 @@ function dispatch(
     const maxPasses = (policy?.retries ?? 0) + 1;
     const intervalMs = policy?.intervalMs ?? 0;
 
-    const affinityKey = plan.affinityKey; // ADR-009: X-Session-Id, else user, else the derived conversation key
-    const affinityPrefixes = plan.affinityPrefixes; // derived keys only: continuation candidates for the table
+    const affinityKey = plan.affinityKey; // ADR-025: X-Session-Id, else user, else the resolved session id
 
     // One failover pass (specs/domains/load-balancing.md): one upstream per
     // attempt; `tried` is fresh per pass, so a repeat pass (ADR-021) re-runs
@@ -352,7 +377,7 @@ function dispatch(
       let lastFailure: ProxyResponse | undefined;
 
       for (;;) {
-        const selection = table.select(alias, tried, affinityKey, affinityPrefixes);
+        const selection = table.select(alias, tried, affinityKey);
         if (selection === null) {
           if (lastFailure !== undefined) {
             // The pass ends on the last upstream failure (ADR-021).
@@ -407,7 +432,7 @@ function dispatch(
  */
           answer = await selection.upstream.forward(request);
         } catch (error) {
-          table.report(selection, false, affinityKey, affinityPrefixes);
+          table.report(selection, false, affinityKey);
           log.warn(
             { alias, upstreamId: selection.upstream.id, reason: describe(error) },
             "upstream forward rejected — route marked failed",
@@ -435,7 +460,7 @@ function dispatch(
           // refusal (specs/domains/load-balancing.md). The failed answer is
           // retained as the relay candidate; the one it supersedes is
           // discarded (its body cancelled — the client never saw it).
-          table.report(selection, false, affinityKey, affinityPrefixes, {
+          table.report(selection, false, affinityKey, {
             status: answer.status,
             poisoning: isRoutePoisoningFailure(answer),
           });
@@ -457,7 +482,7 @@ function dispatch(
         }
 
         // A servable answer — final at the pass level too (ADR-021).
-        table.report(selection, true, affinityKey, affinityPrefixes);
+        table.report(selection, true, affinityKey);
         if (lastFailure !== undefined) void lastFailure.body?.cancel();
         return { response: answer, retryable: false };
       }

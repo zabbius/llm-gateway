@@ -17,6 +17,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type pino from "pino";
 import { type UpstreamRegistry, type GatewayEnv, createRebuildableRoutingTable } from "../gateway/router.ts";
+import { createSessionDirectory } from "../gateway/session-directory.ts";
 import type { RedactedGatewayConfig } from "../config/redact.ts";
 import type { AuthConfig, ClientConfig, ModelConfig } from "../config/schema.ts";
 import type { ConfigStore } from "../config/store.ts";
@@ -119,6 +120,15 @@ export function createApp(
     logger: logger.child({ component: "router" }),
   });
   const routing = routingRef.table;
+
+  // The derived-session directory (ADR-025): content-derived conversation
+  // turns resolve to stable minted session ids here, before the table is
+  // consulted. Created beside — not inside — the rebuildable holder: a
+  // runtime models rebuild resets the balancer's route bindings (ADR-013 D9)
+  // but keeps every session id, so a dialog never loses its identity.
+  const sessionDirectory = createSessionDirectory({
+    idleTtlMs: configuration.affinity.sessionIdleSeconds * 1000,
+  });
 
   // [1] AUTH — the stage marker runs before routing; its trace line names
   // every mounted gate (specs/domains/observability.md).
@@ -244,11 +254,25 @@ export function createApp(
   // through the shared dispatch; bodies read under the configured cap.
   app.post(
     "/llm/v1/chat/completions",
-    handleChatCompletions(routing, logger, configuration.server.maxRequestBodyBytes, options.sleep),
+    handleChatCompletions(
+      routing,
+      logger,
+      configuration.server.maxRequestBodyBytes,
+      sessionDirectory,
+      configuration.affinity.continuationWindowMessages,
+      options.sleep,
+    ),
   );
   app.post(
     "/llm/v1/completions",
-    handleCompletions(routing, logger, configuration.server.maxRequestBodyBytes, options.sleep),
+    handleCompletions(
+      routing,
+      logger,
+      configuration.server.maxRequestBodyBytes,
+      sessionDirectory,
+      configuration.affinity.continuationWindowMessages,
+      options.sleep,
+    ),
   );
 
   // [4b] Management surface (specs/contracts/gateway-management.md) — mounted

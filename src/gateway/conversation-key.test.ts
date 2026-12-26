@@ -1,8 +1,9 @@
 /**
  * ConversationAffinity contracts: the domain-tagged rolling chain, the
  * canonical JSON's key-order insensitivity, and the continuation candidates
- * (minus-2/-3/-4) that let a grown conversation find the turn it extends —
- * plus the undefined/shortened edges (non-array, empty, n<3).
+ * (minus-2..minus-N over the configured window) that let a grown conversation
+ * find the turn it extends — plus the undefined/shortened edges (non-array,
+ * empty, n<3, window beyond the chain).
  */
 import { describe, expect, test } from "bun:test";
 import {
@@ -139,5 +140,43 @@ describe("conversationAffinity", () => {
     ])!;
     expect(affinity.canonical).toMatch(CONV_KEY_RE);
     for (const key of affinity.prefixes) expect(key).toMatch(CONV_KEY_RE);
+  });
+});
+
+describe("the continuation window", () => {
+  /** An eight-turn dialog: deep enough for every candidate the window can name. */
+  function eightTurns(): Record<string, string>[] {
+    return Array.from({ length: 8 }, (_, i) => turn(i % 2 === 0 ? "user" : "assistant", `w${i}`));
+  }
+
+  test("the default window reproduces minus-2/3/4", () => {
+    const messages = eightTurns();
+    expect(conversationAffinity(messages)).toEqual(conversationAffinity(messages, 4));
+    expect(conversationAffinity(messages)!.prefixes).toHaveLength(3);
+  });
+
+  test("the window parameter changes the candidate set", () => {
+    const messages = eightTurns();
+    const narrow = conversationAffinity(messages, 2)!;
+    expect(narrow.prefixes).toHaveLength(1); // minus-2 only
+    expect(narrow.prefixes[0]).toBe(conversationAffinity(messages)!.prefixes[0]);
+    const wide = conversationAffinity(messages, 6)!;
+    expect(wide.prefixes).toHaveLength(5); // minus-2..minus-6
+    expect(wide.prefixes[4]).toBe(conversationAffinity(messages.slice(0, 2))!.canonical);
+    expect(wide.prefixes.slice(0, 3)).toEqual(conversationAffinity(messages)!.prefixes);
+  });
+
+  test("a window below the minus-2 floor yields no candidates", () => {
+    const messages = eightTurns();
+    expect(conversationAffinity(messages, 1)!.prefixes).toEqual([]);
+    expect(conversationAffinity(messages, 0)!.prefixes).toEqual([]);
+  });
+
+  test("a window wider than the chain shortens to what exists", () => {
+    const messages = [turn("user", "a"), turn("assistant", "b"), turn("user", "c")];
+    expect(conversationAffinity(messages, 16)!.prefixes).toEqual(
+      conversationAffinity(messages, 4)!.prefixes,
+    );
+    expect(conversationAffinity(messages, 16)!.prefixes).toHaveLength(1); // only minus-2 fits
   });
 });
